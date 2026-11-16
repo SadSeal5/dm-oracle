@@ -232,6 +232,35 @@ def test_relative_subtype_span_starts_at_its_own_segment(tmp_path: Path) -> None
     assert text.startswith("b\n"), text[:20]
 
 
+def test_stray_identifier_after_a_member_value_is_not_a_subtype(tmp_path: Path) -> None:
+    # `0 SECONDS` makes the grammar attach `SECONDS` as the `name` field of the
+    # enclosing subtype. Joining it would index the type as `/datum/foo/SECONDS`
+    # and attribute every later member to that invented path.
+    path = tmp_path / "stray.dm"
+    path.write_text(
+        '/datum/foo\n\tname = "Foo"\n\tcooldown_time = 0 SECONDS\n\tvar/x = 1\n',
+        encoding="utf-8",
+    )
+    parsed = parse_file(path, tmp_path)
+    paths = {s.path for s in parsed.symbols}
+    assert "/datum/foo" in paths
+    assert "/datum/foo/var/x" in paths
+    assert not any("/SECONDS" in p for p in paths), paths
+
+
+def test_stray_identifier_does_not_hide_the_type(tmp_path: Path) -> None:
+    # The stray identifier also sits on the same line as the member it follows,
+    # which used to make the type look like the `mob/Destroy()` prefix form.
+    path = tmp_path / "stray_first.dm"
+    path.write_text(
+        "/datum/foo\n\tcooldown_time = 0 SECONDS\n\tvar/x = 1\n",
+        encoding="utf-8",
+    )
+    parsed = parse_file(path, tmp_path)
+    types = {s.path for s in parsed.symbols if s.kind == "type"}
+    assert types == {"/datum/foo"}
+
+
 def test_modified_locals_keep_their_declared_type(tmp_path: Path) -> None:
     path = tmp_path / "static_locals.dm"
     path.write_text(

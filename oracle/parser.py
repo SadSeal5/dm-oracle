@@ -153,6 +153,13 @@ def _type_path_text(node: Node, source: bytes) -> str | None:
     the grammar into sibling identifiers (``/obj/empty`` -> ``obj``, ``empty``)
     and the ``name`` field points at the last one; joining them keeps the
     prefix instead of indexing the type as ``/empty``.
+
+    The grammar also attaches a *stray* identifier to the type node when a
+    member value ends in a bare macro: ``cooldown_time = 0 SECONDS`` makes
+    ``SECONDS`` the ``name`` field of the enclosing subtype. Joining every
+    identifier would invent a ``/SECONDS`` subtype and attribute the rest of
+    the body to it, so only identifiers that are separated by nothing but
+    ``/`` are treated as path segments.
     """
     if node.type in {"type_definition", "subtype_definition"}:
         identifiers = [
@@ -160,13 +167,14 @@ def _type_path_text(node: Node, source: bytes) -> str | None:
             for child in _named_children(node)
             if child.type == "identifier"
         ]
-        nested = _first_child_of_type(node, {"subtype_definition"})
-        if nested is None and len(identifiers) > 1:
-            # A bodyless path is flattened into sibling identifiers:
-            # ``/datum/element/foo`` becomes ``identifier[element],
-            # identifier[foo]``. The ``name`` field only sees ``foo``, which
-            # would index the type as ``/datum/foo``.
-            return "/".join(_text(child, source).strip() for child in identifiers)
+        if identifiers:
+            segments = [identifiers[0]]
+            for previous, following in zip(identifiers, identifiers[1:]):
+                between = source[previous.end_byte : following.start_byte]
+                if b"/" not in between or between.strip(b"/ \t\r\n"):
+                    break
+                segments.append(following)
+            return "/".join(_text(child, source).strip() for child in segments)
     return _path_text(node, source)
 
 
@@ -282,6 +290,13 @@ def _signature(node: Node, source: bytes, body: Node | None, path: str) -> str:
 def _is_prefix_form(node: Node, source: bytes) -> bool:
     """True for ``mob/Destroy()`` style nodes that declare a member on a type."""
     path_node = _path_node(node)
+    if node.type in {"type_definition", "subtype_definition"}:
+        # ``_path_node`` follows the ``name`` field, which the grammar can point
+        # at a stray identifier from a member value (`0 SECONDS`). The
+        # declaration itself starts at the first identifier.
+        first = _first_child_of_type(node, {"identifier"})
+        if first is not None:
+            path_node = first
     if path_node is None:
         return False
     for child in _named_children(node):
