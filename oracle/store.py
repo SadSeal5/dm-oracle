@@ -11,14 +11,25 @@ import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Iterator, Sequence
+from typing import Iterable, Iterator, Mapping, Sequence
 
 SCHEMA_VERSION = 6
 
-# Both spellings invoke the parent implementation of the current proc.
-# One definition shared by the resolver, `query.overrides` and the context
-# packer, so "calls parent" means the same thing everywhere.
-PARENT_CALLS = frozenset({"..", "."})
+# `..()` invokes the parent implementation of the current proc, while `.()`
+# is self-recursion. One definition shared by the resolver, `query.overrides`,
+# and the context packer so "calls parent" means the same thing everywhere.
+PARENT_CALLS = frozenset({".."})
+
+BUILTIN_PARENTS: dict[str, str] = {
+    "/obj": "/atom/movable",
+    "/mob": "/atom/movable",
+    "/atom/movable": "/atom",
+    "/turf": "/atom",
+    "/area": "/atom",
+    "/atom": "/datum",
+    "/image": "/datum",
+    "/mutable_appearance": "/image",
+}
 
 
 class SchemaMismatch(RuntimeError):
@@ -68,6 +79,7 @@ CREATE TABLE IF NOT EXISTS symbols (
 CREATE INDEX IF NOT EXISTS idx_symbols_path   ON symbols(path);
 CREATE INDEX IF NOT EXISTS idx_symbols_parent ON symbols(parent);
 CREATE INDEX IF NOT EXISTS idx_symbols_name   ON symbols(name);
+CREATE INDEX IF NOT EXISTS idx_symbols_name_nocase ON symbols(name COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS idx_symbols_kind   ON symbols(kind);
 CREATE INDEX IF NOT EXISTS idx_symbols_file   ON symbols(file_id);
 
@@ -111,6 +123,7 @@ CREATE TABLE IF NOT EXISTS defines (
 );
 
 CREATE INDEX IF NOT EXISTS idx_defines_name ON defines(name);
+CREATE INDEX IF NOT EXISTS idx_defines_file ON defines(file_id);
 
 CREATE TABLE IF NOT EXISTS signals (
     id               INTEGER PRIMARY KEY,
@@ -316,6 +329,8 @@ def reset(conn: sqlite3.Connection) -> None:
     for table in tables:
         conn.execute(f"DROP TABLE IF EXISTS {table}")
     conn.commit()
+    conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
+    conn.execute("VACUUM")
     init_schema(conn)
 
 
@@ -445,6 +460,72 @@ def insert_inherits(conn: sqlite3.Connection, file_id: int, rows: Iterable[tuple
         "INSERT INTO inherits(file_id, child, parent, explicit) VALUES(?, ?, ?, ?)",
         [(file_id, child, parent, explicit) for child, parent, explicit in rows],
     )
+
+
+def parent_map(conn: sqlite3.Connection) -> dict[str, str]:
+    """Return ``{child: parent}`` from ``inherits``, with ``explicit=1`` winning."""
+    parents: dict[str, str] = {}
+    for row in conn.execute("SELECT child, parent FROM inherits ORDER BY explicit, child, parent"):
+        parents[row["child"]] = row["parent"]
+    return parents
+
+
+def walk_ancestors(
+    type_path: str | None,
+    parents: Mapping[str, str],
+    max_depth: int = 32,
+) -> list[str]:
+    """Return *type_path* and its ancestors, nearest first."""
+    if not type_path or max_depth <= 0:
+        return []
+    chain: list[str] = []
+    seen: set[str] = set()
+    current: str | None = type_path
+    while current and current not in seen and len(chain) < max_depth:
+        seen.add(current)
+        chain.append(current)
+        nxt = parents.get(current)
+        if nxt is None:
+            stripped = current.rstrip("/")
+            if stripped.count("/") > 1:
+                nxt = stripped.rsplit("/", 1)[0] or None
+            if nxt is None:
+                nxt = BUILTIN_PARENTS.get(stripped or current)
+        current = nxt
+    return chain
+
+
+def inheritance_chain(
+    conn: sqlite3.Connection,
+    type_path: str | None,
+    max_depth: int = 32,
+    parents: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Return *type_path* and its ancestors, nearest first."""
+    if not type_path or max_depth <= 0:
+        return []
+    if parents is not None:
+        return walk_ancestors(type_path, parents, max_depth=max_depth)
+    chain: list[str] = []
+    seen: set[str] = set()
+    current: str | None = type_path
+    while current and current not in seen and len(chain) < max_depth:
+        seen.add(current)
+        chain.append(current)
+        row = conn.execute(
+            "SELECT parent FROM inherits WHERE child = ? "
+            "ORDER BY explicit DESC, parent DESC LIMIT 1",
+            (current,),
+        ).fetchone()
+        if row is not None:
+            current = row["parent"]
+            continue
+        stripped = current.rstrip("/")
+        if stripped.count("/") > 1:
+            current = stripped.rsplit("/", 1)[0] or None
+        else:
+            current = BUILTIN_PARENTS.get(stripped or current)
+    return chain
 
 
 def insert_defines(conn: sqlite3.Connection, rows: Iterable[tuple[int, str, str | None, int]]) -> None:

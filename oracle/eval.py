@@ -38,6 +38,12 @@ class EvalReport:
     results: list[Result] = field(default_factory=list)
     k: int = 5
 
+    def by_mode(self, mode: str) -> "EvalReport":
+        return EvalReport(
+            results=[result for result in self.results if result.question.mode == mode],
+            k=self.k,
+        )
+
     @property
     def total(self) -> int:
         return len(self.results)
@@ -113,10 +119,11 @@ def run_eval(
         else:
             ranked = [hit.path for hit in query.hybrid_search(conn, question.query, limit=k * 4)]
 
+        top_k = ranked[:k]
         rank = None
-        for index, path in enumerate(ranked, 1):
+        for index, path in enumerate(top_k, 1):
             if path in question.expect:
                 rank = index
                 break
-        report.results.append(Result(question=question, ranked=ranked[:k], rank=rank))
+        report.results.append(Result(question=question, ranked=top_k, rank=rank))
     return report

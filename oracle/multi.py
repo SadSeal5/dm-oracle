@@ -56,6 +56,16 @@ class DiffReport:
         return sum(row["shared"] for row in self.counts.values())
 
 
+def record_dict(record: SymbolRecord) -> dict:
+    return {
+        "path": record.path,
+        "kind": record.kind,
+        "signature": record.signature,
+        "file": record.file,
+        "line": record.start_line,
+    }
+
+
 @dataclass
 class PortReport:
     symbol: str
@@ -75,6 +85,38 @@ class PortReport:
     source_callees: list[query.CallEdge] = field(default_factory=list)
     source_members: int = 0
     target_members: int = 0
+
+    def to_dict(self, include_source: bool = True) -> dict:
+        return {
+            "symbol": self.symbol,
+            "status": self.status,
+            "source": record_dict(self.source) if self.source else None,
+            "target": record_dict(self.target) if self.target else None,
+            "renamed_to": record_dict(self.renamed_to) if self.renamed_to else None,
+            "signature_changed": self.signature_changed,
+            "body_changed": self.body_changed,
+            "owner": self.owner,
+            "owner_missing": self.owner_missing,
+            "source_members": self.source_members,
+            "target_members": self.target_members,
+            "target_callers": [
+                {
+                    "caller": edge.caller_path,
+                    "file": edge.caller_file,
+                    "line": edge.caller_line,
+                    "resolution": edge.resolution,
+                }
+                for edge in self.target_callers
+            ],
+            "source_callees": [
+                {
+                    "callee": edge.callee_path or edge.callee_raw,
+                    "resolution": edge.resolution,
+                }
+                for edge in self.source_callees
+            ],
+            "source_code": self.source_code if include_source else "",
+        }
 
 
 def load_records(conn: sqlite3.Connection, kinds: tuple[str, ...] = DEFAULT_KINDS) -> dict[str, SymbolRecord]:

@@ -361,7 +361,7 @@ def test_member_form_register_and_string_signal_alias(tmp_path: Path) -> None:
     assert ("comsig_hit", "/datum/proc/on_hit") in synthetic
 
 
-# --- M17: `.()` counts as a parent call in overrides ---------------------------
+# --- M17: `.()` is self-recursion, not a parent call in overrides -----------
 
 DOT_PARENT_SOURCE = (
     "/obj/item/proc/base()\n"
@@ -373,16 +373,17 @@ DOT_PARENT_SOURCE = (
 )
 
 
-def test_dot_parent_call_counts_as_calls_parent(tmp_path: Path) -> None:
+def test_dot_self_call_resolves_to_self_and_breaks_parent_chain(tmp_path: Path) -> None:
     paths = _indexed(tmp_path, {"code/dot.dm": DOT_PARENT_SOURCE})
     conn = store.connect(paths.db_path)
     try:
         items = query.overrides(conn, "/obj/item/proc/base")
         assert [item.path for item in items] == ["/obj/item/sword/proc/base"]
-        assert items[0].calls_parent is True
-        assert items[0].breaks_chain is False
+        assert items[0].calls_parent is False
+        assert items[0].breaks_chain is True
     finally:
         conn.close()
+    assert _resolution(paths, ".") == [("/obj/item/sword/proc/base", "exact")]
 
 
 # --- M20: `..()` resolves to the nearest ancestor that defines the proc --------

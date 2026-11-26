@@ -119,9 +119,13 @@ def type_family(conn: sqlite3.Connection, root: str, limit: int = _FAMILY_LIMIT)
     be attributed to `/obj/machinery/proc/turn_on` when the caller lives on that
     type or one of its descendants.
     """
+    parents = store.parent_map(conn)
     children: dict[str, list[str]] = {}
-    for row in conn.execute("SELECT child, parent FROM inherits"):
-        children.setdefault(row["parent"], []).append(row["child"])
+    for child, parent in parents.items():
+        children.setdefault(parent, []).append(child)
+    for child, parent in store.BUILTIN_PARENTS.items():
+        if child not in parents:
+            children.setdefault(parent, []).append(child)
     family = {root}
     stack = [root]
     while stack and len(family) < limit:
@@ -130,6 +134,8 @@ def type_family(conn: sqlite3.Connection, root: str, limit: int = _FAMILY_LIMIT)
             if child not in family:
                 family.add(child)
                 stack.append(child)
+                if len(family) >= limit:
+                    break
     return family
 
 
@@ -206,8 +212,17 @@ def search_text(conn: sqlite3.Connection, query: str, limit: int = 20) -> list[t
     try:
         rows = conn.execute(sql, (expression, fetch)).fetchall()
     except sqlite3.OperationalError:
-        safe = '"' + query.replace('"', '""') + '"'
-        rows = conn.execute(sql, (safe, fetch)).fetchall()
+        content = _content_tokens(query)
+        rows = None
+        if content:
+            fallback_expr = " OR ".join(f'"{t}"' for t in content)
+            try:
+                rows = conn.execute(sql, (fallback_expr, fetch)).fetchall()
+            except sqlite3.OperationalError:
+                rows = None
+        if rows is None:
+            safe = '"' + query.replace('"', '""') + '"'
+            rows = conn.execute(sql, (safe, fetch)).fetchall()
 
     tokens = {token.lower() for token in re.findall(r"\w+", query)}
     results = [(_row_to_hit(row), row["snip"]) for row in rows]
@@ -246,13 +261,22 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
                 seen.add(hit.path)
                 candidates.append(hit)
 
+    queried_patterns: set[str] = set()
+
+    def find_once(pattern: str) -> None:
+        key = pattern.lower()
+        if key in queried_patterns:
+            return
+        queried_patterns.add(key)
+        push(find(conn, pattern, limit=pool))
+
     if "/" in stripped or " " not in stripped:
-        push(find(conn, stripped, limit=pool))
+        find_once(stripped)
     if len(tokens) > 1:
-        push(find(conn, joined, limit=pool))
+        find_once(joined)
     for token in tokens:
         if len(token) >= 3:
-            push(find(conn, token, limit=pool))
+            find_once(token)
     for position, (hit, _snippet) in enumerate(search_text(conn, stripped, limit=pool)):
         fts_positions.setdefault(hit.path, position)
         push([hit])
@@ -389,17 +413,22 @@ def overrides(conn: sqlite3.Connection, proc_path: str, limit: int = 500) -> lis
         return []
 
     family = type_family(conn, owner)
+    parent_placeholders = ",".join("?" for _ in store.PARENT_CALLS)
     rows = conn.execute(
-        """
-        SELECT s.id, s.path, s.parent, f.path AS file, s.start_line
+        f"""
+        SELECT s.id, s.path, s.parent, f.path AS file, s.start_line,
+               EXISTS (
+                   SELECT 1 FROM calls c
+                   WHERE c.caller_symbol_id = s.id
+                     AND c.callee_raw IN ({parent_placeholders})
+               ) AS calls_parent
         FROM symbols s JOIN files f ON f.id = s.file_id
         WHERE s.kind IN ('proc', 'verb') AND s.name = ? COLLATE NOCASE
         ORDER BY s.path
         """,
-        (name,),
+        (*store.PARENT_CALLS, name),
     ).fetchall()
 
-    parent_placeholders = ",".join("?" for _ in store.PARENT_CALLS)
     out: list[OverrideInfo] = []
     for row in rows:
         parent = row["parent"]
@@ -407,17 +436,12 @@ def overrides(conn: sqlite3.Connection, proc_path: str, limit: int = 500) -> lis
         # unrelated type is a different proc, not an override.
         if parent not in family or parent == owner:
             continue
-        calls_parent = conn.execute(
-            f"SELECT 1 FROM calls WHERE caller_symbol_id = ? "
-            f"AND callee_raw IN ({parent_placeholders}) LIMIT 1",
-            (int(row["id"]), *store.PARENT_CALLS),
-        ).fetchone() is not None
         out.append(
             OverrideInfo(
                 path=row["path"],
                 file=row["file"],
                 line=int(row["start_line"]),
-                calls_parent=calls_parent,
+                calls_parent=bool(row["calls_parent"]),
             )
         )
         if len(out) >= limit:
@@ -431,13 +455,14 @@ def callers(conn: sqlite3.Connection, callee_path: str, limit: int = 200) -> lis
         return []
     rows = conn.execute(
         """
-        SELECT cs.path AS caller_path, cf.path AS caller_file, cs.start_line AS caller_line,
+        SELECT cs.path AS caller_path, COALESCE(cf.path, f.path) AS caller_file, cs.start_line AS caller_line,
                c.callee_raw, c.callee_path, c.resolution, c.line, c.kind, c.synthetic
         FROM calls c
         LEFT JOIN symbols cs ON cs.id = c.caller_symbol_id
         LEFT JOIN files cf ON cf.id = cs.file_id
+        LEFT JOIN files f ON f.id = c.file_id
         WHERE c.callee_path = ?
-        ORDER BY cf.path, c.line
+        ORDER BY COALESCE(cf.path, f.path), c.line
         LIMIT ?
         """,
         (callee_path, limit),
@@ -464,11 +489,12 @@ def callees(conn: sqlite3.Connection, symbol_id: int, limit: int = 500) -> list[
         return []
     rows = conn.execute(
         """
-        SELECT cs.path AS caller_path, cf.path AS caller_file, cs.start_line AS caller_line,
+        SELECT cs.path AS caller_path, COALESCE(cf.path, f.path) AS caller_file, cs.start_line AS caller_line,
                c.callee_raw, c.callee_path, c.resolution, c.line, c.kind, c.synthetic
         FROM calls c
         LEFT JOIN symbols cs ON cs.id = c.caller_symbol_id
         LEFT JOIN files cf ON cf.id = cs.file_id
+        LEFT JOIN files f ON f.id = c.file_id
         WHERE c.caller_symbol_id = ?
         ORDER BY c.line
         LIMIT ?

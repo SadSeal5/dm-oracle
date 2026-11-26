@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import functools
 import re
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import embed, query
+from . import embed, query, store
 from .parser import ALL_CAPS_WORD_RE
 from .store import PARENT_CALLS
 
@@ -15,7 +16,6 @@ from .store import PARENT_CALLS
 # e.g. `COMSIG_PARENT_ATTACKBY`. Single-word constants (SECONDS, MINUTES) are
 # deliberately not matched — too many false positives in bodies.
 _DEFINE_WORD_RE = ALL_CAPS_WORD_RE
-_WORD_RE_CACHE: dict[str, re.Pattern[str]] = {}
 
 # Share of the budget reserved for block extras (defines, vars, parent
 # implementations). Blocks pack against the remaining 85%: enrichment facts
@@ -29,12 +29,9 @@ def estimate_tokens(text: str) -> int:
     return max(1, int(len(text) / 3.6))
 
 
+@functools.lru_cache(maxsize=4096)
 def _word_bound(name: str) -> re.Pattern[str]:
-    pattern = _WORD_RE_CACHE.get(name)
-    if pattern is None:
-        pattern = re.compile(rf"\b{re.escape(name)}\b")
-        _WORD_RE_CACHE[name] = pattern
-    return pattern
+    return re.compile(rf"\b{re.escape(name)}\b")
 
 
 @dataclass
@@ -151,23 +148,7 @@ def _referenced_defines(conn: sqlite3.Connection, source: str, limit: int = 8) -
 
 def _owner_chain(conn: sqlite3.Connection, owner: str | None) -> list[str]:
     """The owner type and its ancestors, nearest first."""
-    if not owner:
-        return []
-    chain: list[str] = []
-    current: str | None = owner
-    seen: set[str] = set()
-    while current and current not in seen and len(chain) < 16:
-        seen.add(current)
-        chain.append(current)
-        row = conn.execute(
-            "SELECT parent FROM inherits WHERE child = ? ORDER BY explicit DESC, id LIMIT 1",
-            (current,),
-        ).fetchone()
-        if row is not None:
-            current = row["parent"]
-            continue
-        current = current.rsplit("/", 1)[0] if current.count("/") > 1 else None
-    return chain
+    return store.inheritance_chain(conn, owner, max_depth=16)
 
 
 def _referenced_vars(
@@ -200,7 +181,7 @@ def _referenced_vars(
 
 
 def _parent_edge(conn: sqlite3.Connection, block: ContextBlock) -> str | None:
-    """The resolved parent-call (``..()``/``.()``) target of a packed proc."""
+    """The resolved parent-call (``..()``) target of a packed proc."""
     placeholders = ",".join("?" for _ in PARENT_CALLS)
     row = conn.execute(
         f"SELECT callee_path FROM calls "
@@ -314,7 +295,7 @@ def build_query_context(
     stripped = text.strip()
     if semantic:
         ranked = embed.hybrid_semantic_search(conn, stripped, limit=max(seed_limit * 4, 12))
-    elif "/" in stripped or " " not in stripped:
+    elif "/" in stripped or (" " not in stripped and "_" in stripped):
         # Looks like a symbol name or path: path search ranks the canonical
         # definition first, which is usually what the caller wants.
         ranked = query.find(conn, stripped, limit=max(seed_limit * 4, 12))
@@ -344,13 +325,13 @@ def build_query_context(
             hit = block.symbol
             if hit.kind not in ("proc", "verb"):
                 continue
-            for edge in query.callees(conn, hit.id, limit=20):
+            for edge in sorted(query.callees(conn, hit.id, limit=20), key=lambda edge: edge.synthetic):
                 if not edge.callee_path:
                     continue
                 targets = query.get_symbol(conn, edge.callee_path)
                 if targets:
                     _add(bundle, root, targets[0], f"callee of {hit.path}", seen, pack_cap, cache)
-            for edge in query.callers(conn, hit.path, limit=10):
+            for edge in sorted(query.callers(conn, hit.path, limit=10), key=lambda edge: edge.synthetic):
                 if not edge.caller_path:
                     continue
                 targets = query.get_symbol(conn, edge.caller_path)
@@ -390,12 +371,12 @@ def build_symbol_context(
                 _add(bundle, root, member, f"field of {owner}", seen, pack_cap, cache)
 
     if depth >= 1:
-        for edge in query.callees(conn, root_hit.id, limit=30):
+        for edge in sorted(query.callees(conn, root_hit.id, limit=30), key=lambda edge: edge.synthetic):
             if edge.callee_path:
                 targets = query.get_symbol(conn, edge.callee_path)
                 if targets:
                     _add(bundle, root, targets[0], f"callee of {root_hit.path}", seen, pack_cap, cache)
-        for edge in query.callers(conn, root_hit.path, limit=15):
+        for edge in sorted(query.callers(conn, root_hit.path, limit=15), key=lambda edge: edge.synthetic):
             if edge.caller_path:
                 targets = query.get_symbol(conn, edge.caller_path)
                 if targets:

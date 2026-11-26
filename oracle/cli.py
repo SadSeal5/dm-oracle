@@ -54,10 +54,14 @@ def _conn(ctx: typer.Context):
         )
         conn.close()
         raise typer.Exit(2)
+    ctx.call_on_close(conn.close)
     return conn
 
 
-def _other_conn(root: Path) -> tuple[RepoPaths, sqlite3.Connection]:
+def _other_conn(
+    root: Path,
+    ctx: typer.Context | None = None,
+) -> tuple[RepoPaths, sqlite3.Connection]:
     """Open another repo's index; refuse one built with a different schema.
 
     Cross-fork commands must not answer against an old database: a pre-v6
@@ -82,17 +86,22 @@ def _other_conn(root: Path) -> tuple[RepoPaths, sqlite3.Connection]:
     if found is not None:
         conn.close()
         raise store.SchemaMismatch(found, store.SCHEMA_VERSION)
+    if ctx is not None:
+        ctx.call_on_close(conn.close)
     return paths, conn
 
 
-def _other_conn_or_exit(root: Path) -> tuple[RepoPaths, sqlite3.Connection]:
+def _other_conn_or_exit(
+    root: Path,
+    ctx: typer.Context | None = None,
+) -> tuple[RepoPaths, sqlite3.Connection]:
     """`_other_conn` with the schema mismatch rendered as a clean exit.
 
     The message goes to stderr so `diff --json` / `port --json` keep stdout
     machine-parseable.
     """
     try:
-        return _other_conn(root)
+        return _other_conn(root, ctx=ctx)
     except store.SchemaMismatch as exc:
         Console(stderr=True).print(
             f"[red]{exc}[/] — rebuild it with "
@@ -174,10 +183,22 @@ def index(
 
 
 @app.command()
-def stats(ctx: typer.Context) -> None:
+def stats(
+    ctx: typer.Context,
+    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
+) -> None:
     """Show index statistics."""
     conn = _conn(ctx)
     data = query.stats(conn)
+    try:
+        embedded = int(conn.execute("SELECT COUNT(*) AS n FROM embeddings").fetchone()["n"])
+    except sqlite3.OperationalError:
+        embedded = 0
+    if as_json:
+        import json
+
+        console.print_json(json.dumps({**data, "embeddings": embedded}))
+        return
     table = Table(title="oracle index", show_header=False)
     table.add_column("metric", style="cyan")
     table.add_column("value", justify="right")
@@ -187,10 +208,6 @@ def stats(ctx: typer.Context) -> None:
     table.add_row("call edges", f"{data['calls']:,}")
     table.add_row("defines", f"{data['defines']:,}")
     table.add_row("inheritance edges", f"{data['inherits']:,}")
-    try:
-        embedded = conn.execute("SELECT COUNT(*) AS n FROM embeddings").fetchone()["n"]
-    except sqlite3.OperationalError:
-        embedded = 0
     table.add_row("embeddings", f"{embedded:,}")
     console.print(table)
 
@@ -301,7 +318,7 @@ def diff(
     """Compare this fork's index with another fork's index."""
     paths = _paths(ctx)
     conn = _conn(ctx)
-    other_paths, other_conn = _other_conn_or_exit(other)
+    other_paths, other_conn = _other_conn_or_exit(other, ctx)
     if only not in {"missing", "extra", "changed", "renamed", "all"}:
         console.print("[red]--only must be one of: missing, extra, changed, renamed, all[/]")
         raise typer.Exit(2)
@@ -323,16 +340,32 @@ def diff(
             "right": report.right_name,
             "kinds": list(kinds),
             "counts": report.counts,
-            "only_left": [_record_json(record) for record in report.only_left[:limit]],
-            "only_right": [_record_json(record) for record in report.only_right[:limit]],
-            "changed": [
-                {"left": _record_json(left), "right": _record_json(right)}
-                for left, right in report.changed[:limit]
-            ],
-            "renamed": [
-                {"left": _record_json(pair.left), "right": _record_json(pair.right)}
-                for pair in report.renamed[:limit]
-            ],
+            "only_left": (
+                [_record_json(record) for record in report.only_left[:limit]]
+                if only in ("extra", "all")
+                else []
+            ),
+            "only_right": (
+                [_record_json(record) for record in report.only_right[:limit]]
+                if only in ("missing", "all")
+                else []
+            ),
+            "changed": (
+                [
+                    {"left": _record_json(left), "right": _record_json(right)}
+                    for left, right in report.changed[:limit]
+                ]
+                if only in ("changed", "all")
+                else []
+            ),
+            "renamed": (
+                [
+                    {"left": _record_json(pair.left), "right": _record_json(pair.right)}
+                    for pair in report.renamed[:limit]
+                ]
+                if only in ("renamed", "all")
+                else []
+            ),
         }
         console.print_json(json.dumps(payload))
         return
@@ -439,7 +472,7 @@ def port(
     """Inspect what porting a symbol from another fork involves."""
     paths = _paths(ctx)
     conn = _conn(ctx)
-    source_paths, source_conn = _other_conn_or_exit(source)
+    source_paths, source_conn = _other_conn_or_exit(source, ctx)
     report = multi.port(
         conn,
         paths.root,
@@ -453,30 +486,7 @@ def port(
     if as_json:
         import json
 
-        payload = {
-            "symbol": report.symbol,
-            "status": report.status,
-            "source": _record_json(report.source) if report.source else None,
-            "target": _record_json(report.target) if report.target else None,
-            "renamed_to": _record_json(report.renamed_to) if report.renamed_to else None,
-            "signature_changed": report.signature_changed,
-            "body_changed": report.body_changed,
-            "owner": report.owner,
-            "owner_missing": report.owner_missing,
-            "source_members": report.source_members,
-            "target_members": report.target_members,
-            "target_callers": [
-                {"caller": edge.caller_path, "file": edge.caller_file,
-                 "line": edge.caller_line, "resolution": edge.resolution}
-                for edge in report.target_callers
-            ],
-            "source_callees": [
-                {"callee": edge.callee_path or edge.callee_raw, "resolution": edge.resolution}
-                for edge in report.source_callees
-            ],
-            "source_code": report.source_code,
-        }
-        console.print_json(json.dumps(payload))
+        console.print_json(json.dumps(report.to_dict(include_source=show_source)))
         return
 
     if report.source is None:
@@ -568,6 +578,11 @@ def ci(
     depth: int = typer.Option(3, "--depth", min=0, max=10, help="Reverse-dependency depth."),
     limit: int = typer.Option(300, "--limit", min=0, help="Maximum affected symbols to report."),
     include_vars: bool = typer.Option(False, "--include-vars", help="Also report changed vars."),
+    include_synthetic: bool = typer.Option(
+        True,
+        "--synthetic/--no-synthetic",
+        help="Include synthetic signal/callback edges when expanding impact.",
+    ),
     test_prefix: str = typer.Option(
         "/datum/unit_test", "--test-prefix", help="Type path prefix used by unit tests."
     ),
@@ -577,6 +592,7 @@ def ci(
     as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
 ) -> None:
     """List what a diff affects and which unit tests to run."""
+    import json
     import sys
 
     paths = _paths(ctx)
@@ -594,132 +610,65 @@ def ci(
     else:
         try:
             text = ci_mod.git_diff(paths.root, base=base or None, staged=staged)
-        except RuntimeError as exc:
+        except (RuntimeError, ValueError) as exc:
             console.print(f"[red]{exc}[/]")
             raise typer.Exit(2)
 
     diffs = ci_mod.parse_unified_diff(text)
-    if not diffs:
-        if as_json:
-            import json
+    try:
+        report = ci_mod.analyze_diff(
+            conn,
+            paths.root,
+            diffs,
+            base_rev=base_rev,
+            depth=depth,
+            limit=limit,
+            include_vars=include_vars,
+            test_prefix=test_prefix,
+            include_synthetic=include_synthetic,
+        )
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2)
 
+    if not report.diffs:
+        if as_json:
             # `--json` must always emit JSON, even for an empty diff.
-            console.print_json(
-                json.dumps(
-                    {
-                        "base_rev": base_rev,
-                        "stale_files": [],
-                        "files": [],
-                        "changed": [],
-                        "removed": [],
-                        "affected": [],
-                        "tests": [],
-                    }
-                )
-            )
+            console.print_json(json.dumps(report.to_dict()))
         else:
             console.print("[yellow]no .dm changes in this diff[/]")
         return
 
     # `ci` maps hunks to symbols by line number, so it only makes sense against
     # an index of the new side. A stale index silently reports the wrong thing.
-    stale = ci_mod.stale_files(conn, paths.root, diffs)
-    if stale:
+    if report.stale_files:
         # In `--json` mode the warning goes to stderr: mixing it into stdout
         # would make the report unparseable. The same data is in `stale_files`.
         sink = Console(stderr=True) if as_json else console
         sink.print(
-            f"[yellow]index is stale for {len(stale)} changed file(s)[/] — "
+            f"[yellow]index is stale for {len(report.stale_files)} changed file(s)[/] — "
             f"run [bold]oracle -r {paths.root} index[/] first, or the report "
             "will be wrong"
         )
-        for item in stale[:5]:
+        for item in report.stale_files[:5]:
             sink.print(f"  [dim]{item}[/]")
-        if len(stale) > 5:
-            sink.print(f"  [dim]… {len(stale) - 5:,} more[/]")
-
-    sources = None
-    if base_rev:
-        if not ci_mod.git_has_rev(paths.root, base_rev):
-            console.print(f"[red]unknown git revision: {base_rev}[/]")
-            raise typer.Exit(2)
-        sources = ci_mod.read_old_sources(paths.root, diffs, base_rev)
-
-    changed = ci_mod.changed_symbols(conn, diffs, include_vars=include_vars)
-    removed = ci_mod.removed_symbols(conn, diffs, old_sources=sources)
-    affected = (
-        ci_mod.expand(conn, changed, max_depth=depth, limit=limit, test_prefix=test_prefix)
-        if depth
-        else {}
-    )
-    # A call site of a deleted symbol is broken now, not downstream: it belongs
-    # at depth 1 no matter how deep the walk goes. `--depth 0` still means "no
-    # expansion", so the removed table stays the only report of them.
-    if depth:
-        for path, entry in ci_mod.removed_impact(
-            conn, removed, test_prefix=test_prefix
-        ).items():
-            existing = affected.get(path)
-            if existing is None:
-                affected[path] = entry
-            else:
-                existing.roots |= entry.roots
-                existing.depth = min(existing.depth, entry.depth)
-    tests = ci_mod.suggest_tests(
-        conn,
-        set(affected),
-        [item.path for item in diffs],
-        test_prefix=test_prefix,
-        removed_paths={symbol.path for symbol in removed},
-    )
-
-    ordered = sorted(affected.values(), key=lambda item: (item.depth, item.symbol.path))
+        if len(report.stale_files) > 5:
+            sink.print(f"  [dim]… {len(report.stale_files) - 5:,} more[/]")
 
     if as_json:
-        import json
-
-        payload = {
-            "base_rev": base_rev,
-            "stale_files": stale,
-            "files": [{"path": item.path, "added": item.added, "deleted": item.deleted} for item in diffs],
-            "changed": [
-                {"path": hit.path, "kind": hit.kind, "file": hit.file, "line": hit.start_line}
-                for hit in changed
-            ],
-            "removed": [
-                {
-                    "path": symbol.path,
-                    "kind": symbol.kind,
-                    "file": symbol.file,
-                    "line": symbol.line,
-                    "callers": [
-                        {"caller": edge.caller_path, "file": edge.caller_file,
-                         "line": edge.caller_line, "raw": edge.callee_raw}
-                        for edge in symbol.callers
-                    ],
-                }
-                for symbol in removed
-            ],
-            "affected": [
-                {
-                    "path": item.symbol.path,
-                    "kind": item.symbol.kind,
-                    "file": item.symbol.file,
-                    "line": item.symbol.start_line,
-                    "depth": item.depth,
-                    "roots": sorted(item.roots),
-                }
-                for item in ordered
-            ],
-            "tests": [{"path": item.path, "reason": item.reason} for item in tests],
-        }
-        console.print_json(json.dumps(payload))
-        if fail_on_affected and affected:
+        console.print_json(json.dumps(report.to_dict()))
+        if fail_on_affected and report.affected:
             raise typer.Exit(1)
         return
 
+    changed = report.changed
+    removed = report.removed
+    affected = report.affected
+    tests = report.tests
+    ordered = report.ordered_affected()
+
     console.print(
-        f"[bold]{len(diffs)}[/] changed .dm file(s), "
+        f"[bold]{len(report.diffs)}[/] changed .dm file(s), "
         f"[bold]{len(changed)}[/] changed symbol(s), "
         f"[bold]{len(removed)}[/] removed symbol(s), "
         f"[bold]{len(affected)}[/] affected downstream"
@@ -821,7 +770,7 @@ def eval_command(
         )
 
     def payload(report: eval_mod.EvalReport) -> dict:
-        return {
+        data: dict = {
             "k": k,
             "total": report.total,
             "hits": report.hits,
@@ -839,6 +788,31 @@ def eval_command(
                 for result in report.results
             ],
         }
+        modes = {result.question.mode for result in report.results}
+        if "symbol" in modes and "text" in modes:
+            data["by_mode"] = {
+                mode: {
+                    "total": sub.total,
+                    "hits": sub.hits,
+                    "recall_at_k": sub.recall_at_k,
+                    "mrr": sub.mrr,
+                    "top1": sub.top1,
+                }
+                for mode in ("symbol", "text")
+                for sub in (report.by_mode(mode),)
+            }
+        return data
+
+    def print_mode_breakdown(prefix: str, report: eval_mod.EvalReport) -> None:
+        sym = report.by_mode("symbol")
+        txt = report.by_mode("text")
+        if sym.total and txt.total:
+            for mode_name, sub in (("symbol", sym), ("text", txt)):
+                console.print(
+                    f"  [dim]{prefix}{mode_name:<6}[/] "
+                    f"recall@{k} {sub.recall_at_k:.0%} · "
+                    f"MRR {sub.mrr:.3f} · top-1 {sub.top1:.0%} ({sub.hits}/{sub.total})"
+                )
 
     if compare:
         import json
@@ -864,10 +838,12 @@ def eval_command(
             f"[bold]lexical[/]  recall@{k} {lexical.recall_at_k:.0%} · "
             f"MRR {lexical.mrr:.3f} · top-1 {lexical.top1:.0%}"
         )
+        print_mode_breakdown("lexical ", lexical)
         console.print(
             f"[bold]semantic[/] recall@{k} {vector.recall_at_k:.0%} · "
             f"MRR {vector.mrr:.3f} · top-1 {vector.top1:.0%}"
         )
+        print_mode_breakdown("semantic ", vector)
         return
 
     report = (
@@ -899,6 +875,7 @@ def eval_command(
         f"[bold]top-1[/] {report.top1:.0%}   "
         f"({report.hits}/{report.total})"
     )
+    print_mode_breakdown("", report)
 
 
 @app.command()
@@ -1131,20 +1108,19 @@ def overrides(
     as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
 ) -> None:
     """List descendant overrides of a proc and whether they call ..()."""
+    import json
+
     conn = _conn(ctx)
     if not query.get_symbol(conn, path):
         # Distinct from "exists but no overrides": a typo'd path must not
         # look like an empty override family.
-        console.print(f"[red]not found:[/] {path}")
+        if as_json:
+            console.print_json(json.dumps({"error": f"not found: {path}"}))
+        else:
+            console.print(f"[red]not found:[/] {path}")
         raise typer.Exit(2)
     items = query.overrides(conn, path, limit=limit)
-    if not items:
-        console.print(f"[yellow]no overrides of[/] {path}")
-        raise typer.Exit(1)
-
     if as_json:
-        import json
-
         console.print_json(
             json.dumps(
                 [
@@ -1160,6 +1136,9 @@ def overrides(
             )
         )
         return
+    if not items:
+        console.print(f"[yellow]no overrides of[/] {path}")
+        raise typer.Exit(1)
 
     table = Table(title=f"overrides of {path} ({len(items):,})", header_style="bold")
     table.add_column("override", overflow="fold")

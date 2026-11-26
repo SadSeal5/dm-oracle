@@ -41,6 +41,7 @@ MEMBER_NODES = PROC_NODES | VAR_NODES | VERB_NODES | ASSIGN_NODES
 # `#define NAME value` and `#define NAME(params) value`. The name is a C-style
 # identifier; the parameter list cannot contain parentheses.
 _DEFINE_LINE = re.compile(r"^\s*#define\s+([A-Za-z_]\w*)(\(([^()]*)\))?\s*(.*)$")
+_ALL_CAPS_PROC_RE = re.compile(r"^[A-Z][A-Z0-9]*_[A-Z0-9_]*$")
 
 PROC_SEGMENT = "proc"
 VAR_SEGMENT = "var"
@@ -362,6 +363,77 @@ def _declaration_start(node: Node, source: bytes) -> int:
     return start
 
 
+def _proc_header_text(node: Node, source: bytes, body: Node | None) -> str:
+    end = body.start_byte if body is not None else node.end_byte
+    start = node.start_byte
+    comment_spans = [
+        (child.start_byte, child.end_byte)
+        for child in node.children
+        if child.type == "comment" and child.start_byte < end
+    ]
+    if not comment_spans:
+        return source[start:end].decode("utf-8", "replace")
+    parts: list[bytes] = []
+    cursor = start
+    for c_start, c_end in comment_spans:
+        if c_start > cursor:
+            parts.append(source[cursor:c_start])
+        cursor = max(cursor, min(c_end, end))
+    if cursor < end:
+        parts.append(source[cursor:end])
+    return b"".join(parts).decode("utf-8", "replace")
+
+
+def _unbalanced_parens(text: str) -> bool:
+    depth = 0
+    quote: str | None = None
+    escaped = False
+    for ch in text:
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in {'"', "'"}:
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                return True
+    return depth != 0
+
+
+def _is_bogus_proc_override(
+    node: Node,
+    source: bytes,
+    name: str,
+    body: Node | None,
+    body_text: str,
+    current_type: str | None,
+) -> bool:
+    if node.type != "proc_override":
+        return False
+    if current_type is None:
+        return True
+    if _ALL_CAPS_PROC_RE.match(name) and (not body_text.strip() or node.has_error):
+        return True
+    header = _proc_header_text(node, source, body)
+    if "(" not in header or _unbalanced_parens(header):
+        return True
+    header_line = node.start_point[0]
+    for gc in node.children:
+        if gc.type == "ERROR" and gc.start_point[0] == header_line:
+            stripped = _text(gc, source).lstrip(" \t")
+            if stripped and not stripped.startswith(("\n", "\r")):
+                return True
+    return False
+
+
 def _walk(
     node: Node,
     source: bytes,
@@ -372,11 +444,12 @@ def _walk(
     depth: int = 0,
     in_proc: bool = False,
     decl_start: int | None = None,
+    children_override: list[Node] | None = None,
 ) -> None:
     if depth > 32:
         return
 
-    for child in _named_children(node):
+    for child in (children_override if children_override is not None else _named_children(node)):
         ntype = child.type
 
         if ntype in TYPE_NODES:
@@ -388,6 +461,22 @@ def _walk(
             raw = _type_path_text(child, source)
             if not raw:
                 continue
+            first_ident = _first_child_of_type(child, {"identifier"})
+            header_line = first_ident.start_point[0] if first_ident is not None else child.start_point[0]
+            same_line_chain = [
+                gc
+                for gc in _named_children(child)
+                if gc.start_point[0] == header_line
+                and (gc.type == "subtype_definition" or gc.type in MEMBER_NODES)
+            ]
+            # Broken path fragments (e.g. `/turf/...` wrapped in ERROR on the header
+            # line) lack a clean chain child and attach unrelated siblings below.
+            if not same_line_chain and any(
+                gc.type == "ERROR" and gc.start_point[0] == header_line
+                for gc in child.children
+            ):
+                continue
+
             path = _join_path(current_type, raw)
             prefix = _is_prefix_form(child, source)
             body = _body_node(child)
@@ -462,10 +551,11 @@ def _walk(
                 depth + 1,
                 in_proc,
                 start,
+                children_override=same_line_chain if same_line_chain else None,
             )
             continue
 
-        if ntype in PROC_NODES:
+        if ntype in PROC_NODES or ntype in VERB_NODES:
             if in_proc:
                 # DM has no nested procs; a proc node inside a body is a
                 # grammar artefact, not a declaration.
@@ -477,16 +567,22 @@ def _walk(
             name = name.split("(", 1)[0].strip()
             if not name:
                 continue
-            if current_type:
-                path = _join_path(current_type, f"{PROC_SEGMENT}/{name}")
-            else:
-                path = f"/{PROC_SEGMENT}/{name}"
             body = _body_node(child)
+            body_text = _text(body, source) if body else ""
+            if _is_bogus_proc_override(child, source, name, body, body_text, current_type):
+                continue
+            is_verb = ntype in VERB_NODES
+            kind = "verb" if is_verb else "proc"
+            segment = VERB_SEGMENT if is_verb else PROC_SEGMENT
+            if current_type:
+                path = _join_path(current_type, f"{segment}/{name}")
+            else:
+                path = f"/{segment}/{name}"
             symbol = ParsedSymbol(
-                kind="proc",
+                kind=kind,
                 path=path,
                 name=name,
-                parent=_split_owner(path, PROC_SEGMENT) or current_type,
+                parent=_split_owner(path, segment) or current_type,
                 signature=_signature(child, source, body, path),
                 start_line=child.start_point[0] + 1,
                 end_line=child.end_point[0] + 1,
@@ -494,7 +590,7 @@ def _walk(
                 end_byte=child.end_byte,
                 flags=_flags(child, source),
                 doc=_doc_comment(source, child.start_point[0] + 1, lines),
-                body=_text(body, source) if body else "",
+                body=body_text,
                 node=child,
             )
             symbol.body_hash = hashlib.sha1(
@@ -560,32 +656,6 @@ def _walk(
             )
             continue
 
-        if ntype in VERB_NODES:
-            if in_proc:
-                continue
-            raw = _path_text(child, source)
-            if not raw:
-                continue
-            name = raw.rsplit("/", 1)[-1].split("(", 1)[0].strip()
-            path = _join_path(current_type, f"{VERB_SEGMENT}/{name}")
-            body = _body_node(child)
-            out.symbols.append(
-                ParsedSymbol(
-                    kind="verb",
-                    path=path,
-                    name=name,
-                    parent=_split_owner(path, VERB_SEGMENT) or current_type,
-                    signature=_signature(child, source, body, path),
-                    start_line=child.start_point[0] + 1,
-                    end_line=child.end_point[0] + 1,
-                    start_byte=child.start_byte,
-                    end_byte=child.end_byte,
-                    doc=_doc_comment(source, child.start_point[0] + 1, lines),
-                    body=_text(body, source) if body else "",
-                )
-            )
-            continue
-
         if ntype in INCLUDE_NODES:
             match = re.search(r'[<"]([^>"]+)[>"]', _text(child, source))
             if match:
@@ -621,12 +691,12 @@ def _walk(
 
 
 def _blank_block_comments(text: str) -> list[str]:
-    """Return *text* as lines with block comments replaced by nothing.
+    """Return *text* as lines with block comments and line comments removed.
 
     Line numbering is preserved so a recovered define keeps its real line.
-    Quotes are tracked so a `/*` inside a string literal does not start a
-    comment; line comments need no handling, because a directive cannot start
-    after `//`.
+    Quotes are tracked so `/*` or `//` inside a string literal stays intact,
+    and `//` stops line scanning so `//***` banners cannot start block comments
+    and trailing comments do not pollute `#define` values.
     """
     out: list[str] = []
     in_block = False
@@ -659,6 +729,8 @@ def _blank_block_comments(text: str) -> list[str]:
                 pieces.append(char)
                 index += 1
                 continue
+            if line.startswith("//", index):
+                break
             if line.startswith("/*", index):
                 in_block = True
                 index += 2
@@ -901,12 +973,13 @@ ALL_CAPS_WORD_RE = _SIGNAL_NAME_RE
 _STR_SIGNAL_RE = re.compile(r'^\s*"([^"]+)"\s*$')
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_]\w*$")
 
-_REGISTER_FUNCS = {"registersignal"}
+_REGISTER_FUNCS = {"registersignal", "registersignals"}
 _EMIT_FUNCS = {"send_signal"}
 _CALLBACK_FUNCS = {"callback", "invoke", "invoke_async"}
 # Pure proc references: never calls of their own, only handled by the
 # enclosing RegisterSignal/CALLBACK/INVOKE node.
 _PROC_REF_FUNCS = {"proc_ref", "type_proc_ref"}
+_LIST_ARG_RE = re.compile(r"^\s*list\s*\((.*)\)\s*$", re.DOTALL | re.IGNORECASE)
 
 
 def _with_receiver(name: str, receiver: str | None) -> str:
@@ -977,8 +1050,21 @@ def _signal_name(arg: str) -> str | None:
     match = _STR_SIGNAL_RE.match(text)
     if match:
         return match.group(1)
-    match = _SIGNAL_NAME_RE.search(text)
-    return match.group(1) if match else None
+def _signal_names(arg: str) -> list[str]:
+    """Extract one or more signal constants from a RegisterSignal(s) argument."""
+    text = (arg or "").strip()
+    if not text:
+        return []
+    list_match = _LIST_ARG_RE.match(text)
+    if list_match:
+        names: list[str] = []
+        for item in _split_args(list_match.group(1)):
+            name = _signal_name(item)
+            if name and name not in names:
+                names.append(name)
+        return names
+    single = _signal_name(text)
+    return [single] if single else []
 
 
 def _split_args(text: str) -> list[str]:
@@ -1029,9 +1115,12 @@ def _call_target(node: Node, source: bytes) -> str | None:
     if not children:
         return None
     first = children[0]
-    if first.type == "argument_list":
+    if first.type == "argument_list" or first.type == "ERROR":
         return None
-    return _strip_call_args(_text(first, source)) or None
+    target = _strip_call_args(_text(first, source))
+    if not target or "\n" in target or "\r" in target:
+        return None
+    return target
 
 
 def _add_call(
@@ -1091,6 +1180,28 @@ def _args_of(node: Node, source: bytes) -> list[str]:
     return _split_args(_text(args_node, source))
 
 
+def _mark_consumed_proc_ref(
+    node: Node,
+    handler_idx: int,
+    source: bytes,
+    consumed_refs: set[tuple[int, int]],
+) -> None:
+    args_node = _first_child_of_type(node, {"argument_list"})
+    if args_node is None:
+        return
+    arg_nodes = _named_children(args_node)
+    if not (0 <= handler_idx < len(arg_nodes)):
+        return
+    stack = [arg_nodes[handler_idx]]
+    while stack:
+        curr = stack.pop()
+        if curr.type in CALL_NODES:
+            target = _call_target(curr, source)
+            if target and target.rsplit(".", 1)[-1].lower().strip() == "global_proc_ref":
+                consumed_refs.add((curr.start_byte, curr.end_byte))
+        stack.extend(curr.children)
+
+
 def _indirect(
     target: str,
     node: Node,
@@ -1098,6 +1209,7 @@ def _indirect(
     out: ParsedFile,
     proc_paths: dict[int, str],
     seen: set[tuple[str, int, int, str | None]],
+    consumed_refs: set[tuple[int, int]] | None = None,
 ) -> bool:
     """Handle indirect invocation macros. True when the node is consumed.
 
@@ -1120,6 +1232,8 @@ def _indirect(
         return True
 
     if lowered == "global_proc_ref":
+        if consumed_refs is not None and (node.start_byte, node.end_byte) in consumed_refs:
+            return True
         handler = _handler_target(_text(node, source))
         if handler:
             _add_call(out, proc_paths, seen, handler, "callback", node)
@@ -1127,16 +1241,21 @@ def _indirect(
 
     if lowered in _REGISTER_FUNCS:
         if recv_part is not None:
-            target_raw, signal = recv_part, (_signal_name(args[0]) if args else None)
-            handler_raw = _handler_target(args[1]) if len(args) >= 2 else None
+            target_raw = recv_part
+            signals = _signal_names(args[0]) if args else []
+            handler_idx = 1
         else:
             target_raw = args[0] if args else None
-            signal = _signal_name(args[1]) if len(args) >= 2 else None
-            handler_raw = _handler_target(args[2]) if len(args) >= 3 else None
-        if not signal:
+            signals = _signal_names(args[1]) if len(args) >= 2 else []
+            handler_idx = 2
+        handler_raw = _handler_target(args[handler_idx]) if len(args) > handler_idx else None
+        if not signals:
             return False
-        _record_signal(out, proc_paths, "register", signal, target_raw, handler_raw, node)
+        for signal in signals:
+            _record_signal(out, proc_paths, "register", signal, target_raw, handler_raw, node)
         if handler_raw:
+            if consumed_refs is not None:
+                _mark_consumed_proc_ref(node, handler_idx, source, consumed_refs)
             _add_call(out, proc_paths, seen, handler_raw, "signal", node)
             return True
         # A dynamic handler still records the registration, but the plain
@@ -1158,6 +1277,8 @@ def _indirect(
         receiver = args[0] if args else None
         handler = _handler_target(args[1] if len(args) >= 2 else "", receiver)
         if handler:
+            if consumed_refs is not None:
+                _mark_consumed_proc_ref(node, 1, source, consumed_refs)
             _add_call(out, proc_paths, seen, handler, "callback", node)
             return True
         return False
@@ -1176,12 +1297,13 @@ def collect_calls(root: Node, source: bytes, proc_paths: dict[int, str], out: Pa
     """
     stack: list[Node] = [root]
     seen: set[tuple[str, int, int, str | None]] = set()
+    consumed_refs: set[tuple[int, int]] = set()
 
     while stack:
         node = stack.pop()
         if node.type in CALL_NODES:
             target = _call_target(node, source)
-            if target and not _indirect(target, node, source, out, proc_paths, seen):
+            if target and not _indirect(target, node, source, out, proc_paths, seen, consumed_refs):
                 _add_call(out, proc_paths, seen, target, "call", node)
         elif node.type in NEW_NODES:
             literal = _first_child_of_type(node, {"type_literal"})

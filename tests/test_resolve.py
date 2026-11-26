@@ -11,7 +11,7 @@ def _build(conn: sqlite3.Connection) -> dict[str, int]:
     file_id = store.insert_file(conn, "code/test.dm", 100, "abc", 0.0)
     ids: dict[str, int] = {}
 
-    for path in ("/obj", "/obj/item", "/obj/item/weapon", "/mob", "/datum"):
+    for path in ("/obj", "/obj/item", "/obj/item/weapon", "/mob", "/turf"):
         ids[path] = add_symbol(conn, file_id, "type", path)
 
     procs = [
@@ -21,7 +21,7 @@ def _build(conn: sqlite3.Connection) -> dict[str, int]:
         ("/obj/item/weapon/proc/swing", "/obj/item/weapon"),
         ("/obj/item/weapon/proc/foo", "/obj/item/weapon"),
         ("/mob/proc/zzz", "/mob"),
-        ("/datum/proc/zzz", "/datum"),
+        ("/turf/proc/zzz", "/turf"),
         ("/proc/global_helper", None),
     ]
     for path, parent in procs:
@@ -122,29 +122,30 @@ def test_builtin_calls_are_not_reported_as_unresolved(conn: sqlite3.Connection) 
     assert counts.get("unresolved", 0) == 0
 
 
-def test_builtin_matching_is_case_insensitive_and_covers_common_builtins(
+def test_builtin_matching_is_case_sensitive_and_covers_common_builtins(
     conn: sqlite3.Connection,
 ) -> None:
     file_id = store.insert_file(conn, "code/builtins.dm", 100, "sha2", 0.0)
     caller = add_symbol(conn, file_id, "proc", "/obj/item/proc/go2", parent="/obj/item")
-    # DM identifiers are case-insensitive: `CRASH` is the same engine builtin
-    # as `crash`. The newly added entries are common builtins that used to be
-    # the most frequent unresolved names on real forks.
     for raw in (
         "CRASH",
-        "Crash",
-        "ISMOVABLE",
+        "ismovable",
         "isturf",
         "english_list",
         "defined",
         "get_turf",
         "icon2base64",
+        "vector",
+        "output",
+        "refcount",
     ):
+        add_call(conn, file_id, caller, raw)
+    for raw in ("Crash", "ISMOVABLE"):
         add_call(conn, file_id, caller, raw)
 
     counts = resolve_all(conn)
-    assert counts["builtin"] == 8
-    assert counts.get("unresolved", 0) == 0
+    assert counts["builtin"] == 10
+    assert counts.get("unresolved", 0) == 2
 
     # A repo proc still wins over a same-named builtin (chain is checked first).
     add_symbol(conn, file_id, "proc", "/obj/item/proc/matrix", parent="/obj/item")
@@ -152,6 +153,8 @@ def test_builtin_matching_is_case_insensitive_and_covers_common_builtins(
     resolve_all(conn)
     resolved = _resolved(conn)
     assert resolved["matrix"] == ("/obj/item/proc/matrix", "exact")
+    assert resolved["Crash"] == (None, "unresolved")
+    assert resolved["ISMOVABLE"] == (None, "unresolved")
 
 
 def test_declared_type_ignores_var_modifiers() -> None:

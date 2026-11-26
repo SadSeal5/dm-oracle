@@ -82,6 +82,75 @@ class TestSuggestion:
     reason: str
 
 
+@dataclass
+class CIReport:
+    base_rev: str | None = None
+    stale_files: list[str] = field(default_factory=list)
+    diffs: list[FileDiff] = field(default_factory=list)
+    changed: list[query.SymbolHit] = field(default_factory=list)
+    removed: list[RemovedSymbol] = field(default_factory=list)
+    affected: dict[str, Affected] = field(default_factory=dict)
+    tests: list[TestSuggestion] = field(default_factory=list)
+
+    def ordered_affected(self) -> list[Affected]:
+        return sorted(
+            (item for item in self.affected.values() if item.symbol is not None),
+            key=lambda item: (item.depth, item.symbol.path),
+        )
+
+    def to_dict(self) -> dict:
+        return {
+            "base_rev": self.base_rev,
+            "stale_files": list(self.stale_files),
+            "files": [
+                {"path": item.path, "added": item.added, "deleted": item.deleted}
+                for item in self.diffs
+            ],
+            "changed": [
+                {
+                    "path": hit.path,
+                    "kind": hit.kind,
+                    "file": hit.file,
+                    "line": hit.start_line,
+                }
+                for hit in self.changed
+            ],
+            "removed": [
+                {
+                    "path": symbol.path,
+                    "kind": symbol.kind,
+                    "file": symbol.file,
+                    "line": symbol.line,
+                    "callers": [
+                        {
+                            "caller": edge.caller_path,
+                            "file": edge.caller_file,
+                            "line": edge.caller_line,
+                            "raw": edge.callee_raw,
+                        }
+                        for edge in symbol.callers
+                    ],
+                }
+                for symbol in self.removed
+            ],
+            "affected": [
+                {
+                    "path": item.symbol.path,
+                    "kind": item.symbol.kind,
+                    "file": item.symbol.file,
+                    "line": item.symbol.start_line,
+                    "depth": item.depth,
+                    "roots": sorted(item.roots),
+                }
+                for item in self.ordered_affected()
+            ],
+            "tests": [
+                {"path": item.path, "reason": item.reason}
+                for item in self.tests
+            ],
+        }
+
+
 def _strip_prefix(path: str) -> str:
     path = path.strip().strip('"')
     if path.startswith("a/") or path.startswith("b/"):
@@ -189,6 +258,12 @@ def _old_text(lines: list[tuple[int, str]]) -> str:
     return "\n".join(out)
 
 
+def _validate_git_ref(ref: str) -> str:
+    if not ref or ref.startswith("-") or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in ref):
+        raise ValueError(f"invalid git ref: {ref!r}")
+    return ref
+
+
 def git_diff(root: Path, base: str | None = "HEAD", staged: bool = False) -> str:
     """Run ``git diff`` in *root* and return unified output."""
     command = [
@@ -204,7 +279,10 @@ def git_diff(root: Path, base: str | None = "HEAD", staged: bool = False) -> str
     if staged:
         command.append("--cached")
     if base:
-        command.append(base)
+        _validate_git_ref(base)
+        command.extend(["--end-of-options", base, "--"])
+    else:
+        command.append("--")
     result = subprocess.run(
         command,
         capture_output=True,
@@ -219,8 +297,21 @@ def git_diff(root: Path, base: str | None = "HEAD", staged: bool = False) -> str
 
 def git_has_rev(root: Path, rev: str) -> bool:
     """Whether *rev* names a commit in *root*."""
+    try:
+        _validate_git_ref(rev)
+    except ValueError:
+        return False
     result = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"],
+        [
+            "git",
+            "-C",
+            str(root),
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            f"{rev}^{{commit}}",
+        ],
         capture_output=True,
         text=True,
     )
@@ -233,8 +324,11 @@ def git_show(root: Path, rev: str, path: str) -> str | None:
     A file that did not exist at *rev* (an addition) and a path that is not
     tracked both return ``None``; the caller falls back to the diff text.
     """
+    _validate_git_ref(rev)
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+        raise ValueError(f"invalid git path: {path!r}")
     result = subprocess.run(
-        ["git", "-C", str(root), "show", f"{rev}:{path}"],
+        ["git", "-C", str(root), "show", "--end-of-options", f"{rev}:{path}"],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -305,13 +399,21 @@ def stale_files(
     return stale
 
 
+def _is_child_or_enclosed(type_hit: query.SymbolHit, other: query.SymbolHit) -> bool:
+    if other.parent == type_hit.path:
+        return True
+    if other.path.startswith(type_hit.path.rstrip("/") + "/"):
+        return True
+    return type_hit.start_line <= other.start_line and other.end_line <= type_hit.end_line
+
+
 def changed_symbols(
     conn: sqlite3.Connection,
     diffs: list[FileDiff],
     include_vars: bool = False,
 ) -> list[query.SymbolHit]:
     """Symbols whose line span intersects a changed hunk."""
-    kinds = ("proc", "type", "var", "verb") if include_vars else ("proc", "type")
+    kinds = ("proc", "type", "var", "verb") if include_vars else ("proc", "type", "verb")
     placeholders = ",".join("?" for _ in kinds)
     hits: dict[str, query.SymbolHit] = {}
 
@@ -328,13 +430,26 @@ def changed_symbols(
             """,
             [file_diff.path, *kinds],
         ).fetchall()
-        for row in rows:
-            start, end = int(row["start_line"]), int(row["end_line"])
-            if any(
-                not (end < hunk.new_range[0] or start > hunk.new_range[1])
-                for hunk in file_diff.hunks
-            ):
-                hits.setdefault(row["path"], query._row_to_hit(row))
+        file_hits = [query._row_to_hit(row) for row in rows]
+        non_types = [hit for hit in file_hits if hit.kind != "type"]
+        types = [hit for hit in file_hits if hit.kind == "type"]
+        matched_paths: set[str] = set()
+        for hunk in file_diff.hunks:
+            lo, hi = hunk.new_range
+            hunk_non_types = [
+                hit for hit in non_types if not (hit.end_line < lo or hit.start_line > hi)
+            ]
+            for hit in hunk_non_types:
+                matched_paths.add(hit.path)
+            for hit in types:
+                if hit.end_line < lo or hit.start_line > hi:
+                    continue
+                if any(_is_child_or_enclosed(hit, child) for child in hunk_non_types):
+                    continue
+                matched_paths.add(hit.path)
+        for hit in file_hits:
+            if hit.path in matched_paths:
+                hits.setdefault(hit.path, hit)
     return list(hits.values())
 
 
@@ -519,6 +634,7 @@ def expand(
     max_depth: int = 3,
     limit: int = 400,
     test_prefix: str | None = None,
+    include_synthetic: bool = True,
 ) -> dict[str, Affected]:
     """Transitive reverse dependencies of the changed symbols.
 
@@ -539,6 +655,7 @@ def expand(
     seen = set(roots)
     affected: dict[str, Affected] = {}
     frontier = set(roots)
+    synthetic_clause = "" if include_synthetic else " AND c.synthetic = 0"
 
     for depth in range(1, max_depth + 1):
         if not frontier or len(affected) >= limit:
@@ -546,13 +663,15 @@ def expand(
         next_frontier: set[str] = set()
         items = list(frontier)
         for start in range(0, len(items), 400):
+            if len(affected) >= limit:
+                break
             chunk = items[start : start + 400]
             placeholders = ",".join("?" for _ in chunk)
             rows = conn.execute(
                 f"""
                 SELECT DISTINCT cs.path AS caller, c.callee_path AS callee
                 FROM calls c JOIN symbols cs ON cs.id = c.caller_symbol_id
-                WHERE c.callee_path IN ({placeholders})
+                WHERE c.callee_path IN ({placeholders}){synthetic_clause}
                 """,
                 chunk,
             ).fetchall()
@@ -572,6 +691,8 @@ def expand(
                 affected[caller] = Affected(symbol=None, depth=depth, roots=roots[caller])
                 if len(affected) >= limit:
                     break
+            if len(affected) >= limit:
+                break
         frontier = next_frontier
 
     if affected:
@@ -667,3 +788,73 @@ def suggest_tests(
             add(hit.path, f"mentions {stem}")
 
     return list(suggestions.values())[:limit]
+
+
+def analyze_diff(
+    conn: sqlite3.Connection,
+    root: Path,
+    diffs: list[FileDiff],
+    *,
+    base_rev: str | None = None,
+    depth: int = 3,
+    limit: int = 400,
+    include_vars: bool = False,
+    test_prefix: str = "/datum/unit_test",
+    include_synthetic: bool = True,
+) -> CIReport:
+    """Run the full change-impact pipeline over parsed `.dm` diffs."""
+    if not diffs:
+        return CIReport(base_rev=base_rev)
+
+    stale = stale_files(conn, root, diffs)
+
+    old_sources = None
+    if base_rev:
+        if not git_has_rev(root, base_rev):
+            raise ValueError(f"unknown git revision: {base_rev}")
+        old_sources = read_old_sources(root, diffs, base_rev)
+
+    changed = changed_symbols(conn, diffs, include_vars=include_vars)
+    removed = removed_symbols(conn, diffs, old_sources=old_sources)
+    affected = (
+        expand(
+            conn,
+            changed,
+            max_depth=depth,
+            limit=limit,
+            test_prefix=test_prefix,
+            include_synthetic=include_synthetic,
+        )
+        if depth > 0
+        else {}
+    )
+    # A call site of a deleted symbol is broken now, not downstream: it belongs
+    # at depth 1 no matter how deep the walk goes. `--depth 0` still means "no
+    # expansion", so the removed table stays the only report of them.
+    if depth > 0:
+        for path, entry in removed_impact(
+            conn, removed, test_prefix=test_prefix
+        ).items():
+            existing = affected.get(path)
+            if existing is None:
+                affected[path] = entry
+            else:
+                existing.roots |= entry.roots
+                existing.depth = min(existing.depth, entry.depth)
+
+    tests = suggest_tests(
+        conn,
+        set(affected),
+        [item.path for item in diffs],
+        test_prefix=test_prefix,
+        removed_paths={symbol.path for symbol in removed},
+    )
+    return CIReport(
+        base_rev=base_rev,
+        stale_files=stale,
+        diffs=diffs,
+        changed=changed,
+        removed=removed,
+        affected=affected,
+        tests=tests,
+    )

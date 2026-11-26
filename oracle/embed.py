@@ -24,11 +24,12 @@ from . import query
 
 DEFAULT_MODEL = "minishlab/potion-base-8M"
 DEFAULT_MAX_CHARS = 1200
-EMBED_KINDS = ("proc", "type")
+EMBED_KINDS = ("proc", "verb", "type")
 
 console = Console()
 
 _CACHE: dict[str, tuple[float, "np.ndarray", "np.ndarray"]] = {}
+_MODEL_CACHE: dict[str, object] = {}
 
 
 def _require_numpy() -> None:
@@ -48,6 +49,10 @@ class Embedder:
 
     def _load(self):
         if self._model is None:
+            cached = _MODEL_CACHE.get(self.model_name)
+            if cached is not None:
+                self._model = cached
+                return self._model
             try:
                 from model2vec import StaticModel
             except ImportError as exc:  # pragma: no cover
@@ -56,7 +61,9 @@ class Embedder:
                     "`pip install -e '.[embeddings]'`"
                 ) from exc
 
-            self._model = StaticModel.from_pretrained(self.model_name)
+            model = StaticModel.from_pretrained(self.model_name)
+            _MODEL_CACHE[self.model_name] = model
+            self._model = model
         return self._model
 
     @property
@@ -150,7 +157,7 @@ def build_embeddings(
     sql = (
         "SELECT s.id, s.path, s.signature, s.doc, fts.body "
         "FROM symbols s JOIN symbols_fts fts ON fts.rowid = s.id "
-        "WHERE s.kind IN ('proc', 'type') ORDER BY s.id"
+        "WHERE s.kind IN ('proc', 'verb', 'type') ORDER BY s.id"
     )
     if limit is not None:
         sql += f" LIMIT {max(0, int(limit))}"
@@ -189,13 +196,19 @@ def build_embeddings(
             )
             written += len(payload)
             progress.advance(task, len(payload))
-    conn.commit()
-    # Fresh vectors for the current symbol ids: the dirty flag set by any
-    # re-index is cleared here, re-enabling semantic search.
+    conn.execute("DELETE FROM embeddings WHERE model != ?", (model_name,))
     conn.execute(
-        "INSERT INTO meta(key, value) VALUES('embeddings_dirty', '0') "
-        "ON CONFLICT(key) DO UPDATE SET value = '0'"
+        "INSERT INTO meta(key, value) VALUES('embedding_model', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (model_name,),
     )
+    if limit is None:
+        # Fresh vectors for the current symbol ids: the dirty flag set by any
+        # re-index is cleared here, re-enabling semantic search.
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES('embeddings_dirty', '0') "
+            "ON CONFLICT(key) DO UPDATE SET value = '0'"
+        )
     conn.commit()
     _CACHE.clear()
     elapsed = time.perf_counter() - started
@@ -215,6 +228,11 @@ def _cache_key(conn: sqlite3.Connection, model_name: str) -> str:
         mtime = os.path.getmtime(path) if path else 0.0
     except OSError:
         mtime = 0.0
+    try:
+        dv_row = conn.execute("PRAGMA data_version").fetchone()
+        data_version = int(dv_row[0]) if dv_row is not None else 0
+    except sqlite3.OperationalError:
+        data_version = 0
     # A re-index that changed symbol ids makes the stored vectors stale; the
     # dirty flag changes the key so a cached matrix is never reused across it.
     try:
@@ -224,7 +242,7 @@ def _cache_key(conn: sqlite3.Connection, model_name: str) -> str:
         dirty_value = dirty["value"] if dirty else "0"
     except sqlite3.OperationalError:
         dirty_value = "0"
-    return f"{path}:{mtime}:{dirty_value}:{model_name}"
+    return f"{path}:{mtime}:{data_version}:{dirty_value}:{model_name}"
 
 
 def _load_matrix(conn: sqlite3.Connection, model_name: str) -> tuple[np.ndarray, np.ndarray]:
@@ -272,6 +290,8 @@ def semantic_scores(
     limit: int = 20,
 ) -> list[tuple[int, float]]:
     _require_numpy()
+    if not has_embeddings(conn):
+        return []
     ids, matrix = _load_matrix(conn, model_name)
     if ids.size == 0:
         return []
@@ -350,14 +370,17 @@ def hybrid_semantic_search(
     if limit == 0 or not text.strip():
         return []
     lexical = query.hybrid_search(conn, text, limit=max(limit * 3, 30))
+    if _is_embeddings_dirty(conn):
+        return lexical[:limit]
     if not lexical:
         return semantic_hits(conn, text, model_name=model_name, limit=limit)
 
-    tokens = {token.lower() for token in query._content_tokens(text)}
-    joined = "_".join(sorted(tokens))
+    ordered_tokens = [token.lower() for token in query._content_tokens(text)]
+    tokens = set(ordered_tokens)
+    joined = "_".join(ordered_tokens)
     top = lexical[0]
     segments = {part for part in re.split(r"[/_]", top.path.lower()) if part}
-    confident = top.kind == "proc" and (
+    confident = top.kind in ("proc", "verb") and (
         top.name.lower() in {text.strip().lower(), joined}
         or (tokens and tokens <= segments)
     )
@@ -375,6 +398,16 @@ def embedding_model(conn: sqlite3.Connection) -> str:
     return row["value"] if row else DEFAULT_MODEL
 
 
+def _is_embeddings_dirty(conn: sqlite3.Connection) -> bool:
+    try:
+        dirty = conn.execute(
+            "SELECT value FROM meta WHERE key = 'embeddings_dirty'"
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return False
+    return bool(dirty and dirty["value"] == "1")
+
+
 def has_embeddings(conn: sqlite3.Connection) -> bool:
     """True when usable vectors exist.
 
@@ -382,12 +415,9 @@ def has_embeddings(conn: sqlite3.Connection) -> bool:
     the stored vectors no longer line up with the symbols — semantic search
     must fall back to lexical until `oracle embed` re-runs.
     """
+    if _is_embeddings_dirty(conn):
+        return False
     try:
-        dirty = conn.execute(
-            "SELECT value FROM meta WHERE key = 'embeddings_dirty'"
-        ).fetchone()
-        if dirty and dirty["value"] == "1":
-            return False
         row = conn.execute("SELECT COUNT(*) AS n FROM embeddings").fetchone()
     except sqlite3.OperationalError:
         return False

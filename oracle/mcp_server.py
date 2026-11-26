@@ -137,12 +137,13 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
         with db() as conn:
             if semantic and embed.has_embeddings(conn):
                 hits = embed.hybrid_semantic_search(conn, query_text, limit=limit)
-                return json.dumps([_hit(hit) for hit in hits], indent=2)
+                return json.dumps(
+                    [{**_hit(hit), "snippet": ""} for hit in hits],
+                    indent=2,
+                )
             results = query.search_text(conn, query_text, limit=limit)
             return json.dumps(
-                [{"path": hit.path, "kind": hit.kind, "file": hit.file,
-                  "line": hit.start_line, "snippet": snippet}
-                 for hit, snippet in results],
+                [{**_hit(hit), "snippet": snippet} for hit, snippet in results],
                 indent=2,
             )
 
@@ -249,7 +250,10 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
         source_root: str,
         include_source: bool = False,
     ) -> str:
-        source_paths = RepoPaths.discover(source_root)
+        try:
+            source_paths = RepoPaths.discover(source_root)
+        except OSError as exc:
+            return json.dumps({"error": str(exc)})
         if not source_paths.db_path.exists():
             return json.dumps(
                 {"error": f"no index at {source_paths.db_path}; "
@@ -258,6 +262,14 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
         with db() as conn:
             source_conn = store.connect(source_paths.db_path)
             try:
+                old = store.is_old_index(source_conn)
+                if old is not None:
+                    return json.dumps(
+                        {
+                            "error": f"source index uses schema v{old}, need v{store.SCHEMA_VERSION}; "
+                                     f"run `oracle -r {source_root} index --force`"
+                        }
+                    )
                 report = multi.port(
                     conn,
                     root,
@@ -270,43 +282,7 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
             finally:
                 source_conn.close()
 
-        def record(item) -> dict | None:
-            if item is None:
-                return None
-            return {
-                "path": item.path,
-                "kind": item.kind,
-                "signature": item.signature,
-                "file": item.file,
-                "line": item.start_line,
-            }
-
-        return json.dumps(
-            {
-                "symbol": report.symbol,
-                "status": report.status,
-                "source": record(report.source),
-                "target": record(report.target),
-                "renamed_to": record(report.renamed_to),
-                "signature_changed": report.signature_changed,
-                "body_changed": report.body_changed,
-                "owner": report.owner,
-                "owner_missing": report.owner_missing,
-                "source_members": report.source_members,
-                "target_members": report.target_members,
-                "target_callers": [
-                    {"caller": e.caller_path, "file": e.caller_file,
-                     "line": e.caller_line, "resolution": e.resolution}
-                    for e in report.target_callers
-                ],
-                "source_callees": [
-                    {"callee": e.callee_path or e.callee_raw, "resolution": e.resolution}
-                    for e in report.source_callees
-                ],
-                "source_code": report.source_code if include_source else "",
-            },
-            indent=2,
-        )
+        return json.dumps(report.to_dict(include_source=include_source), indent=2)
 
     @server.tool(
         description=(
@@ -316,85 +292,31 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
     )
     def oracle_ci(
         base: str = "HEAD",
+        base_rev: str | None = None,
         depth: int = 3,
         limit: int = 300,
         include_vars: bool = False,
         test_prefix: str = "/datum/unit_test",
+        include_synthetic: bool = True,
     ) -> str:
         with db() as conn:
             try:
                 text = ci_mod.git_diff(root, base=base or None)
-            except RuntimeError as exc:
-                return json.dumps({"error": str(exc)})
-            diffs = ci_mod.parse_unified_diff(text)
-            if not diffs:
-                return json.dumps(
-                    {"files": [], "changed": [], "removed": [], "affected": [], "tests": []}
+                diffs = ci_mod.parse_unified_diff(text)
+                report = ci_mod.analyze_diff(
+                    conn,
+                    root,
+                    diffs,
+                    base_rev=base_rev,
+                    depth=depth,
+                    limit=limit,
+                    include_vars=include_vars,
+                    test_prefix=test_prefix,
+                    include_synthetic=include_synthetic,
                 )
-            changed = ci_mod.changed_symbols(conn, diffs, include_vars=include_vars)
-            removed = ci_mod.removed_symbols(conn, diffs)
-            # Mirror the CLI `ci`: `--depth 0` means "no expansion", and the
-            # removed table stays the only report of a deleted symbol's call
-            # sites, so removed_impact is merged only when depth > 0.
-            affected = (
-                ci_mod.expand(conn, changed, max_depth=depth, limit=limit, test_prefix=test_prefix)
-                if depth
-                else {}
-            )
-            if depth:
-                for path, entry in ci_mod.removed_impact(
-                    conn, removed, test_prefix=test_prefix
-                ).items():
-                    existing = affected.get(path)
-                    if existing is None:
-                        affected[path] = entry
-                    else:
-                        existing.roots |= entry.roots
-                        existing.depth = min(existing.depth, entry.depth)
-            tests = ci_mod.suggest_tests(
-                conn,
-                set(affected),
-                [item.path for item in diffs],
-                test_prefix=test_prefix,
-                removed_paths={symbol.path for symbol in removed},
-            )
-        return json.dumps(
-            {
-                "files": [{"path": item.path, "added": item.added, "deleted": item.deleted}
-                          for item in diffs],
-                "changed": [
-                    {"path": hit.path, "kind": hit.kind, "file": hit.file, "line": hit.start_line}
-                    for hit in changed
-                ],
-                "removed": [
-                    {
-                        "path": symbol.path,
-                        "kind": symbol.kind,
-                        "file": symbol.file,
-                        "line": symbol.line,
-                        "callers": [
-                            {"caller": e.caller_path, "file": e.caller_file,
-                             "line": e.caller_line, "raw": e.callee_raw}
-                            for e in symbol.callers
-                        ],
-                    }
-                    for symbol in removed
-                ],
-                "affected": [
-                    {
-                        "path": item.symbol.path,
-                        "kind": item.symbol.kind,
-                        "file": item.symbol.file,
-                        "line": item.symbol.start_line,
-                        "depth": item.depth,
-                        "roots": sorted(item.roots),
-                    }
-                    for item in sorted(affected.values(), key=lambda i: (i.depth, i.symbol.path if i.symbol else ""))
-                ],
-                "tests": [{"path": item.path, "reason": item.reason} for item in tests],
-            },
-            indent=2,
-        )
+            except (RuntimeError, ValueError) as exc:
+                return json.dumps({"error": str(exc)})
+        return json.dumps(report.to_dict(), indent=2)
 
     @server.tool(
         description=(
