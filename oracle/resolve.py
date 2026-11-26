@@ -25,18 +25,20 @@ from . import store
 # DreamMaker engine builtins that look like proc calls.
 BUILTINS = {
     "abs", "alert", "alist", "animate", "animate_movement", "arccos", "arcsin",
-    "arctan", "arglist", "assoc", "astype", "block", "browse", "browse_rsc",
+    "arctan", "arglist", "assoc", "astype", "ascii2text", "base64_decode",
+    "base64_encode", "block", "browse", "browse_rsc",
     "call", "ceil", "ckey", "ckeyEx", "clamp", "cmptext",
     "cmptextEx", "copytext", "copytext_char", "cos", "crash", "dd_hasprefix",
     "dd_hassuffix", "dd_locate", "dd_range", "dd_replacetext", "dd_suffix",
-    "del", "fcopy", "fcopy_rsc", "fdel", "fexists", "file", "file2text",
-    "filter", "findtext", "findtextEx", "flick", "flist", "floor", "fs",
-    "ftpsend", "ftpconnect", "generator", "get_dir",
+    "defined", "del", "english_list", "fcopy", "fcopy_rsc", "fdel", "fexists",
+    "file", "file2text", "filter", "findtext", "findtextEx", "flick", "flist",
+    "floor", "fs", "ftpsend", "ftpconnect", "generator", "get_area", "get_dir",
     "get_dist", "get_step", "get_step_away", "get_step_rand", "get_step_to",
-    "get_step_towards", "hearers", "html_decode", "html_encode", "icon",
-    "icon_states", "image", "initial", "input",
-    "isarea", "isicon", "isfile", "isinf", "islist", "isnull", "isnum",
-    "ispath", "istext", "istype", "jointext",
+    "get_step_towards", "get_turf", "hearers", "hex2num", "html_decode",
+    "html_encode", "icon", "icon2base64", "icon2html", "icon_states", "image",
+    "initial", "input", "isarea", "isatom", "isicon", "isfile", "isinf",
+    "islist", "ismob", "ismovable", "isnull", "isnum", "ispath", "istext",
+    "isturf", "istype", "jointext",
     "json_decode", "json_encode", "length", "length_char", "link", "list",
     "list2params", "locate", "log", "lowertext", "matrix", "max", "md5", "min",
     "miss", "num2hex", "num2text", "orange", "oview", "oviewers", "params2list",
@@ -44,11 +46,16 @@ BUILTINS = {
     "replacetext", "replacetextEx", "rgb", "rgb2num", "round", "run", "sha1",
     "shell", "shutdown", "sign", "sin", "sleep", "sortList", "sorttext", "sound",
     "spawn", "splittext", "sqrt", "step", "step_away", "step_rand", "step_to",
-    "step_towards", "tan", "text", "text2ascii", "text2num", "text2path",
-    "time2text", "trim", "trunc", "turn", "typesof", "uppertext", "url_decode",
+    "step_towards", "tan", "text", "text2ascii", "text2file", "text2num",
+    "text2path", "time2text", "timeofday", "trim", "trunc", "turn", "typesof",
+    "uppertext", "url_decode",
     "url_encode", "view", "viewers", "walk", "walk_away", "walk_rand", "walk_to",
     "walk_towards", "winset", "winget", "winshow", "world", "wrap",
 }
+# DM identifiers are case-insensitive, so builtin matching is too: `CRASH(...)`
+# is the same builtin as `crash(...)`. The set above keeps the canonical
+# spellings (some are mixed-case, e.g. `ckeyEx`); this is the lookup form.
+_BUILTINS_CI = frozenset(name.lower() for name in BUILTINS)
 
 # Builtin vars with a known static type, used for receiver inference.
 BUILTIN_VAR_TYPES = {
@@ -298,8 +305,11 @@ class Resolver:
             return global_path, "global"
 
         if raw in self.defines:
+            # `#define` names are case-sensitive in the DM preprocessor,
+            # unlike proc names — keep this lookup exact.
             return None, "macro"
-        if raw in BUILTINS:
+        if raw.lower() in _BUILTINS_CI:
+            # Builtins are case-insensitive (`CRASH` == `crash`).
             return None, "builtin"
 
         return self._by_name(raw, caller_path, file_id, allow_unique=True)

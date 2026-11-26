@@ -87,19 +87,19 @@ Call resolution after the full pipeline:
 
 | resolution | count | meaning |
 | --- | --- | --- |
-| `builtin` | 74,346 | engine builtin (`istype`, `initial`, `ispath`, …) |
+| `builtin` | 76,734 | engine builtin (`istype`, `initial`, `ispath`, …; matched case-insensitively) |
 | `macro` | 60,031 | `#define` expansion, not a proc |
 | `receiver` | 35,415 | inferred from `X.foo()` (incl. `istype`-narrowed vars) |
 | `global` | 31,976 | `/proc/name` |
 | `inherited` | 33,136 | found on an ancestor type (incl. `..()` to the nearest defining ancestor) |
 | `exact` | 20,851 | exact path or own type |
-| `unresolved` | 7,492 | likely external or dynamic |
+| `unresolved` | 6,247 | likely external or dynamic |
 | `ambiguous` | 12,492 | multiple candidates, no safe answer |
 | `virtual` | 9,379 | nearest common ancestor of all overrides |
 | `signal` | 7,824 | `SEND_SIGNAL` emission → a registered handler (synthetic) |
 | `type` | 5,477 | `new /obj/...` instantiation |
 | `callback` | 2,928 | `CALLBACK(...)` / `INVOKE_ASYNC(...)` / `GLOBAL_PROC_REF(...)` target |
-| `unique` | 2,597 | single candidate |
+| `unique` | 1,454 | single candidate |
 | `file-local` | 690 | single candidate in the same file |
 | `declared` | 16 | declared but not defined |
 

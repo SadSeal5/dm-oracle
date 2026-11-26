@@ -206,7 +206,8 @@ Nits: N1, N3, N5, N7, N9, N10, N11 (verb overrides), N14, N15, N16 fixed; N4 tes
 
 ### Re-benchmark on SurfShack13 (post-fix, `index --force` + `embed` + `eval --compare`)
 
-- Index: 6,954 files, 292,937 symbols, 300,535 calls in ~57 s.
-- Resolutions: builtin=74,346, macro=60,031, receiver=35,415, inherited=33,136, global=31,976, exact=20,851, ambiguous=12,492, virtual=9,379, signal=7,824, unresolved=7,492, type=5,477, callback=2,928, unique=2,597, file-local=690, declared=16.
-- vs pre-fix v6: macro 60,031 (unchanged), ambiguous 12,492 (was 12,492), signal 7,824 / callback 2,928 (unchanged); `unresolved` dropped 13,682 → 7,492 thanks to M20; vs v5 baseline macro 71,245 → 60,031 and ambiguous 13,747 → 12,492 still hold.
-- Retrieval eval (`evals/ss13.json`, k=5): lexical **recall@5 94% · MRR 0.941 · top-1 94%**, semantic **recall@5 94% · MRR 0.941 · top-1 94%** — identical to the pre-fix run; no regression from any fix.
+- Index: 6,954 files, 292,937 symbols, 304,650 calls in ~58 s (`--force`).
+- Resolutions after the builtin follow-up fix: builtin=76,734 (matched case-insensitively, DM-style), macro=60,031, receiver=35,415, inherited=33,136, global=31,976, exact=20,851, ambiguous=12,492, virtual=9,379, signal=7,824, unresolved=6,247, type=5,477, callback=2,928, unique=1,454, file-local=690, declared=16.
+- vs pre-fix v6: macro 60,031 (unchanged), ambiguous 12,492 (unchanged), signal 7,824 / callback 2,928 (unchanged); `unresolved` dropped 13,682 → 7,492 via M20 (ancestor parent-call walking) → 6,247 after the builtin fix (case-insensitive builtin matching + missing DM builtins added: `CRASH`, `ismovable`, `english_list`, `get_turf`, …). vs v5 baseline macro 71,245 → 60,031 and ambiguous 13,747 → 12,492 still hold.
+- **Unresolved+ambiguous share of all call edges: 26,174/304,650 = 8.59% (pre-fix) → 18,739/304,650 = 6.15% (now).** The remainder is deliberate: `ambiguous` stays an honest first-class outcome, and most remaining `unresolved` are parent calls in global procs (no parent exists) or receiver calls on untyped vars.
+- Retrieval eval (`evals/ss13.json`, k=5): lexical **recall@5 94% · MRR 0.941 · top-1 94%**, semantic **recall@5 94% · MRR 0.941 · top-1 94%** — identical across all runs; no regression from any fix.

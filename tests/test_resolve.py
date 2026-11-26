@@ -122,6 +122,38 @@ def test_builtin_calls_are_not_reported_as_unresolved(conn: sqlite3.Connection) 
     assert counts.get("unresolved", 0) == 0
 
 
+def test_builtin_matching_is_case_insensitive_and_covers_common_builtins(
+    conn: sqlite3.Connection,
+) -> None:
+    file_id = store.insert_file(conn, "code/builtins.dm", 100, "sha2", 0.0)
+    caller = add_symbol(conn, file_id, "proc", "/obj/item/proc/go2", parent="/obj/item")
+    # DM identifiers are case-insensitive: `CRASH` is the same engine builtin
+    # as `crash`. The newly added entries are common builtins that used to be
+    # the most frequent unresolved names on real forks.
+    for raw in (
+        "CRASH",
+        "Crash",
+        "ISMOVABLE",
+        "isturf",
+        "english_list",
+        "defined",
+        "get_turf",
+        "icon2base64",
+    ):
+        add_call(conn, file_id, caller, raw)
+
+    counts = resolve_all(conn)
+    assert counts["builtin"] == 8
+    assert counts.get("unresolved", 0) == 0
+
+    # A repo proc still wins over a same-named builtin (chain is checked first).
+    add_symbol(conn, file_id, "proc", "/obj/item/proc/matrix", parent="/obj/item")
+    add_call(conn, file_id, caller, "matrix")
+    resolve_all(conn)
+    resolved = _resolved(conn)
+    assert resolved["matrix"] == ("/obj/item/proc/matrix", "exact")
+
+
 def test_declared_type_ignores_var_modifiers() -> None:
     # `var/static/list/things` used to yield `/static/list`, which never
     # resolves; the modifier is not part of the type path.
