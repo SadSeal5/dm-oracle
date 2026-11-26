@@ -38,6 +38,28 @@ class CallEdge:
     callee_path: str | None
     resolution: str
     line: int
+    # Invocation kind (`call`/`new`/`signal`/`callback`) and whether the edge
+    # is synthetic (derived from a signal emission, not written in source).
+    kind: str = "call"
+    synthetic: int = 0
+
+
+@dataclass
+class OverrideInfo:
+    """One override of a proc below its base type.
+
+    ``calls_parent`` is whether the override invokes ``..()``; an override that
+    does not *breaks the chain* — the parent implementation never runs.
+    """
+
+    path: str
+    file: str
+    line: int
+    calls_parent: bool
+
+    @property
+    def breaks_chain(self) -> bool:
+        return not self.calls_parent
 
 
 @dataclass
@@ -340,6 +362,69 @@ def outline(conn: sqlite3.Connection, file: str) -> list[SymbolHit]:
     return [_row_to_hit(row) for row in rows]
 
 
+def overrides(conn: sqlite3.Connection, proc_path: str, limit: int = 500) -> list[OverrideInfo]:
+    """Every descendant override of *proc_path*, with its ``..()`` status.
+
+    A proc is identified by ``/owner/type/proc/name``; the overrides are the
+    procs with the same name declared on the owner type's descendants. Whether
+    an override calls ``..()`` comes from the call table, so conditional or
+    indirect parent calls count too.
+    """
+    limit = _clamp(limit)
+    if limit == 0 or not proc_path:
+        return []
+
+    marker = "/proc/" if "/proc/" in proc_path else ("/verb/" if "/verb/" in proc_path else None)
+    if marker is not None:
+        owner = proc_path.split(marker, 1)[0] or "/"
+        name = proc_path.rsplit(marker, 1)[1]
+    else:
+        hits = get_symbol(conn, proc_path)
+        if not hits or not hits[0].parent:
+            return []
+        name = hits[0].name
+        owner = hits[0].parent
+    name = name.split("(", 1)[0].strip()
+    if not name or owner == "/":
+        return []
+
+    family = type_family(conn, owner)
+    rows = conn.execute(
+        """
+        SELECT s.id, s.path, s.parent, f.path AS file, s.start_line
+        FROM symbols s JOIN files f ON f.id = s.file_id
+        WHERE s.kind IN ('proc', 'verb') AND s.name = ? COLLATE NOCASE
+        ORDER BY s.path
+        """,
+        (name,),
+    ).fetchall()
+
+    parent_placeholders = ",".join("?" for _ in store.PARENT_CALLS)
+    out: list[OverrideInfo] = []
+    for row in rows:
+        parent = row["parent"]
+        # Only descendants of the base owner type count: the same name on an
+        # unrelated type is a different proc, not an override.
+        if parent not in family or parent == owner:
+            continue
+        calls_parent = conn.execute(
+            f"SELECT 1 FROM calls WHERE caller_symbol_id = ? "
+            f"AND callee_raw IN ({parent_placeholders}) LIMIT 1",
+            (int(row["id"]), *store.PARENT_CALLS),
+        ).fetchone() is not None
+        out.append(
+            OverrideInfo(
+                path=row["path"],
+                file=row["file"],
+                line=int(row["start_line"]),
+                calls_parent=calls_parent,
+            )
+        )
+        if len(out) >= limit:
+            break
+    return out
+
+
 def callers(conn: sqlite3.Connection, callee_path: str, limit: int = 200) -> list[CallEdge]:
     limit = _clamp(limit)
     if limit == 0 or not callee_path:
@@ -347,7 +432,7 @@ def callers(conn: sqlite3.Connection, callee_path: str, limit: int = 200) -> lis
     rows = conn.execute(
         """
         SELECT cs.path AS caller_path, cf.path AS caller_file, cs.start_line AS caller_line,
-               c.callee_raw, c.callee_path, c.resolution, c.line
+               c.callee_raw, c.callee_path, c.resolution, c.line, c.kind, c.synthetic
         FROM calls c
         LEFT JOIN symbols cs ON cs.id = c.caller_symbol_id
         LEFT JOIN files cf ON cf.id = cs.file_id
@@ -366,6 +451,8 @@ def callers(conn: sqlite3.Connection, callee_path: str, limit: int = 200) -> lis
             callee_path=row["callee_path"],
             resolution=row["resolution"],
             line=int(row["line"]),
+            kind=row["kind"],
+            synthetic=int(row["synthetic"]),
         )
         for row in rows
     ]
@@ -378,7 +465,7 @@ def callees(conn: sqlite3.Connection, symbol_id: int, limit: int = 500) -> list[
     rows = conn.execute(
         """
         SELECT cs.path AS caller_path, cf.path AS caller_file, cs.start_line AS caller_line,
-               c.callee_raw, c.callee_path, c.resolution, c.line
+               c.callee_raw, c.callee_path, c.resolution, c.line, c.kind, c.synthetic
         FROM calls c
         LEFT JOIN symbols cs ON cs.id = c.caller_symbol_id
         LEFT JOIN files cf ON cf.id = cs.file_id
@@ -397,6 +484,8 @@ def callees(conn: sqlite3.Connection, symbol_id: int, limit: int = 500) -> list[
             callee_path=row["callee_path"],
             resolution=row["resolution"],
             line=int(row["line"]),
+            kind=row["kind"],
+            synthetic=int(row["synthetic"]),
         )
         for row in rows
     ]

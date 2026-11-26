@@ -85,6 +85,37 @@ def test_symbol_text_truncates_body() -> None:
     assert "x" * 11 not in text
 
 
+def test_symbol_text_splits_dm_paths_and_identifiers() -> None:
+    text = embed.symbol_text(
+        "/obj/item/reagent_containers/food/snacks", None, None, None, 100
+    )
+    # Path segments are split into clean tokens a NL query is made of.
+    assert "obj item" in text
+    assert "reagent containers" in text
+    assert "food snacks" in text
+    # Raw signature and body keep the original terms.
+    with_sig = embed.symbol_text(
+        "/obj/item/proc/attack_self", "attack_self(mob/user)", None, "return 1", 100
+    )
+    assert "attack_self(mob/user)" in with_sig
+    assert "return 1" in with_sig
+
+
+def test_dm_split_path_handles_screaming_and_plain_segments() -> None:
+    assert embed.dm_split_path("/obj/item/reagent_containers") == "obj item reagent containers"
+    assert embed.dm_split_path("/datum/COMSIG_TEST/proc/on_hit") == "datum comsig test proc on hit"
+    assert embed.dm_split_path("/proc/foo") == "proc foo"
+
+
+def test_symbol_text_weights_doc_comments_higher() -> None:
+    text = embed.symbol_text(
+        "/datum/reagent/proc/on_mob_life", None, "Heals the mob over time.", None, 100
+    )
+    assert text.count("Heals the mob over time.") == 2
+    # snake_case identifiers in the path and signature are split too.
+    assert "on mob life" in text
+
+
 def test_build_embeddings_and_semantic_scores(
     conn: sqlite3.Connection, fake_embedder: None
 ) -> None:

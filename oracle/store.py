@@ -13,7 +13,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Iterator, Sequence
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
+
+# Both spellings invoke the parent implementation of the current proc.
+# One definition shared by the resolver, `query.overrides` and the context
+# packer, so "calls parent" means the same thing everywhere.
+PARENT_CALLS = frozenset({"..", "."})
 
 
 class SchemaMismatch(RuntimeError):
@@ -38,6 +43,7 @@ CREATE TABLE IF NOT EXISTS files (
     path     TEXT NOT NULL UNIQUE,
     loc      INTEGER NOT NULL DEFAULT 0,
     sha1     TEXT NOT NULL,
+    size     INTEGER NOT NULL DEFAULT -1,
     mtime    REAL NOT NULL DEFAULT 0,
     indexed_at REAL NOT NULL DEFAULT 0
 );
@@ -74,13 +80,15 @@ CREATE TABLE IF NOT EXISTS calls (
     resolution       TEXT NOT NULL DEFAULT 'unresolved',
     kind             TEXT NOT NULL DEFAULT 'call',
     line             INTEGER NOT NULL,
-    col              INTEGER NOT NULL
+    col              INTEGER NOT NULL,
+    synthetic        INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_calls_caller   ON calls(caller_symbol_id);
 CREATE INDEX IF NOT EXISTS idx_calls_callee   ON calls(callee_path);
 CREATE INDEX IF NOT EXISTS idx_calls_raw      ON calls(callee_raw);
 CREATE INDEX IF NOT EXISTS idx_calls_file     ON calls(file_id);
+CREATE INDEX IF NOT EXISTS idx_calls_synthetic ON calls(synthetic) WHERE synthetic = 1;
 
 CREATE TABLE IF NOT EXISTS inherits (
     id        INTEGER PRIMARY KEY,
@@ -103,6 +111,37 @@ CREATE TABLE IF NOT EXISTS defines (
 );
 
 CREATE INDEX IF NOT EXISTS idx_defines_name ON defines(name);
+
+CREATE TABLE IF NOT EXISTS signals (
+    id               INTEGER PRIMARY KEY,
+    file_id          INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    kind             TEXT NOT NULL,
+    signal           TEXT NOT NULL,
+    target_raw       TEXT,
+    handler_raw      TEXT,
+    handler_path     TEXT,
+    caller_symbol_id INTEGER REFERENCES symbols(id) ON DELETE CASCADE,
+    line             INTEGER NOT NULL,
+    col              INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_signals_signal ON signals(signal);
+CREATE INDEX IF NOT EXISTS idx_signals_kind   ON signals(kind);
+CREATE INDEX IF NOT EXISTS idx_signals_file   ON signals(file_id);
+CREATE INDEX IF NOT EXISTS idx_signals_caller ON signals(caller_symbol_id);
+
+CREATE TABLE IF NOT EXISTS narrowings (
+    id         INTEGER PRIMARY KEY,
+    file_id    INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    proc_path  TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    type       TEXT NOT NULL,
+    start_line INTEGER NOT NULL,
+    end_line   INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_narrowings_proc ON narrowings(proc_path);
+CREATE INDEX IF NOT EXISTS idx_narrowings_file ON narrowings(file_id);
 
 CREATE TABLE IF NOT EXISTS params (
     id        INTEGER PRIMARY KEY,
@@ -175,6 +214,22 @@ class CallRow:
     kind: str
     line: int
     col: int
+    synthetic: int = 0
+
+
+@dataclass
+class SignalRow:
+    """A signal registration or emission found in a proc body."""
+
+    file_id: int
+    kind: str  # 'register' | 'emit'
+    signal: str
+    target_raw: str | None
+    handler_raw: str | None
+    handler_path: str | None
+    caller_symbol_id: int | None
+    line: int
+    col: int
 
 
 def connect(db_path: str | Path) -> sqlite3.Connection:
@@ -203,6 +258,25 @@ def schema_version(conn: sqlite3.Connection) -> int:
         return 0
 
 
+def is_old_index(conn: sqlite3.Connection) -> int | None:
+    """Version of an existing index that must be rebuilt, else ``None``.
+
+    A brand-new database has no tables yet and returns ``None``. A database
+    that has tables but no ``schema_version`` row is a pre-versioning index:
+    report it as version 0 so callers show the rebuild hint instead of dying
+    later with a bare ``OperationalError`` on a missing column.
+    """
+    version = schema_version(conn)
+    if version == SCHEMA_VERSION:
+        return None
+    has_files = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'files'"
+    ).fetchone()
+    if version == 0 and not has_files:
+        return None
+    return version
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
     """Create missing tables without hiding an older schema.
 
@@ -211,8 +285,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     database untouched; callers decide whether to rebuild. The check runs before
     the script because ``CREATE INDEX`` on a missing column would fail first.
     """
-    previous = schema_version(conn)
-    if previous and previous != SCHEMA_VERSION:
+    previous = is_old_index(conn)
+    if previous is not None:
         return
     conn.executescript(SCHEMA)
     conn.execute(
@@ -233,6 +307,8 @@ def reset(conn: sqlite3.Connection) -> None:
         "defines",
         "params",
         "locals",
+        "signals",
+        "narrowings",
         "symbols",
         "files",
         "meta",
@@ -256,12 +332,20 @@ def get_meta(conn: sqlite3.Connection, key: str, default: str | None = None) -> 
     return row["value"] if row else default
 
 
-def insert_file(conn: sqlite3.Connection, path: str, loc: int, sha1: str, mtime: float) -> int:
+def insert_file(
+    conn: sqlite3.Connection,
+    path: str,
+    loc: int,
+    sha1: str,
+    mtime: float,
+    size: int = -1,
+) -> int:
     conn.execute(
-        "INSERT INTO files(path, loc, sha1, mtime, indexed_at) VALUES(?, ?, ?, ?, strftime('%s','now')) "
+        "INSERT INTO files(path, loc, sha1, size, mtime, indexed_at) "
+        "VALUES(?, ?, ?, ?, ?, strftime('%s','now')) "
         "ON CONFLICT(path) DO UPDATE SET loc=excluded.loc, sha1=excluded.sha1, "
-        "mtime=excluded.mtime, indexed_at=excluded.indexed_at",
-        (path, loc, sha1, mtime),
+        "size=excluded.size, mtime=excluded.mtime, indexed_at=excluded.indexed_at",
+        (path, loc, sha1, size, mtime),
     )
     # `lastrowid` is not reliable after an upsert that took the UPDATE branch,
     # so read the id back explicitly.
@@ -306,8 +390,8 @@ def insert_fts(conn: sqlite3.Connection, symbol_id: int, path: str, name: str,
 
 def insert_calls(conn: sqlite3.Connection, rows: Iterable[CallRow]) -> None:
     conn.executemany(
-        "INSERT INTO calls(caller_symbol_id, file_id, callee_raw, callee_path, resolution, kind, line, col) "
-        "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO calls(caller_symbol_id, file_id, callee_raw, callee_path, resolution, kind, line, col, synthetic) "
+        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
             (
                 r.caller_symbol_id,
@@ -318,9 +402,41 @@ def insert_calls(conn: sqlite3.Connection, rows: Iterable[CallRow]) -> None:
                 r.kind,
                 r.line,
                 r.col,
+                r.synthetic,
             )
             for r in rows
         ],
+    )
+
+
+def insert_signals(conn: sqlite3.Connection, rows: Iterable[SignalRow]) -> None:
+    conn.executemany(
+        "INSERT INTO signals(file_id, kind, signal, target_raw, handler_raw, handler_path, "
+        "caller_symbol_id, line, col) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (
+                r.file_id,
+                r.kind,
+                r.signal,
+                r.target_raw,
+                r.handler_raw,
+                r.handler_path,
+                r.caller_symbol_id,
+                r.line,
+                r.col,
+            )
+            for r in rows
+        ],
+    )
+
+
+def insert_narrowings(
+    conn: sqlite3.Connection, rows: Iterable[tuple[int, str, str, str, int, int]]
+) -> None:
+    conn.executemany(
+        "INSERT INTO narrowings(file_id, proc_path, name, type, start_line, end_line) "
+        "VALUES(?, ?, ?, ?, ?, ?)",
+        list(rows),
     )
 
 
@@ -374,7 +490,13 @@ def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
 
 def stats(conn: sqlite3.Connection) -> dict[str, int]:
     out: dict[str, int] = {}
-    for table in ("files", "symbols", "calls", "defines", "inherits", "params", "locals"):
+    for table in (
+        "files", "symbols", "calls", "defines", "inherits",
+        "params", "locals", "signals", "narrowings",
+    ):
         out[table] = int(conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"])
+    out["calls_synthetic"] = int(
+        conn.execute("SELECT COUNT(*) AS n FROM calls WHERE synthetic = 1").fetchone()["n"]
+    )
     out["loc"] = int(conn.execute("SELECT COALESCE(SUM(loc), 0) AS n FROM files").fetchone()["n"])
     return out

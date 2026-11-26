@@ -45,8 +45,8 @@ def _conn(ctx: typer.Context):
     except sqlite3.OperationalError as exc:
         console.print(f"[red]cannot open {paths.db_path}: {exc}[/]")
         raise typer.Exit(2) from exc
-    found = store.schema_version(conn)
-    if found and found != store.SCHEMA_VERSION:
+    found = store.is_old_index(conn)
+    if found is not None:
         console.print(
             f"[red]index uses schema v{found}, this build needs "
             f"v{store.SCHEMA_VERSION}[/] — rebuild it with "
@@ -58,7 +58,14 @@ def _conn(ctx: typer.Context):
 
 
 def _other_conn(root: Path) -> tuple[RepoPaths, sqlite3.Connection]:
-    """Open another repo's index, or explain how to build it."""
+    """Open another repo's index; refuse one built with a different schema.
+
+    Cross-fork commands must not answer against an old database: a pre-v6
+    index lacks the signals/narrowings/synthetic edges, so diff/port results
+    would be silently incomplete. v6 is unreleased and a clean rebuild is the
+    migration strategy, so fail hard with the rebuild hint — consistently
+    with `_conn` — instead of warning and proceeding.
+    """
     paths = RepoPaths.discover(root)
     if not paths.db_path.exists():
         console.print(
@@ -71,15 +78,27 @@ def _other_conn(root: Path) -> tuple[RepoPaths, sqlite3.Connection]:
     except sqlite3.OperationalError as exc:
         console.print(f"[red]cannot open {paths.db_path}: {exc}[/]")
         raise typer.Exit(2) from exc
-    found = store.schema_version(conn)
-    if found and found != store.SCHEMA_VERSION:
-        # A warning belongs on stderr: `diff --json` and `port --json` must keep
-        # stdout machine-parseable.
-        Console(stderr=True).print(
-            f"[yellow]{paths.db_path} uses schema v{found}, current is "
-            f"v{store.SCHEMA_VERSION}[/] - re-index it for accurate results"
-        )
+    found = store.is_old_index(conn)
+    if found is not None:
+        conn.close()
+        raise store.SchemaMismatch(found, store.SCHEMA_VERSION)
     return paths, conn
+
+
+def _other_conn_or_exit(root: Path) -> tuple[RepoPaths, sqlite3.Connection]:
+    """`_other_conn` with the schema mismatch rendered as a clean exit.
+
+    The message goes to stderr so `diff --json` / `port --json` keep stdout
+    machine-parseable.
+    """
+    try:
+        return _other_conn(root)
+    except store.SchemaMismatch as exc:
+        Console(stderr=True).print(
+            f"[red]{exc}[/] — rebuild it with "
+            f"[bold]oracle -r {root} index --force[/]"
+        )
+        raise typer.Exit(2) from exc
 
 
 def _record_json(record: multi.SymbolRecord) -> dict:
@@ -122,7 +141,7 @@ def main(
         file_okay=False,
         resolve_path=True,
     ),
-    db: Optional[Path] = typer.Option(None, "--db", help="Override the index database path."),
+    db: Path | None = typer.Option(None, "--db", help="Override the index database path."),
 ) -> None:
     try:
         ctx.obj = {"paths": RepoPaths.discover(repo, str(db) if db else None)}
@@ -205,7 +224,7 @@ def embed(
     model: str = typer.Option(embed_mod.DEFAULT_MODEL, "--model", help="model2vec model name."),
     batch_size: int = typer.Option(256, "--batch-size", min=1, max=4096),
     max_chars: int = typer.Option(embed_mod.DEFAULT_MAX_CHARS, "--max-chars", min=0),
-    limit: Optional[int] = typer.Option(None, "--limit", min=0, help="Embed only the first N symbols."),
+    limit: int | None = typer.Option(None, "--limit", min=0, help="Embed only the first N symbols."),
     quiet: bool = typer.Option(False, "--quiet", "-q"),
 ) -> None:
     """Build local embeddings for semantic search."""
@@ -231,6 +250,12 @@ def mcp(
     ctx: typer.Context,
     transport: str = typer.Option("stdio", "--transport", help="stdio, sse, or streamable-http."),
     show_config: bool = typer.Option(False, "--print-config", help="Print an MCP client config snippet."),
+    no_auto_refresh: bool | None = typer.Option(
+        None,
+        "--no-auto-refresh",
+        help="Do not re-index changed files before answering tool calls. "
+        "Without the flag, ORACLE_AUTO_REFRESH decides (default: on).",
+    ),
 ) -> None:
     """Serve the oracle over the Model Context Protocol."""
     paths = _paths(ctx)
@@ -244,7 +269,11 @@ def mcp(
     _conn(ctx).close()
     from .mcp_server import create_server
 
-    server = create_server(paths)
+    # Tri-state flag: an absent flag passes None so the environment variable
+    # (ORACLE_AUTO_REFRESH) decides; an explicit --no-auto-refresh forces off.
+    server = create_server(
+        paths, auto_refresh=None if no_auto_refresh is None else not no_auto_refresh
+    )
     server.run(transport=transport)
 
 
@@ -272,7 +301,7 @@ def diff(
     """Compare this fork's index with another fork's index."""
     paths = _paths(ctx)
     conn = _conn(ctx)
-    other_paths, other_conn = _other_conn(other)
+    other_paths, other_conn = _other_conn_or_exit(other)
     if only not in {"missing", "extra", "changed", "renamed", "all"}:
         console.print("[red]--only must be one of: missing, extra, changed, renamed, all[/]")
         raise typer.Exit(2)
@@ -410,7 +439,7 @@ def port(
     """Inspect what porting a symbol from another fork involves."""
     paths = _paths(ctx)
     conn = _conn(ctx)
-    source_paths, source_conn = _other_conn(source)
+    source_paths, source_conn = _other_conn_or_exit(source)
     report = multi.port(
         conn,
         paths.root,
@@ -526,13 +555,13 @@ def ci(
     base: str = typer.Option(
         "HEAD", "--base", help="Git ref to diff against (working tree vs HEAD by default)."
     ),
-    base_rev: Optional[str] = typer.Option(
+    base_rev: str | None = typer.Option(
         None,
         "--base-rev",
         help="Read the old side of each changed file from this git ref. Catches "
         "procs removed from a file that still exists.",
     ),
-    diff_file: Optional[Path] = typer.Option(
+    diff_file: Path | None = typer.Option(
         None, "--diff", help="Read a unified diff from a file, or '-' for stdin."
     ),
     staged: bool = typer.Option(False, "--staged", help="Diff the index instead of the working tree."),
@@ -876,7 +905,7 @@ def eval_command(
 def find(
     ctx: typer.Context,
     pattern: str = typer.Argument(..., help="Substring to look for in symbol paths."),
-    kind: Optional[str] = typer.Option(None, "--kind", "-k", help="type, proc, var, verb"),
+    kind: str | None = typer.Option(None, "--kind", "-k", help="type, proc, var, verb"),
     limit: int = typer.Option(30, "--limit", "-n", min=0),
 ) -> None:
     """Find symbols by path substring."""
@@ -1067,7 +1096,7 @@ def context(
     seeds: int = typer.Option(6, "--seeds", min=0, help="Number of search hits to start from."),
     no_expand: bool = typer.Option(False, "--no-expand", help="Do not follow call edges."),
     semantic: bool = typer.Option(False, "--semantic", "-s", help="Use vector search for seeds."),
-    out: Optional[Path] = typer.Option(None, "--out", "-o", help="Write the bundle to a file."),
+    out: Path | None = typer.Option(None, "--out", "-o", help="Write the bundle to a file."),
 ) -> None:
     """Pack a token-budgeted context bundle for an LLM."""
     paths = _paths(ctx)
@@ -1094,12 +1123,65 @@ def context(
         console.print(rendered, markup=False)
 
 
+@app.command()
+def overrides(
+    ctx: typer.Context,
+    path: str = typer.Argument(..., help="Proc path, e.g. /obj/item/proc/attack_self."),
+    limit: int = typer.Option(300, "--limit", "-n", min=0),
+    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
+) -> None:
+    """List descendant overrides of a proc and whether they call ..()."""
+    conn = _conn(ctx)
+    if not query.get_symbol(conn, path):
+        # Distinct from "exists but no overrides": a typo'd path must not
+        # look like an empty override family.
+        console.print(f"[red]not found:[/] {path}")
+        raise typer.Exit(2)
+    items = query.overrides(conn, path, limit=limit)
+    if not items:
+        console.print(f"[yellow]no overrides of[/] {path}")
+        raise typer.Exit(1)
+
+    if as_json:
+        import json
+
+        console.print_json(
+            json.dumps(
+                [
+                    {
+                        "path": item.path,
+                        "file": item.file,
+                        "line": item.line,
+                        "calls_parent": item.calls_parent,
+                        "breaks_chain": item.breaks_chain,
+                    }
+                    for item in items
+                ]
+            )
+        )
+        return
+
+    table = Table(title=f"overrides of {path} ({len(items):,})", header_style="bold")
+    table.add_column("override", overflow="fold")
+    table.add_column("where", style="dim", overflow="fold")
+    table.add_column("calls ..()", justify="center")
+    for item in items[:limit]:
+        if item.breaks_chain:
+            marker = "[red]no — breaks chain[/]"
+        else:
+            marker = "[green]yes[/]"
+        table.add_row(item.path, f"{item.file}:{item.line}", marker)
+    console.print(table)
+    if len(items) > limit:
+        console.print(f"[dim]… {len(items) - limit:,} more (use --limit)[/]")
+
+
 @app.command("symbol-context")
 def symbol_context(
     ctx: typer.Context,
     path: str = typer.Argument(..., help="Symbol path to build context around."),
     budget: int = typer.Option(24_000, "--budget", "-b", min=0),
-    out: Optional[Path] = typer.Option(None, "--out", "-o"),
+    out: Path | None = typer.Option(None, "--out", "-o"),
 ) -> None:
     """Pack the symbol, its fields, callees and callers into one bundle."""
     paths = _paths(ctx)

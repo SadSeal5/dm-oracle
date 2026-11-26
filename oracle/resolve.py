@@ -20,6 +20,8 @@ import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass
 
+from . import store
+
 # DreamMaker engine builtins that look like proc calls.
 BUILTINS = {
     "abs", "alert", "alist", "animate", "animate_movement", "arccos", "arcsin",
@@ -58,7 +60,9 @@ BUILTIN_VAR_TYPES = {
     "parent_type": "/type",
 }
 
-_PARENT_CALL = {"..", "."}
+# Both spellings invoke the parent implementation; the shared definition
+# lives in store so query/context agree with the resolver.
+_PARENT_CALL = store.PARENT_CALLS
 _VAR_DECL_RE = re.compile(r"^\s*var\s*/([A-Za-z0-9_/]+)")
 # ``var/static/list/things``: the modifier is not part of the type path.
 _VAR_MODIFIERS = {"static", "const", "tmp", "global", "final", "atomic"}
@@ -85,6 +89,10 @@ class Resolver:
         self.params: dict[str, dict[str, str]] = defaultdict(dict)
         self.locals: dict[str, dict[str, str]] = defaultdict(dict)
         self.defines: set[str] = set()
+        # istype narrowings: proc -> var -> [(type, start_line, end_line)]
+        self.narrowings: dict[str, dict[str, list[tuple[str, int, int]]]] = defaultdict(
+            lambda: defaultdict(list)
+        )
         self._load()
 
     def _load(self) -> None:
@@ -131,6 +139,13 @@ class Resolver:
             if row["type"]:
                 self.locals[row["proc_path"]][row["name"]] = row["type"]
 
+        for row in self.conn.execute(
+            "SELECT proc_path, name, type, start_line, end_line FROM narrowings"
+        ):
+            self.narrowings[row["proc_path"]][row["name"]].append(
+                (row["type"], int(row["start_line"]), int(row["end_line"]))
+            )
+
     def ancestors(self, type_path: str | None) -> list[str]:
         """Return the type and its ancestors, nearest first."""
         chain: list[str] = []
@@ -156,7 +171,25 @@ class Resolver:
                 return declared
         return BUILTIN_VAR_TYPES.get(name)
 
-    def _infer_receiver(self, receiver: str, caller_path: str | None) -> str | None:
+    def _narrowed_type(self, caller_path: str | None, name: str, line: int) -> str | None:
+        """The ``istype``-narrowed type of *name* at *line*, if any.
+
+        Nested ``if(istype(...))`` blocks produce nested ranges; the innermost
+        (largest ``start_line``) wins, because that is the tightest type known
+        at the call site.
+        """
+        best: tuple[str, int] | None = None
+        for declared, start, end in self.narrowings.get(caller_path or "", {}).get(name, ()):
+            if start <= line <= end and (best is None or start > best[1]):
+                best = (declared, start)
+        return best[0] if best else None
+
+    def _infer_receiver(
+        self,
+        receiver: str,
+        caller_path: str | None,
+        line: int | None = None,
+    ) -> str | None:
         parts = [part for part in receiver.split(".") if part]
         if not parts:
             return None
@@ -174,6 +207,10 @@ class Resolver:
             current = self.params.get(caller_path or "", {}).get(head)
             if not current:
                 current = self.locals.get(caller_path or "", {}).get(head)
+            if not current and line is not None:
+                # `if(istype(var, /type))` narrows an untyped binding inside
+                # the block; that is often the only static type available.
+                current = self._narrowed_type(caller_path, head, line)
             if not current:
                 current = self._var_type(owner, head)
 
@@ -183,7 +220,13 @@ class Resolver:
             current = self._var_type(current, part)
         return current
 
-    def resolve(self, callee_raw: str, caller_path: str | None, file_id: int | None) -> tuple[str | None, str]:
+    def resolve(
+        self,
+        callee_raw: str,
+        caller_path: str | None,
+        file_id: int | None,
+        line: int | None = None,
+    ) -> tuple[str | None, str]:
         raw = callee_raw.strip()
         if not raw:
             return None, "unresolved"
@@ -191,9 +234,10 @@ class Resolver:
         if raw in _PARENT_CALL:
             if caller_path and caller_path in self.procs_by_path:
                 info = self.procs_by_path[caller_path]
-                chain = self.ancestors(info.parent)
-                if len(chain) > 1:
-                    candidate = f"{chain[1]}/proc/{info.name}"
+                # DM dispatches `..()` to the nearest ancestor that actually
+                # defines the proc, not necessarily the direct parent.
+                for ancestor in self.ancestors(info.parent)[1:]:
+                    candidate = f"{ancestor}/proc/{info.name}"
                     if candidate in self.procs_by_path:
                         return candidate, "inherited"
             return None, "unresolved"
@@ -203,6 +247,14 @@ class Resolver:
             if raw in self.procs_by_path:
                 return raw, "exact"
             if "/proc/" in raw:
+                # The declaration may live further up the chain: a handler
+                # reference like `/datum/thing/proc/on_hit` is still valid when
+                # only `/datum/proc/on_hit` exists.
+                owner, _, name = raw.rpartition("/proc/")
+                for ancestor in self.ancestors(owner or None):
+                    candidate = f"{ancestor}/proc/{name}"
+                    if candidate in self.procs_by_path:
+                        return candidate, "inherited"
                 return raw, "declared"
             if raw in self.types:
                 return raw, "type"
@@ -224,7 +276,7 @@ class Resolver:
                     if candidate in self.procs_by_path:
                         return candidate, "exact" if ancestor == receiver else "inherited"
             else:
-                inferred = self._infer_receiver(receiver, caller_path)
+                inferred = self._infer_receiver(receiver, caller_path, line)
                 if inferred:
                     for ancestor in self.ancestors(inferred):
                         candidate = f"{ancestor}/proc/{name}"
@@ -320,8 +372,11 @@ def _declared_type(signature: str | None, name: str) -> str | None:
 def resolve_all(conn: sqlite3.Connection) -> dict[str, int]:
     """Resolve every stored call edge. Returns counts by resolution kind."""
     resolver = Resolver(conn)
+    # Synthetic signal edges (emission → handler) are derived from the whole
+    # index; drop and rebuild them so repeated passes stay idempotent.
+    conn.execute("DELETE FROM calls WHERE synthetic = 1")
     rows = conn.execute(
-        "SELECT id, callee_raw, caller_symbol_id, file_id FROM calls"
+        "SELECT id, callee_raw, caller_symbol_id, file_id, kind, line FROM calls"
     ).fetchall()
 
     caller_paths: dict[int, str | None] = {}
@@ -337,10 +392,122 @@ def resolve_all(conn: sqlite3.Connection) -> dict[str, int]:
                 caller_paths[caller_id] = symbol["path"] if symbol else None
             caller_path = caller_paths[caller_id]
 
-        path, resolution = resolver.resolve(row["callee_raw"], caller_path, int(row["file_id"]))
+        path, resolution = resolver.resolve(
+            row["callee_raw"], caller_path, int(row["file_id"]), line=int(row["line"])
+        )
+        # Signal and callback edges keep their invocation kind as the
+        # resolution, so async and signal-linked procs are identifiable in
+        # the stats instead of hiding among `macro`/`unresolved`.
+        if path and row["kind"] in ("signal", "callback"):
+            resolution = row["kind"]
         counts[resolution] += 1
         updates.append((path, resolution, int(row["id"])))
 
     conn.executemany("UPDATE calls SET callee_path = ?, resolution = ? WHERE id = ?", updates)
+    linked = _link_signal_emissions(conn, resolver)
+    counts["signal"] = counts.get("signal", 0) + linked
     conn.commit()
     return dict(counts)
+
+
+# Resolutions that name a real proc: synthetic signal edges are only built to
+# these. `virtual`/`declared`/`ambiguous` are name-based guesses — fanning them
+# out to every emission of the signal would create false edges.
+_CONFIDENT_RESOLUTIONS = frozenset(
+    {"exact", "inherited", "global", "receiver", "unique", "file-local"}
+)
+
+
+def _signal_aliases(conn: sqlite3.Connection) -> tuple[dict[str, str], dict[str, str]]:
+    """Map signal keys both ways via ``#define COMSIG_X "comsig_x"``.
+
+    Returns ``(value -> name, name -> value)`` so an emission written as the
+    macro name reaches handlers registered with the string literal and vice
+    versa.
+    """
+    value_to_name: dict[str, str] = {}
+    name_to_value: dict[str, str] = {}
+    for row in conn.execute("SELECT name, value FROM defines"):
+        value = (row["value"] or "").strip()
+        if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+            inner = value[1:-1]
+            value_to_name[inner] = row["name"]
+            name_to_value.setdefault(row["name"], inner)
+    return value_to_name, name_to_value
+
+
+def _link_signal_emissions(conn: sqlite3.Connection, resolver: Resolver) -> int:
+    """Resolve signal handler targets and connect emissions to them.
+
+    A ``SEND_SIGNAL(target, COMSIG_X)`` call site cannot name its handlers: they
+    live wherever ``RegisterSignal(*, COMSIG_X, PROC_REF(handler))`` ran. Both
+    facts are in the ``signals`` table, so each emission gets a synthetic call
+    edge to every handler registered for the same signal constant. That is
+    what makes ``callers``/``impact``/``ci`` reach signal handlers.
+
+    Two deliberate approximations: emissions at file/global scope (no caller
+    symbol) get no edge, and repeated emissions of the same signal inside one
+    proc collapse to a single edge. Linking is repo-global per constant — a
+    signal shared by unrelated types over-approximates reachability; the
+    ``synthetic`` flag on the edge marks it as derived, not a direct call.
+    """
+    value_to_name, name_to_value = _signal_aliases(conn)
+    handlers_by_signal: dict[str, set[str]] = defaultdict(set)
+    handler_updates: list[tuple[str, int]] = []
+    for row in conn.execute(
+        """
+        SELECT s.id, s.signal, s.handler_raw, cs.path AS caller_path
+        FROM signals s LEFT JOIN symbols cs ON cs.id = s.caller_symbol_id
+        WHERE s.kind = 'register' AND s.handler_raw IS NOT NULL
+        """
+    ).fetchall():
+        path, resolution = resolver.resolve(row["handler_raw"], row["caller_path"], None)
+        if path and resolution in _CONFIDENT_RESOLUTIONS:
+            handler_updates.append((path, int(row["id"])))
+            handlers_by_signal[row["signal"]].add(path)
+            # A registration written with the string value ("comsig_x") also
+            # answers emissions written with the macro name (COMSIG_X).
+            alias = value_to_name.get(row["signal"])
+            if alias:
+                handlers_by_signal[alias].add(path)
+    if handler_updates:
+        conn.executemany("UPDATE signals SET handler_path = ? WHERE id = ?", handler_updates)
+
+    edges: list[store.CallRow] = []
+    seen: set[tuple[int, str]] = set()
+    for row in conn.execute(
+        """
+        SELECT s.signal, s.caller_symbol_id, s.file_id, s.line, s.col
+        FROM signals s
+        WHERE s.kind = 'emit' AND s.caller_symbol_id IS NOT NULL
+        """
+    ).fetchall():
+        caller_id = int(row["caller_symbol_id"])
+        signal = row["signal"]
+        handlers: set[str] = set(handlers_by_signal.get(signal, ()))
+        # An emission written with the macro name also matches handlers
+        # registered under the string value, and vice versa.
+        for alias in (name_to_value.get(signal), value_to_name.get(signal)):
+            if alias:
+                handlers |= handlers_by_signal.get(alias, set())
+        for handler in sorted(handlers):
+            key = (caller_id, handler)
+            if key in seen:
+                continue
+            seen.add(key)
+            edges.append(
+                store.CallRow(
+                    caller_symbol_id=caller_id,
+                    file_id=int(row["file_id"]),
+                    callee_raw=row["signal"],
+                    callee_path=handler,
+                    resolution="signal",
+                    kind="signal",
+                    line=int(row["line"]),
+                    col=int(row["col"]),
+                    synthetic=1,
+                )
+            )
+    if edges:
+        store.insert_calls(conn, edges)
+    return len(edges)

@@ -94,6 +94,19 @@ class ParsedCall:
 
 
 @dataclass
+class ParsedSignal:
+    """A signal registration or emission inside a proc body."""
+
+    kind: str  # 'register' | 'emit'
+    signal: str
+    target_raw: str | None
+    handler_raw: str | None  # a resolvable callee target, when the handler is static
+    line: int
+    col: int
+    caller_path: str | None
+
+
+@dataclass
 class ParsedFile:
     path: str
     source: bytes
@@ -104,7 +117,13 @@ class ParsedFile:
     params: list[tuple[str, str, str | None, int]] = field(default_factory=list)
     locals: list[tuple[str, str, str | None, int]] = field(default_factory=list)
     inherits: list[tuple[str, str, int]] = field(default_factory=list)
+    signals: list[ParsedSignal] = field(default_factory=list)
+    narrowings: list[tuple[str, str, str, int, int]] = field(default_factory=list)
     error: str | None = None
+    # Parser-internal: type paths already declared in this file, so an
+    # implicit re-declaration (a prefix-form proc on the same type) does not
+    # add a competing inheritance edge. Not stored in the index.
+    declared_types: set[str] = field(default_factory=set, repr=False)
 
     @property
     def loc(self) -> int:
@@ -423,6 +442,15 @@ def _walk(
                     parent_path = path.rstrip("/").rsplit("/", 1)[0]
                     if parent_path and parent_path != path:
                         out.inherits.append((path, parent_path, 0))
+                out.declared_types.add(path)
+            elif prefix and current_type and not is_root_segment and path not in out.declared_types:
+                # A prefix-form chain (`/obj/item/shield/attack_self()`) still
+                # declares an implicit subtype: without the inheritance edge,
+                # the type is invisible to family-based queries even though
+                # the proc on it is indexed. A type that this file already
+                # declared keeps its original (possibly explicit) parent.
+                out.inherits.append((path, current_type, 0))
+                out.declared_types.add(path)
 
             _walk(
                 child,
@@ -477,6 +505,7 @@ def _walk(
             out.params.extend(_extract_params(child, source, path))
             if body is not None:
                 out.locals.extend(_extract_locals(body, source, path))
+                out.narrowings.extend(_extract_narrowings(body, source, path))
             _walk(child, source, current_type, out, proc_paths, lines, depth + 1, True)
             continue
 
@@ -784,6 +813,51 @@ def _extract_locals(body: Node, source: bytes, proc_path: str) -> list[tuple[str
     return rows
 
 
+# `if(istype(var, /type))` — a positive istype test narrows the variable inside
+# the block. `!istype` (with or without a space) and `||` invalidate the
+# narrowing, so they are skipped.
+_ISTYPE_NARROW_RE = re.compile(
+    r"(?<![!\w])istype\(\s*([A-Za-z_]\w*)\s*,\s*(/[A-Za-z0-9_/]+)"
+)
+_NEGATED_ISTYPE_RE = re.compile(r"!\s*istype\s*\(", re.IGNORECASE)
+
+
+def _extract_narrowings(
+    body: Node, source: bytes, proc_path: str
+) -> list[tuple[str, str, str, int, int]]:
+    """Record ``istype`` narrowings: (proc_path, var, type, start_line, end_line).
+
+    The narrowing holds for the whole ``if`` block (line range of the block
+    node), which is the scope the resolver uses when a member call on the
+    variable is resolved. ``else`` blocks are excluded: the check failed there.
+    """
+    rows: list[tuple[str, str, str, int, int]] = []
+    stack: list[Node] = [body]
+    while stack:
+        node = stack.pop()
+        if node.type == "if_statement":
+            condition = next(
+                (child for child in _named_children(node) if child.type != "block"),
+                None,
+            )
+            block = _first_child_of_type(node, {"block"})
+            if condition is not None and block is not None:
+                text = _text(condition, source)
+                if "||" not in text and not _NEGATED_ISTYPE_RE.search(text):
+                    for match in _ISTYPE_NARROW_RE.finditer(text):
+                        rows.append(
+                            (
+                                proc_path,
+                                match.group(1),
+                                match.group(2),
+                                block.start_point[0] + 1,
+                                block.end_point[0] + 1,
+                            )
+                        )
+        stack.extend(node.children)
+    return rows
+
+
 def _strip_call_args(text: str) -> str:
     """Drop ``(...)`` groups from a call target.
 
@@ -804,6 +878,152 @@ def _strip_call_args(text: str) -> str:
     return "".join(out).strip()
 
 
+# --- Signal / callback handler extraction -----------------------------------
+#
+# SS13 codebases invoke procs indirectly everywhere: signal handlers
+# (RegisterSignal), callbacks (CALLBACK/addtimer) and async invokes. The raw
+# call target stops at the macro, which hides the real callee from the call
+# graph. These helpers turn the handler argument back into a callee_raw the
+# resolver already understands (bare name = implicit src chain, ``recv.name``
+# = receiver inference, ``/x/proc/name`` = explicit path).
+
+_TYPE_PROC_REF_RE = re.compile(
+    r"\bTYPE_PROC_REF\(\s*(/?[\w/]+?)\s*,\s*([A-Za-z_]\w*)\s*\)", re.IGNORECASE
+)
+_GLOBAL_PROC_REF_RE = re.compile(r"\bGLOBAL_PROC_REF\(\s*([A-Za-z_]\w*)\s*\)", re.IGNORECASE)
+_PROC_REF_RE = re.compile(r"\bPROC_REF\(\s*([A-Za-z_]\w*)\s*\)", re.IGNORECASE)
+_DOT_PROC_RE = re.compile(r"^\s*\.\s*([A-Za-z_]\w*)\s*$")
+_STR_PROC_RE = re.compile(r'^\s*"([A-Za-z_]\w*)"\s*$')
+_SIGNAL_NAME_RE = re.compile(r"\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b")
+# Public alias: the same ALL_CAPS pattern is used by context packing for
+# referenced-#define lookup, so the two must not drift.
+ALL_CAPS_WORD_RE = _SIGNAL_NAME_RE
+_STR_SIGNAL_RE = re.compile(r'^\s*"([^"]+)"\s*$')
+_IDENTIFIER_RE = re.compile(r"^[A-Za-z_]\w*$")
+
+_REGISTER_FUNCS = {"registersignal"}
+_EMIT_FUNCS = {"send_signal"}
+_CALLBACK_FUNCS = {"callback", "invoke", "invoke_async"}
+# Pure proc references: never calls of their own, only handled by the
+# enclosing RegisterSignal/CALLBACK/INVOKE node.
+_PROC_REF_FUNCS = {"proc_ref", "type_proc_ref"}
+
+
+def _with_receiver(name: str, receiver: str | None) -> str:
+    """Compose the callee for a handler dispatched on *receiver*.
+
+    ``CALLBACK(target, "proc")`` / ``CALLBACK(target, .proc)`` invoke the proc
+    on *target*, so the edge must be ``target.proc`` — a bare name would
+    resolve on the enclosing proc's type chain instead and create a false
+    edge (which for signals then fans out to every emission).
+    """
+    recv = (receiver or "").strip()
+    if not recv or recv == "src":
+        return name
+    if recv.upper() == "GLOBAL_PROC":
+        return f"/proc/{name}"
+    if recv.startswith("/"):
+        return f"{recv.rstrip('/')}/proc/{name}"
+    return f"{recv}.{name}"
+
+
+def _handler_target(handler_text: str, receiver: str | None = None) -> str | None:
+    """A resolvable callee target for a proc reference, or ``None``.
+
+    ``receiver`` is the object argument of ``CALLBACK``/``INVOKE``; without one
+    the handler is looked up on the enclosing proc's type chain (a bare name).
+    """
+    text = (handler_text or "").strip()
+    if not text:
+        return None
+
+    match = _TYPE_PROC_REF_RE.search(text)
+    if match:
+        owner = match.group(1)
+        owner = owner if owner.startswith("/") else "/" + owner
+        return f"{owner.rstrip('/')}/proc/{match.group(2)}"
+
+    match = _GLOBAL_PROC_REF_RE.search(text)
+    if match:
+        return f"/proc/{match.group(1)}"
+
+    match = _PROC_REF_RE.search(text)
+    if match:
+        return _with_receiver(match.group(1), receiver)
+
+    match = _DOT_PROC_RE.match(text)
+    if match:
+        return _with_receiver(match.group(1), receiver)
+
+    match = _STR_PROC_RE.match(text)
+    if match:
+        return _with_receiver(match.group(1), receiver)
+
+    return None
+
+
+def _signal_name(arg: str) -> str | None:
+    """The signal constant of a RegisterSignal/SEND_SIGNAL argument.
+
+    Accepts the macro name (``COMSIG_X``) or a string literal
+    (``"comsig_x"``); the resolver aliases the two via the ``defines`` table,
+    since ``#define COMSIG_X "comsig_x"`` is the usual spelling.
+    """
+    text = (arg or "").strip()
+    if not text:
+        return None
+    if _IDENTIFIER_RE.match(text):
+        return text
+    match = _STR_SIGNAL_RE.match(text)
+    if match:
+        return match.group(1)
+    match = _SIGNAL_NAME_RE.search(text)
+    return match.group(1) if match else None
+
+
+def _split_args(text: str) -> list[str]:
+    """Split a call's argument text on top-level commas.
+
+    Strings and nested parentheses keep their commas; DM has no
+    comma operator, so depth tracking is exact enough for macro args.
+    """
+    inner = text.strip()
+    if inner.startswith("(") and inner.endswith(")"):
+        inner = inner[1:-1]
+    parts: list[str] = []
+    current: list[str] = []
+    depth = 0
+    quote: str | None = None
+    escaped = False
+    for char in inner:
+        if quote is not None:
+            current.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+            continue
+        if char in {'"', "'"}:
+            quote = char
+            current.append(char)
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(0, depth - 1)
+        if char == "," and depth == 0:
+            parts.append("".join(current).strip())
+            current = []
+            continue
+        current.append(char)
+    tail = "".join(current).strip()
+    if tail or parts:
+        parts.append(tail)
+    return parts
+
+
 def _call_target(node: Node, source: bytes) -> str | None:
     children = _named_children(node)
     if not children:
@@ -814,41 +1034,159 @@ def _call_target(node: Node, source: bytes) -> str | None:
     return _strip_call_args(_text(first, source)) or None
 
 
+def _add_call(
+    out: ParsedFile,
+    proc_paths: dict[int, str],
+    seen: set[tuple[str, int, int, str | None]],
+    target: str,
+    kind: str,
+    node: Node,
+) -> None:
+    line = node.start_point[0] + 1
+    col = node.start_point[1] + 1
+    caller_path = _enclosing_proc(node, proc_paths)
+    key = (target, line, col, caller_path)
+    # A call on a call result (`call(src, "x")(1)`) nests two call nodes at
+    # the same position; the normalised target is identical.
+    if key in seen:
+        return
+    seen.add(key)
+    out.calls.append(
+        ParsedCall(
+            callee_raw=target,
+            kind=kind,
+            line=line,
+            col=col,
+            caller_path=caller_path,
+        )
+    )
+
+
+def _record_signal(
+    out: ParsedFile,
+    proc_paths: dict[int, str],
+    kind: str,
+    signal: str,
+    target_raw: str | None,
+    handler_raw: str | None,
+    node: Node,
+) -> None:
+    out.signals.append(
+        ParsedSignal(
+            kind=kind,
+            signal=signal,
+            target_raw=target_raw,
+            handler_raw=handler_raw,
+            line=node.start_point[0] + 1,
+            col=node.start_point[1] + 1,
+            caller_path=_enclosing_proc(node, proc_paths),
+        )
+    )
+
+
+def _args_of(node: Node, source: bytes) -> list[str]:
+    args_node = _first_child_of_type(node, {"argument_list"})
+    if args_node is None:
+        return []
+    return _split_args(_text(args_node, source))
+
+
+def _indirect(
+    target: str,
+    node: Node,
+    source: bytes,
+    out: ParsedFile,
+    proc_paths: dict[int, str],
+    seen: set[tuple[str, int, int, str | None]],
+) -> bool:
+    """Handle indirect invocation macros. True when the node is consumed.
+
+    Matching uses the last path segment of the target, so the member form
+    ``src.RegisterSignal(...)`` is recognised next to the bare macro. In the
+    member form the receiver is the object and the argument list is one item
+    shorter: ``src.RegisterSignal(signal, handler)``.
+    """
+    if "." in target:
+        recv_part, func = target.rsplit(".", 1)
+        recv_part = recv_part.strip()
+    else:
+        recv_part, func = None, target
+    lowered = func.lower().strip()
+    args = _args_of(node, source)
+
+    if lowered in _PROC_REF_FUNCS:
+        # A pure proc reference: the enclosing CALLBACK/RegisterSignal (if
+        # any) emits the edge, so this node is never a call of its own.
+        return True
+
+    if lowered == "global_proc_ref":
+        handler = _handler_target(_text(node, source))
+        if handler:
+            _add_call(out, proc_paths, seen, handler, "callback", node)
+        return True
+
+    if lowered in _REGISTER_FUNCS:
+        if recv_part is not None:
+            target_raw, signal = recv_part, (_signal_name(args[0]) if args else None)
+            handler_raw = _handler_target(args[1]) if len(args) >= 2 else None
+        else:
+            target_raw = args[0] if args else None
+            signal = _signal_name(args[1]) if len(args) >= 2 else None
+            handler_raw = _handler_target(args[2]) if len(args) >= 3 else None
+        if not signal:
+            return False
+        _record_signal(out, proc_paths, "register", signal, target_raw, handler_raw, node)
+        if handler_raw:
+            _add_call(out, proc_paths, seen, handler_raw, "signal", node)
+            return True
+        # A dynamic handler still records the registration, but the plain
+        # macro edge stays so the call site is not lost.
+        return False
+
+    if lowered in _EMIT_FUNCS:
+        if recv_part is not None:
+            target_raw, signal = recv_part, (_signal_name(args[0]) if args else None)
+        else:
+            target_raw = args[0] if args else None
+            signal = _signal_name(args[1]) if len(args) >= 2 else None
+        if not signal:
+            return False
+        _record_signal(out, proc_paths, "emit", signal, target_raw, None, node)
+        return True
+
+    if lowered in _CALLBACK_FUNCS:
+        receiver = args[0] if args else None
+        handler = _handler_target(args[1] if len(args) >= 2 else "", receiver)
+        if handler:
+            _add_call(out, proc_paths, seen, handler, "callback", node)
+            return True
+        return False
+
+    return False
+
+
 def collect_calls(root: Node, source: bytes, proc_paths: dict[int, str], out: ParsedFile) -> None:
-    """Single pass over the tree; each call is attributed to its enclosing proc."""
+    """Single pass over the tree; each call is attributed to its enclosing proc.
+
+    Signal registrations/emissions and callback constructions are recognised
+    here as well: they are the main way SS13 code invokes procs indirectly, and
+    without them the call graph stops at the macro. A signal registration gets
+    an edge to its handler; an emission only records the fact (the emitting proc
+    is linked to the handlers at resolve time, once the whole index is known).
+    """
     stack: list[Node] = [root]
     seen: set[tuple[str, int, int, str | None]] = set()
-
-    def add(target: str, kind: str, node: Node) -> None:
-        line = node.start_point[0] + 1
-        col = node.start_point[1] + 1
-        caller_path = _enclosing_proc(node, proc_paths)
-        key = (target, line, col, caller_path)
-        # A call on a call result (`call(src, "x")(1)`) nests two call nodes at
-        # the same position; the normalised target is identical.
-        if key in seen:
-            return
-        seen.add(key)
-        out.calls.append(
-            ParsedCall(
-                callee_raw=target,
-                kind=kind,
-                line=line,
-                col=col,
-                caller_path=caller_path,
-            )
-        )
 
     while stack:
         node = stack.pop()
         if node.type in CALL_NODES:
             target = _call_target(node, source)
-            if target:
-                add(target, "call", node)
+            if target and not _indirect(target, node, source, out, proc_paths, seen):
+                _add_call(out, proc_paths, seen, target, "call", node)
         elif node.type in NEW_NODES:
             literal = _first_child_of_type(node, {"type_literal"})
             if literal is not None:
-                add(_text(literal, source).strip(), "new", node)
+                _add_call(out, proc_paths, seen, _text(literal, source).strip(), "new", node)
         stack.extend(node.children)
 
 

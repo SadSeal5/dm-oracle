@@ -24,7 +24,9 @@ def _server(tmp_path: Path):
     add_symbol(conn, file_id, "type", "/obj/item", start_line=1, end_line=3)
     conn.commit()
     conn.close()
-    return create_server(RepoPaths(root=tmp_path, db_path=db_path))
+    # The fixture builds an index for files that do not exist on disk, so the
+    # auto-refresh would (correctly) delete them before the first query.
+    return create_server(RepoPaths(root=tmp_path, db_path=db_path), auto_refresh=False)
 
 
 def test_mcp_exposes_the_oracle_tools(tmp_path: Path) -> None:

@@ -12,7 +12,6 @@ import os
 import re
 import sqlite3
 import time
-from pathlib import Path
 
 try:
     import numpy as np
@@ -80,15 +79,62 @@ class Embedder:
 
 
 def symbol_text(path: str, signature: str | None, doc: str | None, body: str | None, max_chars: int) -> str:
-    head = path.replace("/", " ")
-    parts = [head]
-    if doc:
-        parts.append(doc.strip())
+    """The text a symbol is embedded from, tokenized the way DM is written.
+
+    DreamMaker identifiers are dense: `/obj/item/reagent_containers` and
+    `COMSIG_PARENT_ATTACKBY` are single tokens to a whitespace tokenizer, so a
+    natural-language query ("reagent containers") never matches them. Path
+    segments are split into their parts, and doc comments are included twice:
+    they carry the natural-language meaning, so they weigh more than
+    incidental body identifiers. Signature and body stay raw — their
+    identifiers are already reachable to the tokenizer, and duplicating
+    subwords would double-weight path terms over docs.
+    """
+    parts = [dm_split_path(path)]
+
     if signature:
         parts.append(signature.strip())
+
+    if doc:
+        doc_text = doc.strip()
+        # Weighted twice: docs are what natural-language queries match.
+        parts.append(doc_text)
+        parts.append(doc_text)
+
     if body:
         parts.append(body.strip()[:max_chars])
+
     return "\n".join(part for part in parts if part)
+
+
+def _split_segment(segment: str) -> list[str]:
+    """``reagent_containers`` → ``reagent containers`` (one clean token per part).
+
+    Parts are lowercased, so SCREAMING_SNAKE and snake_case segments produce
+    the same clean tokens a natural-language query uses. Only ``_`` is split;
+    CamelCase identifiers stay one token (the embedding tokenizer subwords
+    them anyway).
+    """
+    if "_" not in segment:
+        return [segment.lower()]
+    parts = [part.lower() for part in segment.split("_") if part]
+    return parts or [segment.lower()]
+
+
+def dm_split_path(path: str) -> str:
+    """A DM path as clean space-separated tokens, original terms preserved.
+
+    ``/obj/item/reagent_containers/food/snacks`` →
+    ``obj item reagent containers food snacks``. Snake_case and
+    SCREAMING_SNAKE_CASE segments are split; a bare ``_`` carries no meaning
+    and is dropped.
+    """
+    tokens: list[str] = []
+    for segment in path.split("/"):
+        if not segment:
+            continue
+        tokens.extend(_split_segment(segment))
+    return " ".join(tokens)
 
 
 def build_embeddings(
@@ -144,6 +190,13 @@ def build_embeddings(
             written += len(payload)
             progress.advance(task, len(payload))
     conn.commit()
+    # Fresh vectors for the current symbol ids: the dirty flag set by any
+    # re-index is cleared here, re-enabling semantic search.
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES('embeddings_dirty', '0') "
+        "ON CONFLICT(key) DO UPDATE SET value = '0'"
+    )
+    conn.commit()
     _CACHE.clear()
     elapsed = time.perf_counter() - started
     if not quiet:
@@ -162,7 +215,16 @@ def _cache_key(conn: sqlite3.Connection, model_name: str) -> str:
         mtime = os.path.getmtime(path) if path else 0.0
     except OSError:
         mtime = 0.0
-    return f"{path}:{mtime}:{model_name}"
+    # A re-index that changed symbol ids makes the stored vectors stale; the
+    # dirty flag changes the key so a cached matrix is never reused across it.
+    try:
+        dirty = conn.execute(
+            "SELECT value FROM meta WHERE key = 'embeddings_dirty'"
+        ).fetchone()
+        dirty_value = dirty["value"] if dirty else "0"
+    except sqlite3.OperationalError:
+        dirty_value = "0"
+    return f"{path}:{mtime}:{dirty_value}:{model_name}"
 
 
 def _load_matrix(conn: sqlite3.Connection, model_name: str) -> tuple[np.ndarray, np.ndarray]:
@@ -314,7 +376,18 @@ def embedding_model(conn: sqlite3.Connection) -> str:
 
 
 def has_embeddings(conn: sqlite3.Connection) -> bool:
+    """True when usable vectors exist.
+
+    False while `embeddings_dirty` is set: a re-index replaced symbol ids, so
+    the stored vectors no longer line up with the symbols — semantic search
+    must fall back to lexical until `oracle embed` re-runs.
+    """
     try:
+        dirty = conn.execute(
+            "SELECT value FROM meta WHERE key = 'embeddings_dirty'"
+        ).fetchone()
+        if dirty and dirty["value"] == "1":
+            return False
         row = conn.execute("SELECT COUNT(*) AS n FROM embeddings").fetchone()
     except sqlite3.OperationalError:
         return False

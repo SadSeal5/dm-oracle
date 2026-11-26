@@ -87,3 +87,107 @@ def test_symbol_context_for_a_type_includes_its_own_fields(tmp_path: Path) -> No
         conn.close()
 
     assert "/obj/item/thing/var/name" in [block.symbol.path for block in bundle.blocks]
+
+
+ENRICH_SOURCE = (
+    "#define FORCE_MULTIPLIER 3\n"
+    "#define UNRELATED_MACRO 7\n"
+    "\n"
+    "/obj/item/thing\n"
+    "\tvar/force = 5\n"
+    "\tvar/delay = 0\n"
+    "\n"
+    "/obj/item/thing/proc/base(mob/user)\n"
+    "\treturn\n"
+    "\n"
+    "/obj/item/thing/sword/proc/base(mob/user)\n"
+    "\tif(force && FORCE_MULTIPLIER)\n"
+    "\t\t..()\n"
+    "\treturn\n"
+)
+
+
+def _enriched_bundle(tmp_path: Path, budget: int = 24_000) -> context.ContextBundle:
+    (tmp_path / "code").mkdir(exist_ok=True)
+    (tmp_path / "code" / "enrich.dm").write_text(ENRICH_SOURCE, encoding="utf-8")
+    paths = RepoPaths.discover(tmp_path)
+    from oracle.indexer import run_index
+
+    run_index(paths, quiet=True)
+    conn = store.connect(paths.db_path)
+    try:
+        return context.build_symbol_context(
+            conn, paths.root, "/obj/item/thing/sword/proc/base", budget=budget
+        )
+    finally:
+        conn.close()
+
+
+def test_packed_procs_gain_defines_vars_and_parent_impl(tmp_path: Path) -> None:
+    bundle = _enriched_bundle(tmp_path)
+
+    block = next(
+        b for b in bundle.blocks if b.symbol.path == "/obj/item/thing/sword/proc/base"
+    )
+    extras = dict(block.extras)
+
+    # Only macros the body actually references.
+    defines = extras["Defines used here"]
+    assert "#define FORCE_MULTIPLIER 3" in defines
+    assert "UNRELATED_MACRO" not in defines
+
+    # Only vars the body actually references — including the one inherited
+    # from the parent type, not just the sword's own members.
+    vars_text = extras["Vars of /obj/item/thing/sword used here"]
+    assert "var/force = 5" in vars_text
+    assert "var/delay" not in vars_text
+
+    # Symbol-context packs callees, so the ..() parent is a block of its own.
+    assert "/obj/item/thing/proc/base" in [b.symbol.path for b in bundle.blocks]
+
+    # Rendering keeps the extras inside the block section.
+    rendered = bundle.render()
+    assert "**Defines used here**" in rendered
+    assert "FORCE_MULTIPLIER" in rendered
+
+
+def test_parent_implementation_is_an_extra_when_not_packed(tmp_path: Path) -> None:
+    (tmp_path / "code").mkdir(exist_ok=True)
+    (tmp_path / "code" / "enrich.dm").write_text(ENRICH_SOURCE, encoding="utf-8")
+    paths = RepoPaths.discover(tmp_path)
+    from oracle.indexer import run_index
+
+    run_index(paths, quiet=True)
+    conn = store.connect(paths.db_path)
+    try:
+        bundle = context.build_query_context(
+            conn, paths.root, "sword", budget=24_000, seed_limit=2, expand=False
+        )
+    finally:
+        conn.close()
+
+    block = next(
+        b for b in bundle.blocks if b.symbol.path == "/obj/item/thing/sword/proc/base"
+    )
+    title, text = next(
+        (title, text)
+        for title, text in block.extras
+        if title.startswith("Parent implementation")
+    )
+    assert "/obj/item/thing/proc/base" in title
+    assert "proc/base(mob/user)" in text
+
+
+def test_extras_respect_the_token_budget(tmp_path: Path) -> None:
+    roomy = _enriched_bundle(tmp_path, budget=100_000)
+    assert any(block.extras for block in roomy.blocks)
+
+    # Blocks pack against a reduced cap so extras have a reserved slice:
+    # however tight the budget, the rendered bundle never exceeds it.
+    source_only = sum(context.estimate_tokens(block.source) for block in roomy.blocks)
+    tight = _enriched_bundle(tmp_path, budget=max(int(source_only), 64))
+    assert tight.tokens <= tight.budget
+
+    # And the extras never push past a bundle that is already at the cap.
+    starved = _enriched_bundle(tmp_path, budget=max(int(source_only * 1.06), 64))
+    assert starved.tokens <= starved.budget

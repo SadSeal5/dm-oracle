@@ -41,7 +41,7 @@ oracle --help
 # Point REPO at any folder containing .dm files.
 REPO=/path/to/ss13-fork
 
-# Index a fork (≈72s for 1.25M lines)
+# Index a fork (~81 s for 1.25M lines)
 oracle -r "$REPO" index
 
 oracle -r "$REPO" stats
@@ -87,22 +87,33 @@ Call resolution after the full pipeline:
 
 | resolution | count | meaning |
 | --- | --- | --- |
-| `builtin` | 85,141 | engine builtin (`istype`, `initial`, `ispath`, …) |
-| `macro` | 84,056 | `#define` expansion, not a proc |
-| `receiver` | 38,344 | inferred from `X.foo()` |
-| `global` | 35,400 | `/proc/name` |
-| `inherited` | 33,695 | found on an ancestor type |
-| `exact` | 23,621 | exact path or own type |
-| `ambiguous` | 17,174 | multiple candidates, no safe answer |
-| `unresolved` | 14,761 | likely external or dynamic |
-| `virtual` | 10,402 | nearest common ancestor of all overrides |
-| `type` | 5,214 | `new /obj/...` instantiation |
-| `unique` | 2,839 | single candidate |
-| `file-local` | 758 | single candidate in the same file |
-| `declared` | 18 | declared but not defined |
+| `builtin` | 74,346 | engine builtin (`istype`, `initial`, `ispath`, …) |
+| `macro` | 60,031 | `#define` expansion, not a proc |
+| `receiver` | 35,415 | inferred from `X.foo()` (incl. `istype`-narrowed vars) |
+| `global` | 31,976 | `/proc/name` |
+| `inherited` | 33,136 | found on an ancestor type (incl. `..()` to the nearest defining ancestor) |
+| `exact` | 20,851 | exact path or own type |
+| `unresolved` | 7,492 | likely external or dynamic |
+| `ambiguous` | 12,492 | multiple candidates, no safe answer |
+| `virtual` | 9,379 | nearest common ancestor of all overrides |
+| `signal` | 7,824 | `SEND_SIGNAL` emission → a registered handler (synthetic) |
+| `type` | 5,477 | `new /obj/...` instantiation |
+| `callback` | 2,928 | `CALLBACK(...)` / `INVOKE_ASYNC(...)` / `GLOBAL_PROC_REF(...)` target |
+| `unique` | 2,597 | single candidate |
+| `file-local` | 690 | single candidate in the same file |
+| `declared` | 16 | declared but not defined |
 
 `macro` and `builtin` are deliberately *not* treated as failures — they are
-most of the noise in a naive call graph.
+most of the noise in a naive call graph. `signal` edges are synthetic: every
+`SEND_SIGNAL(src, COMSIG_X)` is linked to each proc registered for `COMSIG_X`
+via `RegisterSignal` (macro name and string value are aliased through the
+`#define`), so signal-driven control flow is walkable from the call graph.
+`CALLBACK(...)` / `addtimer(CALLBACK(...))` / `INVOKE_ASYNC(...)` targets are
+linked the same way, composing with their receiver (`CALLBACK(machine,
+PROC_REF(handler))` resolves on `machine`'s type), and `if(istype(var,
+/type))` blocks refine receiver inference to the innermost narrowed type.
+See `docs/ARCHITECTURE.md` for the one-line definitions of `PROC_REF`,
+`TYPE_PROC_REF`, `GLOBAL_PROC_REF`, `RegisterSignal` and `SEND_SIGNAL`.
 
 ---
 
@@ -114,8 +125,14 @@ most of the noise in a naive call graph.
 oracle -r <repo> index [--force] [--quiet]
 ```
 
-Incremental: unchanged files are skipped by SHA-1. `--force` rebuilds from
-scratch.
+Incremental: unchanged files are skipped without reading them (mtime + size
+fingerprint, SHA-1 only to confirm a suspected change). `--force` rebuilds
+from scratch. Residual risk: a write that preserves both mtime and size
+(`rsync -a`, `cp -p`, coarse-granularity filesystems) is invisible to the
+fingerprint — hashing every file on every walk would defeat the fast path.
+Any refresh that changed files re-resolves the whole call graph (~5 s on a
+large fork, under the writer lock); a `needs_resolve` marker in `meta` makes
+an interrupted refresh retry instead of serving a half-resolved index.
 
 ### `stats`
 
@@ -155,12 +172,24 @@ recorded in `meta` so queries use the right one.
 ```bash
 oracle -r <repo> mcp                 # stdio transport
 oracle -r <repo> mcp --print-config  # JSON snippet for an MCP client
+oracle -r <repo> mcp --no-auto-refresh  # answer from the index as built
 ```
 
-Exposes nine tools over the Model Context Protocol: `oracle_stats`,
+Exposes thirteen tools over the Model Context Protocol: `oracle_stats`,
 `oracle_find`, `oracle_search`, `oracle_show`, `oracle_members`,
-`oracle_callers`, `oracle_callees`, `oracle_impact`, `oracle_context`.
+`oracle_outline`, `oracle_callers`, `oracle_callees`, `oracle_impact`,
+`oracle_overrides`, `oracle_port`, `oracle_ci`, `oracle_context`.
 Structured tools return JSON; `oracle_context` returns a Markdown bundle.
+
+Before every tool call the server walks the tree and incrementally re-indexes
+changed, added, and deleted files — an agent that edits code between two
+queries is answered from the new state. The walk is stat-based (mtime + size);
+a file is only read and re-parsed when its fingerprint no longer matches, and a
+no-op walk costs well under a second even on a 7,000-file repo. This is best
+effort: on a locked or unwritable database the answer may be one edit behind.
+Disable the check with `--no-auto-refresh` or `ORACLE_AUTO_REFRESH=0` (the
+environment variable applies when the flag is absent) if you always index
+explicitly.
 
 ```json
 {
@@ -193,6 +222,18 @@ oracle -r <repo> impact  /obj/item/proc/attack_self --depth 3
 
 `impact` is a transitive reverse-dependency tree: every proc that would need
 review if the target changes.
+
+### `overrides`
+
+```bash
+oracle -r <repo> overrides /obj/item/proc/attack_self
+oracle -r <repo> overrides /obj/item/proc/attack_self --json
+```
+
+Every descendant override of a proc, and for each one whether it calls
+`..()` — keeps the parent behaviour — or breaks the chain. This is the
+question `impact` cannot answer: when you change a base proc, the overrides
+that *don't* call `..()` are the ones silently shadowing your change.
 
 ### `diff` / `port`
 
@@ -318,6 +359,20 @@ Seeds come from a hybrid retriever (path search + underscore-joined search +
 FTS, optionally fused with vector neighbours), then the bundle expands along
 call edges (callees and callers), dedupes and stops at the budget.
 
+Packed procs are also *enriched* with the supporting facts a body silently
+depends on, each within the same token budget:
+
+- **Defines used here** — the `#define` values of every ALL_CAPS macro constant
+  the body references (`COMSIG_PARENT_ATTACKBY`, …; the pattern requires an
+  underscore, so single words like `SECONDS` are not matched)
+- **Vars of /type used here** — the owner type's `var/` defaults for every
+  var the body reads, walked through the inheritance chain
+- **Parent implementation** — when a proc calls `..()` (or `.()`), the source
+  of the nearest ancestor that defines it (emitted at most once per bundle,
+  and skipped when that proc is already packed as its own block). Blocks pack
+  against `budget * (1 - EXTRA_RESERVE)` (85% by default), leaving a reserved
+  slice for these extras.
+
 ### `eval`
 
 A gold set of questions with expected symbol paths, scored with recall@k, MRR
@@ -377,12 +432,13 @@ first-class outcome.
 ```
 oracle/
   config.py      repo discovery, .dm walk, skip rules
-  parser.py      tree-sitter-dm → symbols, calls, params, locals, defines, inherits
-  store.py       SQLite schema (files, symbols, calls, inherits, defines, params,
-                 locals, embeddings, FTS5)
+  parser.py      tree-sitter-dm → symbols, calls, signals, narrowings, params,
+                 locals, defines, inherits
+  store.py       SQLite schema (files, symbols, calls, signals, narrowings,
+                 inherits, defines, params, locals, embeddings, FTS5)
   indexer.py     incremental orchestration, type dedupe, progress
-  resolve.py     call-target resolution + receiver/type inference
-  query.py       find / search / hybrid search / callers / impact
+  resolve.py     call-target resolution + receiver/type inference + signal linking
+  query.py       find / search / hybrid search / callers / impact / overrides
   embed.py       model2vec embeddings, cosine scan, weighted RRF fusion
   multi.py       cross-fork diff and port reports
   ci.py          diff → changed symbols → impact → test suggestions
@@ -394,11 +450,17 @@ oracle/
 
 Data model:
 
-* **files** — path, LOC, SHA-1, mtime.
+* **files** — path, LOC, SHA-1, mtime, size (size is part of the staleness
+  fingerprint).
 * **symbols** — `type`, `proc`, `var`, `verb`; canonical path, owner, signature,
   line/byte span, flags, doc comment, body hash. A type's body is its direct
   `var` declarations, so type-level defaults are searchable and comparable.
-* **calls** — caller symbol, raw callee, resolved path, resolution kind, line.
+* **calls** — caller symbol, raw callee, resolved path, resolution kind,
+  invocation `kind` (`call`/`new`/`signal`/`callback`), `synthetic` flag for
+  derived emission→handler edges, line.
+* **signals** — `RegisterSignal`/`SEND_SIGNAL` facts: `kind`, signal constant,
+  raw target/handler, resolved handler path, caller, position.
+* **narrowings** — `if(istype(var, /type))` blocks: proc, var, type, line range.
 * **inherits** — child → parent, explicit (`parent_type`) or implicit (path
   prefix), tagged with the declaring file so incremental re-indexing can drop
   exactly the edges a file owned.
@@ -416,10 +478,14 @@ The outermost node only carries the root segment (`obj`), so it is skipped;
 the remaining segments still produce implied type declarations, and the
 indexer keeps the largest declaration per path.
 
-Schema v5 adds `file_id` to `inherits`, `params` and `locals` so a re-index
-replaces exactly the rows a file used to own instead of appending duplicates.
-An index built by an older version is refused with a `--force` hint rather than
-silently mis-queried.
+Schema v6 adds `signals` (RegisterSignal/SEND_SIGNAL facts with resolved
+handler paths), `narrowings` (`istype` block ranges), `files.size`, and
+`calls.kind`/`calls.synthetic` for the derived emission→handler edges, plus
+`needs_resolve`/`embeddings_dirty` markers in `meta` that make an interrupted
+refresh retry instead of serving a half-resolved index, and pause semantic
+search until `oracle embed` re-runs after a re-index. An index built by an
+older version is refused with a `--force` hint at every entry point rather
+than silently mis-queried.
 
 ---
 
@@ -463,6 +529,16 @@ silently mis-queried.
   not when a member proc changes.
 * **Old indexes must be rebuilt.** The schema is versioned; `index --force` is
   required after an upgrade, and every command says so instead of guessing.
+  A database that predates versioning (no `schema_version` row) is reported
+  the same way, not with a bare SQL error.
+* **Signal linking is repo-global per constant.** Every emission of `COMSIG_X`
+  is linked to every handler registered for `COMSIG_X`, even across unrelated
+  types — an over-approximation; the `synthetic` flag on the edge marks it as
+  derived. Handlers that only resolve by guessing (`ambiguous`/`virtual`/…)
+  are deliberately not linked.
+* **Narrowings are keyed by proc path.** A proc split across files via
+  `#include` could theoretically collide; in practice the line ranges are
+  per-proc-path and the collision is rare.
 * **Maps, icons and TGUI** are out of scope. This is a code oracle, not an
   asset index.
 
@@ -474,7 +550,7 @@ silently mis-queried.
    hybrid retrieval, gold-set comparison.
 2. ~~**Local variable typing**~~ — done: `var/type/name` and `for(var/type/X in ...)`
    feed receiver inference.
-3. ~~**MCP server**~~ — done: nine tools over stdio.
+3. ~~**MCP server**~~ — done: thirteen tools over stdio.
 4. ~~**Multi-repo mode**~~ — done: `diff` and `port` compare two forks'
    indexes, with type-scoped call-site suggestions. Each fork keeps its own
    database because DM paths collide across forks.
@@ -495,13 +571,17 @@ python -m pip install -e ".[all]"   # dev + embeddings + mcp
 python -m pytest -q
 ```
 
-130 tests cover the parser (typed vars, prefix forms, params, locals, call
-attribution, explicit `parent_type`, bodyless type paths, define recovery,
-doc-comment attachment), the resolver (inheritance, receiver inference, macros,
-builtins, ambiguity), the query layer (search, callers, impact, LIKE escaping,
-empty patterns, full-size type families), the embedding layer (fusion weights,
-the confidence gate, cosine lookup), the MCP server (tool registration and JSON
-output), cross-fork diff/port (including rename pairing and the trivial-body
+186 tests cover the parser (typed vars, prefix forms, params, locals, call
+attribution, signal/callback macros, istype narrowings, explicit `parent_type`,
+bodyless type paths, define recovery, doc-comment attachment), the resolver
+(inheritance, receiver inference, macros, builtins, ambiguity, parent-call
+walking, signal linking), the query layer (search, callers, impact, LIKE
+escaping, empty patterns, full-size type families, overrides), the embedding
+layer (fusion weights, the confidence gate, cosine lookup, the dirty flag),
+the MCP server (tool registration and JSON output, env-var auto-refresh), the
+review regression suite (schema guards, refresh durability, cross-fork
+refusal), cross-fork diff/port (including rename pairing and the trivial-body
 guard), CI change impact (including the callers of a deleted file and the
 stale-index check), incremental indexing (schema guard, stale rows, deleted
-files), context budgets, eval-file validation and the CLI's markup-safe output.
+files, concurrent-writer skip), context budgets, eval-file validation and the
+CLI's markup-safe output.

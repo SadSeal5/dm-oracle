@@ -129,7 +129,7 @@ Inputs: `callee_raw`, `caller_path`, `file_id`.
 
 ```
 exact path?           → exact
-".." / "."?           → same proc on parent type
+".." / "."?           → same proc on the nearest ancestor that defines it
 "/..."?               → type / declared / exact
 "receiver.name"?      → infer receiver type, walk ancestors
 bare name?            → caller type chain (implicit src)
@@ -164,6 +164,35 @@ of the virtual call, which is what an impact analysis wants.
 Example: `attack_hand` is defined on `/atom`, `/turf`, `/obj/item`,
 `/mob/living` …; a call from an unrelated type resolves to
 `/atom/proc/attack_hand` with resolution `virtual`.
+
+### Indirect invocation
+
+SS13 procs are invoked indirectly through engine macros; the parser recognises
+them in `collect_calls` and records the facts in the `signals` table:
+
+* `RegisterSignal(target, SIGNAL, PROC_REF(handler))` (member form
+  `target.RegisterSignal(SIGNAL, handler)` also works) — records a
+  `register` row and, when the handler is a statically known proc reference,
+  a real call edge of kind `signal` to that handler.
+* `SEND_SIGNAL(target, SIGNAL)` — records an `emit` row; at resolve time each
+  emission gets a *synthetic* call edge (`calls.synthetic = 1`) to every
+  handler registered for the same constant, so `callers`/`impact`/`ci` reach
+  signal handlers. Macro names and string values are aliased through the
+  `#define` table (`#define COMSIG_X "comsig_x"`). Handlers that only resolve
+  by guessing (`ambiguous`/`virtual`/…) are deliberately not linked.
+* `CALLBACK(obj, PROC_REF(proc))`, `CALLBACK(obj, .proc)`,
+  `CALLBACK(obj, "proc")`, `INVOKE_ASYNC`, `addtimer(CALLBACK(...))` — a
+  `callback` edge composed with the receiver (`obj.proc`), so the edge
+  resolves on the receiver's type instead of the caller's chain.
+* `PROC_REF(proc)` / `TYPE_PROC_REF(/type, proc)` / `GLOBAL_PROC_REF(proc)` —
+  pure proc references; they never produce an edge of their own, only the
+  enclosing `CALLBACK`/`RegisterSignal` does. `TYPE_PROC_REF` points at
+  `/type/proc/name` directly, `GLOBAL_PROC_REF` at `/proc/name`.
+
+`if(istype(var, /type))` blocks are recorded in `narrowings` with their line
+range; the resolver uses the innermost containing range when resolving a member
+call on `var`. `!istype` (with or without a space) and `||` disjuncts are not
+narrowings.
 
 ## 5. Retrieval
 
@@ -260,11 +289,32 @@ Connections set `busy_timeout = 5000`, so a `ci` run that overlaps an `index`
 run waits for the writer instead of failing immediately with "database is
 locked".
 
-Schema v5 adds `file_id` to `inherits`, `params` and `locals`. Before that, a
-re-index appended a second copy of every parameter and local and never replaced
-a changed inheritance edge; the file id makes each row attributable, so
-`delete_file` and the re-index path can remove exactly what the old version
-wrote.
+Schema v5 added `file_id` to `inherits`, `params` and `locals`, so a re-index
+replaces exactly the rows a file used to own instead of appending duplicates.
+
+Schema v6 adds the signal/narrowing layer and durability markers:
+
+* `signals` — `register`/`emit` rows (`kind`, `signal`, `target_raw`,
+  `handler_raw`, resolved `handler_path`, caller, position).
+* `narrowings` — `istype` narrowings (`proc_path`, `name`, `type`, line range).
+* `files.size` — part of the mtime+size staleness fingerprint.
+* `calls.kind` (`call`/`new`/`signal`/`callback`) and `calls.synthetic`
+  (derived emission→handler edges), with partial indexes for the synthetic
+  rows and the new `signals`/`narrowings` lookups.
+* `meta.needs_resolve` — written before the file-write transaction of a refresh
+  and cleared only after `resolve_all` commits, so a crash in between is
+  retried on the next call instead of leaving a permanently half-resolved
+  index behind matching fingerprints.
+* `meta.embeddings_dirty` — set whenever files are re-indexed (symbol ids
+  change); `has_embeddings` returns false while it is set, so semantic search
+  pauses until `oracle embed` re-runs and clears it.
+
+The version check (`is_old_index`) runs before `init_schema` and also treats a
+database that has tables but no `schema_version` row as a legacy (v0) index,
+because `CREATE INDEX` on a column an older database lacks would otherwise fail
+with an opaque `OperationalError`. Every entry point (CLI, indexer, MCP,
+cross-fork connections) refuses such a database with the `--force` rebuild
+hint.
 
 FTS5 is external-content-free: rows are inserted explicitly with the symbol
 id as `rowid`, so deleting a symbol requires deleting its FTS row first (the
@@ -273,8 +323,9 @@ indexer does this in `delete_file` and `_dedupe`).
 `embeddings` holds one row per symbol (`symbol_id` primary key), so switching
 models replaces vectors instead of accumulating them. The active model name is
 stored in `meta.embedding_model`; queries read it rather than assuming the
-default. The in-process matrix cache is keyed by database path, file mtime and
-model name, so a re-index or re-embed invalidates it.
+default. The in-process matrix cache is keyed by database path, file mtime, the
+`embeddings_dirty` marker and model name, so a re-index or re-embed
+invalidates it.
 
 ## 8. MCP server
 
