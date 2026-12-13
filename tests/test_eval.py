@@ -62,3 +62,10 @@ def test_symbol_mode_is_kept(tmp_path: Path) -> None:
 def test_missing_file_raises_oserror(tmp_path: Path) -> None:
     with pytest.raises(OSError):
         load_questions(tmp_path / "nope.json")
+
+
+def test_doc_derived_gold_set_loads() -> None:
+    root = Path(__file__).resolve().parents[1]
+    questions = load_questions(root / "evals" / "ss13_docs.json")
+    assert len(questions) >= 50
+    assert all(q.mode == "text" and len(q.expect) == 1 for q in questions)
