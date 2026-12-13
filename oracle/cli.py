@@ -752,6 +752,13 @@ def eval_command(
     as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
     semantic: bool = typer.Option(False, "--semantic", "-s", help="Use vector search."),
     compare: bool = typer.Option(False, "--compare", help="Compare lexical and semantic side by side."),
+    context_budget: int = typer.Option(
+        0,
+        "--context-budget",
+        min=0,
+        max=60_000,
+        help="Also measure context recall: expected symbols packed into a bundle of this many tokens.",
+    ),
 ) -> None:
     """Measure retrieval quality against a gold set of questions."""
     conn = _conn(ctx)
@@ -852,10 +859,24 @@ def eval_command(
         else eval_mod.run_eval(conn, questions, k=k, semantic=False)
     )
 
+    ctx_report = (
+        eval_mod.run_context_eval(conn, _paths(ctx).root, questions, context_budget)
+        if context_budget
+        else None
+    )
+
     if as_json:
         import json
 
-        console.print_json(json.dumps(payload(report)))
+        data = payload(report)
+        if ctx_report is not None:
+            data["context"] = {
+                "budget": ctx_report.budget,
+                "expected": ctx_report.expected,
+                "found": ctx_report.found,
+                "recall": ctx_report.recall,
+            }
+        console.print_json(json.dumps(data))
         return
 
     table = Table(title=f"retrieval eval · k={k}", show_header=True, header_style="bold")
@@ -876,6 +897,11 @@ def eval_command(
         f"({report.hits}/{report.total})"
     )
     print_mode_breakdown("", report)
+    if ctx_report is not None:
+        console.print(
+            f"[bold]context recall[/] at {ctx_report.budget:,} tokens "
+            f"{ctx_report.recall:.0%}   ({ctx_report.found}/{ctx_report.expected} expected symbols packed)"
+        )
 
 
 @app.command()
