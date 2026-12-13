@@ -164,12 +164,38 @@ def index(
     ctx: typer.Context,
     force: bool = typer.Option(False, "--force", help="Rebuild the index from scratch."),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Disable the progress bar."),
+    define: Optional[list[str]] = typer.Option(
+        None,
+        "--define",
+        "-D",
+        help="Turn on the preprocessor with this build define (NAME or NAME=VALUE). "
+        "Repeatable. Inactive #if branches are then left out of the index.",
+    ),
+    no_preprocess: bool = typer.Option(
+        False,
+        "--no-preprocess",
+        help="Turn the preprocessor off again: every #if branch is indexed.",
+    ),
 ) -> None:
     """Parse every .dm file and (re)build the index."""
     paths = _paths(ctx)
     console.print(f"[bold]indexing[/] {paths.root}")
+    if define and no_preprocess:
+        console.print("[red]--define and --no-preprocess cannot be combined[/]")
+        raise typer.Exit(2)
+    mode: dict | None | str = "keep"
+    if define:
+        from .preprocess import parse_define_args
+
+        try:
+            mode = parse_define_args(define)
+        except ValueError as exc:
+            console.print(f"[red]{exc}[/]")
+            raise typer.Exit(2)
+    elif no_preprocess:
+        mode = None
     try:
-        report = run_index(paths, force=force, quiet=quiet)
+        report = run_index(paths, force=force, quiet=quiet, defines=mode)
     except store.SchemaMismatch as exc:
         console.print(
             f"[red]{exc}[/] — the index format changed; rebuild it with "

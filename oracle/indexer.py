@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import sqlite3
 import time
@@ -49,6 +50,17 @@ def _sha1(data: bytes) -> str:
 
 def _existing_files(conn: sqlite3.Connection) -> dict[str, sqlite3.Row]:
     return {row["path"]: row for row in conn.execute("SELECT id, path, sha1, mtime, size FROM files")}
+
+
+def _stored_defines(conn: sqlite3.Connection) -> dict[str, str] | None:
+    """The build defines the index was built with, or None when preprocessing is off."""
+    try:
+        raw = store.get_meta(conn, "preprocess_defines", "off")
+    except sqlite3.OperationalError:  # a brand-new database has no meta table yet
+        return None
+    if raw in (None, "off"):
+        return None
+    return {str(k): str(v) for k, v in json.loads(raw).items()}
 
 
 def _fingerprint_matches(prev: sqlite3.Row, stat: os.stat_result) -> bool:
@@ -183,6 +195,7 @@ def _index_one(
     prev: sqlite3.Row | None,
     report: IndexReport,
     data: bytes | None = None,
+    defines: dict[str, str] | None = None,
 ) -> None:
     """Replace one file's rows in the index with freshly parsed ones.
 
@@ -191,7 +204,11 @@ def _index_one(
     """
     if prev is not None:
         store.delete_file(conn, int(prev["id"]))
-    parsed = parse_source(data, rel) if data is not None else parse_file(path, paths.root)
+    parsed = (
+        parse_source(data, rel, defines)
+        if data is not None
+        else parse_file(path, paths.root, defines)
+    )
     if parsed.error:
         report.files_failed += 1
         report.errors.append((rel, parsed.error))
@@ -202,7 +219,20 @@ def _index_one(
     report.files_indexed += 1
 
 
-def run_index(paths: RepoPaths, force: bool = False, quiet: bool = False) -> IndexReport:
+def run_index(
+    paths: RepoPaths,
+    force: bool = False,
+    quiet: bool = False,
+    defines: dict[str, str] | None | str = "keep",
+) -> IndexReport:
+    """Index the repository.
+
+    *defines* selects the preprocessor mode. ``"keep"`` (the default) reuses what
+    the index was built with, so refreshes stay consistent. ``None`` turns the
+    preprocessor off, and a dict turns it on with those build defines. A change
+    of mode forces a full rebuild, because unchanged files would otherwise keep
+    their old parse.
+    """
     started = time.perf_counter()
     report = IndexReport()
     conn = store.connect(paths.db_path)
@@ -214,10 +244,17 @@ def run_index(paths: RepoPaths, force: bool = False, quiet: bool = False) -> Ind
         if previous is not None and not force:
             raise store.SchemaMismatch(previous, store.SCHEMA_VERSION)
 
+        stored = _stored_defines(conn)
+        if isinstance(defines, str):  # "keep"
+            defines = stored
+        elif defines != stored:
+            force = True
+
         if force:
             store.reset(conn)
         else:
             store.init_schema(conn)
+        store.set_meta(conn, "preprocess_defines", json.dumps(defines) if defines is not None else "off")
 
         existing = _existing_files(conn)
         seen_paths: set[str] = set()
@@ -276,7 +313,7 @@ def run_index(paths: RepoPaths, force: bool = False, quiet: bool = False) -> Ind
                     progress.advance(task)
                     continue
 
-                _index_one(conn, paths, path, rel, stat, digest, prev, report, data=data)
+                _index_one(conn, paths, path, rel, stat, digest, prev, report, data=data, defines=defines)
                 progress.advance(task)
 
             # Drop files that disappeared from disk.

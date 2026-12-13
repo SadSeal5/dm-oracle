@@ -524,6 +524,12 @@ def _callers_by_name(
     return edges
 
 
+def _index_defines(conn: sqlite3.Connection) -> dict[str, str] | None:
+    from .indexer import _stored_defines
+
+    return _stored_defines(conn)
+
+
 def removed_symbols(
     conn: sqlite3.Connection,
     diffs: list[FileDiff],
@@ -556,7 +562,9 @@ def removed_symbols(
         if not text.strip():
             continue
         old_path = file_diff.old_path or file_diff.path
-        parsed = parse_source(text.encode("utf-8"), old_path)
+        # Parse the old side with the same build defines the index used, or the
+        # two sides would disagree about which branches exist.
+        parsed = parse_source(text.encode("utf-8"), old_path, _index_defines(conn))
         for symbol in parsed.symbols:
             if symbol.kind not in _REMOVED_KINDS or symbol.path in seen:
                 continue
