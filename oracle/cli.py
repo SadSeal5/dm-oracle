@@ -266,6 +266,12 @@ def embed(
 def mcp(
     ctx: typer.Context,
     transport: str = typer.Option("stdio", "--transport", help="stdio, sse, or streamable-http."),
+    allow_network: bool = typer.Option(
+        False,
+        "--allow-network",
+        help="Required for sse or streamable-http. Those transports have no authentication; "
+        "only use them on a trusted local network.",
+    ),
     show_config: bool = typer.Option(False, "--print-config", help="Print an MCP client config snippet."),
     no_auto_refresh: bool | None = typer.Option(
         None,
@@ -281,6 +287,15 @@ def mcp(
 
         console.print(render_config(paths))
         return
+    if transport not in {"stdio", "sse", "streamable-http"}:
+        console.print(f"[red]unknown transport: {transport}[/] (use stdio, sse or streamable-http)")
+        raise typer.Exit(2)
+    if transport != "stdio" and not allow_network:
+        console.print(
+            f"[red]{transport} exposes the index over the network without authentication.[/] "
+            "Use stdio (the default), or pass [bold]--allow-network[/] if you accept that."
+        )
+        raise typer.Exit(2)
     # Fail fast with a readable message: a stdio server that starts and then
     # errors on every tool call is much harder to debug.
     _conn(ctx).close()

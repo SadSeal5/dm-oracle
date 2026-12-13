@@ -17,6 +17,7 @@ edit behind. Disable the check with ``--no-auto-refresh`` or
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import sqlite3
@@ -31,6 +32,43 @@ from . import ci as ci_mod
 from . import context as context_mod
 from . import embed, indexer, multi, query, store
 from .config import RepoPaths
+
+
+# Hard ceilings on what one tool call can ask for. Agents pick these numbers
+# freely, so every limit is clamped here rather than trusted.
+MAX_RESPONSE_CHARS = 200_000
+MAX_QUERY_CHARS = 500
+
+
+def _bound(value: int, low: int, high: int) -> int:
+    return max(low, min(int(value), high))
+
+
+def _cap(text: str) -> str:
+    """Keep one response inside the size ceiling.
+
+    JSON tools get a JSON error instead of a truncated document, which would not
+    parse. Markdown bundles are cut and marked.
+    """
+    if len(text) <= MAX_RESPONSE_CHARS:
+        return text
+    if text.lstrip()[:1] in "[{":
+        return json.dumps(
+            {
+                "error": f"response too large ({len(text):,} chars); "
+                "narrow the query or lower the limit"
+            }
+        )
+    return text[:MAX_RESPONSE_CHARS] + (
+        f"\n\n[truncated: {len(text):,} characters exceed the "
+        f"{MAX_RESPONSE_CHARS:,} limit; narrow the query or lower the budget]"
+    )
+
+
+def _too_long(text: str) -> str | None:
+    if len(text) > MAX_QUERY_CHARS:
+        return json.dumps({"error": f"query longer than {MAX_QUERY_CHARS} characters"})
+    return None
 
 
 def _auto_refresh_enabled() -> bool:
@@ -90,7 +128,10 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
                 indexer.ensure_fresh(paths)
             except (store.SchemaMismatch, FileNotFoundError, sqlite3.OperationalError, OSError):
                 pass
-        conn = store.connect(paths.db_path)
+        # Query tools only read. A read-only handle means a bug or a hostile
+        # query cannot modify the index, and refresh writes go through the
+        # indexer's own writer connection.
+        conn = store.connect_readonly(paths.db_path)
         found = store.is_old_index(conn)
         if found is not None:
             conn.close()
@@ -117,23 +158,38 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
         ),
     )
 
-    @server.tool(description="Index statistics: files, symbols, call edges, resolution breakdown.")
+    def _tool(description: str):
+        """Register a tool whose output is always size-capped."""
+
+        def register(fn):
+            @functools.wraps(fn)
+            def capped(*args, **kwargs):
+                return _cap(fn(*args, **kwargs))
+
+            return server.tool(description=description)(capped)
+
+        return register
+
+    @_tool(description="Index statistics: files, symbols, call edges, resolution breakdown.")
     def oracle_stats() -> str:
         with db() as conn:
             return json.dumps(query.stats(conn), indent=2)
 
-    @server.tool(description="Find symbols by path substring. Exact name matches rank first.")
+    @_tool(description="Find symbols by path substring. Exact name matches rank first.")
     def oracle_find(pattern: str, kind: str | None = None, limit: int = 20) -> str:
         if kind and kind not in {"proc", "type", "var", "verb"}:
             return json.dumps(
                 {"error": f"unknown kind: {kind}", "valid": ["proc", "type", "var", "verb"]}
             )
         with db() as conn:
-            hits = query.find(conn, pattern, kind=kind, limit=limit)
+            hits = query.find(conn, pattern, kind=kind, limit=_bound(limit, 1, 200))
             return json.dumps([_hit(hit) for hit in hits], indent=2)
 
-    @server.tool(description="Full-text search over paths, signatures, docs and bodies.")
+    @_tool(description="Full-text search over paths, signatures, docs and bodies.")
     def oracle_search(query_text: str, limit: int = 10, semantic: bool = False) -> str:
+        if error := _too_long(query_text):
+            return error
+        limit = _bound(limit, 1, 100)
         with db() as conn:
             if semantic and embed.has_embeddings(conn):
                 hits = embed.hybrid_semantic_search(conn, query_text, limit=limit)
@@ -147,7 +203,7 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
                 indent=2,
             )
 
-    @server.tool(description="Show a symbol's metadata and source span.")
+    @_tool(description="Show a symbol's metadata and source span.")
     def oracle_show(symbol_path: str, include_source: bool = True) -> str:
         with db() as conn:
             hits = query.get_symbol(conn, symbol_path)
@@ -161,36 +217,41 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
                 payload.append(item)
             return json.dumps(payload, indent=2)
 
-    @server.tool(description="List procs and vars declared directly on a type path.")
+    @_tool(description="List procs and vars declared directly on a type path.")
     def oracle_members(type_path: str, limit: int = 300) -> str:
         with db() as conn:
-            hits = query.members(conn, type_path, limit=limit)
+            hits = query.members(conn, type_path, limit=_bound(limit, 1, 1000))
             return json.dumps([_hit(hit) for hit in hits], indent=2)
 
-    @server.tool(description="Who calls this proc? Returns resolved call edges.")
+    @_tool(description="Who calls this proc? Returns resolved call edges.")
     def oracle_callers(symbol_path: str, limit: int = 50) -> str:
         with db() as conn:
-            edges = query.callers(conn, symbol_path, limit=limit)
+            edges = query.callers(conn, symbol_path, limit=_bound(limit, 1, 1000))
             return json.dumps([_edge(edge) for edge in edges], indent=2)
 
-    @server.tool(description="What does this proc call? Returns resolved call edges.")
+    @_tool(description="What does this proc call? Returns resolved call edges.")
     def oracle_callees(symbol_path: str, limit: int = 100) -> str:
         with db() as conn:
             hits = query.get_symbol(conn, symbol_path)
             if not hits:
                 return json.dumps({"error": f"not found: {symbol_path}"})
-            edges = query.callees(conn, hits[0].id, limit=limit)
+            edges = query.callees(conn, hits[0].id, limit=_bound(limit, 1, 1000))
             return json.dumps([_edge(edge) for edge in edges], indent=2)
 
-    @server.tool(description="Transitive reverse dependencies: what breaks if this symbol changes?")
+    @_tool(description="Transitive reverse dependencies: what breaks if this symbol changes?")
     def oracle_impact(symbol_path: str, depth: int = 3, limit: int = 200) -> str:
         with db() as conn:
-            node = query.impact(conn, symbol_path, max_depth=depth, limit=limit)
+            node = query.impact(
+                conn,
+                symbol_path,
+                max_depth=_bound(depth, 0, 8),
+                limit=_bound(limit, 1, 2000),
+            )
             if node is None:
                 return json.dumps({"error": f"not found: {symbol_path}"})
             return json.dumps(_impact(node), indent=2)
 
-    @server.tool(
+    @_tool(
         description=(
             "Pack a token-budgeted Markdown context bundle: seeds from search, "
             "expanded along call edges, with file:line anchors and source."
@@ -202,18 +263,20 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
         seeds: int = 6,
         semantic: bool = False,
     ) -> str:
+        if error := _too_long(query_text):
+            return error
         with db() as conn:
             bundle = context_mod.build_query_context(
                 conn,
                 root,
                 query_text,
-                budget=budget,
-                seed_limit=seeds,
+                budget=_bound(budget, 500, 60_000),
+                seed_limit=_bound(seeds, 1, 30),
                 semantic=semantic and embed.has_embeddings(conn),
             )
             return bundle.render()
 
-    @server.tool(
+    @_tool(
         description=(
             "File outline: every symbol the file declares, in source order, "
             "without reading the full source."
@@ -238,7 +301,7 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
                 indent=2,
             )
 
-    @server.tool(
+    @_tool(
         description=(
             "What porting a symbol from another indexed fork involves: is it "
             "missing/changed/renamed here, where would it be called from, "
@@ -260,7 +323,7 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
                           f"run `oracle -r {source_root} index` first"}
             )
         with db() as conn:
-            source_conn = store.connect(source_paths.db_path)
+            source_conn = store.connect_readonly(source_paths.db_path)
             try:
                 old = store.is_old_index(source_conn)
                 if old is not None:
@@ -284,7 +347,7 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
 
         return json.dumps(report.to_dict(include_source=include_source), indent=2)
 
-    @server.tool(
+    @_tool(
         description=(
             "Impact of the current working-tree diff: changed and removed "
             "symbols, affected downstream callers, and unit tests to run."
@@ -308,8 +371,8 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
                     root,
                     diffs,
                     base_rev=base_rev,
-                    depth=depth,
-                    limit=limit,
+                    depth=_bound(depth, 0, 8),
+                    limit=_bound(limit, 1, 2000),
                     include_vars=include_vars,
                     test_prefix=test_prefix,
                     include_synthetic=include_synthetic,
@@ -318,7 +381,7 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
                 return json.dumps({"error": str(exc)})
         return json.dumps(report.to_dict(), indent=2)
 
-    @server.tool(
+    @_tool(
         description=(
             "List all descendant overrides of a proc path and whether each "
             "one calls ..() (keeps the parent behaviour) or breaks the chain."
@@ -330,7 +393,7 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
                 # Distinct from an empty override list: a typo'd path must
                 # not look like "exists but nothing overrides it".
                 return json.dumps({"error": f"not found: {symbol_path}"})
-            items = query.overrides(conn, symbol_path, limit=limit)
+            items = query.overrides(conn, symbol_path, limit=_bound(limit, 1, 1000))
             return json.dumps(
                 {
                     "symbol": symbol_path,
