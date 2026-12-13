@@ -666,17 +666,27 @@ def expand(
             if len(affected) >= limit:
                 break
             chunk = items[start : start + 400]
-            placeholders = ",".join("?" for _ in chunk)
+            # A call written against a base proc can dispatch to an override in
+            # the frontier, so also query the base paths, and map each back to
+            # the frontier symbol it stands for.
+            stands_for: dict[str, str] = {}
+            for item in chunk:
+                stands_for.setdefault(item, item)
+                for base in query.dispatch_base_paths(conn, item):
+                    stands_for.setdefault(base, item)
+            targets = list(stands_for)
+            placeholders = ",".join("?" for _ in targets)
             rows = conn.execute(
                 f"""
                 SELECT DISTINCT cs.path AS caller, c.callee_path AS callee
                 FROM calls c JOIN symbols cs ON cs.id = c.caller_symbol_id
                 WHERE c.callee_path IN ({placeholders}){synthetic_clause}
                 """,
-                chunk,
+                targets,
             ).fetchall()
             for row in rows:
-                caller, callee = row["caller"], row["callee"]
+                caller = row["caller"]
+                callee = stands_for.get(row["callee"], row["callee"])
                 if not caller:
                     continue
                 # Roots propagate outward, so the report can say which change
