@@ -406,26 +406,11 @@ model puts `ex_act` outside its top 20. Natural-language phrasings do improve �
 
 ## How resolution works
 
-Given `callee_raw`, the caller's proc path and the caller's file:
-
-1. **Exact path** — `/obj/item/proc/attack` exists.
-2. **Parent call** — `..()` resolves to the same proc name on the parent type.
-3. **Implicit `src`** — a bare `foo()` walks the caller's type chain.
-4. **Receiver inference** — `X.foo()` uses the declared type of `X`, where `X`
-   is a proc parameter (`mob/user`), a type-level var (`var/obj/item/held`), a
-   local (`var/mob/living/target = user`, `for(var/mob/M in ...)`), or a
-   builtin (`usr`, `src`, `client`, `loc`).
-5. **Global** — `/proc/foo`.
-6. **Macro / builtin** — recorded, but not linked as a proc edge.
-7. **Unique / file-local** — a single candidate.
-8. **Virtual base** — if all candidates are overrides, link to the deepest
-   common ancestor that defines the proc.
-9. **Ambiguous / unresolved** — left honest instead of guessed.
-
-The resolver never invents an edge it cannot justify; `ambiguous` is a
-first-class outcome.
-
----
+A call is resolved in a fixed order: exact path, parent call, implicit `src`,
+receiver inference, global proc, macro or builtin, unique or file-local, virtual
+base, then ambiguous or unresolved. An ambiguous call is left ambiguous rather
+than guessed. The full order and its reasons are in
+[`docs/ARCHITECTURE.md` §4](docs/ARCHITECTURE.md#4-resolution).
 
 ## Architecture
 
@@ -434,8 +419,8 @@ oracle/
   config.py      repo discovery, .dm walk, skip rules
   parser.py      tree-sitter-dm → symbols, calls, signals, narrowings, params,
                  locals, defines, inherits
-  store.py       SQLite schema (files, symbols, calls, signals, narrowings,
-                 inherits, defines, params, locals, embeddings, FTS5)
+  preprocess.py  #if evaluation for chosen build defines (optional)
+  store.py       SQLite schema and connections
   indexer.py     incremental orchestration, type dedupe, progress
   resolve.py     call-target resolution + receiver/type inference + signal linking
   query.py       find / search / hybrid search / callers / impact / overrides
@@ -443,106 +428,26 @@ oracle/
   multi.py       cross-fork diff and port reports
   ci.py          diff → changed symbols → impact → test suggestions
   context.py     token-budgeted context bundles
-  eval.py        retrieval gold set + metrics
+  eval.py        retrieval and context gold-set metrics
   mcp_server.py  MCP tools over the same query layer
   cli.py         Typer + Rich CLI
 ```
 
-Data model:
-
-* **files** — path, LOC, SHA-1, mtime, size (size is part of the staleness
-  fingerprint).
-* **symbols** — `type`, `proc`, `var`, `verb`; canonical path, owner, signature,
-  line/byte span, flags, doc comment, body hash. A type's body is its direct
-  `var` declarations, so type-level defaults are searchable and comparable.
-* **calls** — caller symbol, raw callee, resolved path, resolution kind,
-  invocation `kind` (`call`/`new`/`signal`/`callback`), `synthetic` flag for
-  derived emission→handler edges, line.
-* **signals** — `RegisterSignal`/`SEND_SIGNAL` facts: `kind`, signal constant,
-  raw target/handler, resolved handler path, caller, position.
-* **narrowings** — `if(istype(var, /type))` blocks: proc, var, type, line range.
-* **inherits** — child → parent, explicit (`parent_type`) or implicit (path
-  prefix), tagged with the declaring file so incremental re-indexing can drop
-  exactly the edges a file owned.
-* **defines** — `#define` name/value.
-* **params** — typed proc parameters, used for receiver inference.
-* **locals** — typed local vars and `for(var/type/name in ...)` bindings,
-  scoped to the enclosing proc path. A proc-local is not also indexed as a
-  type member.
-* **embeddings** — one float32 vector per proc/type, keyed by symbol id, with
-  the model name and dimension.
-* **symbols_fts** — FTS5 over path, name, signature, doc and body.
-
-`type_definition` / `subtype_definition` nodes declare one path segment each.
-The outermost node only carries the root segment (`obj`), so it is skipped;
-the remaining segments still produce implied type declarations, and the
-indexer keeps the largest declaration per path.
-
-Schema v6 adds `signals` (RegisterSignal/SEND_SIGNAL facts with resolved
-handler paths), `narrowings` (`istype` block ranges), `files.size`, and
-`calls.kind`/`calls.synthetic` for the derived emission→handler edges, plus
-`needs_resolve`/`embeddings_dirty` markers in `meta` that make an interrupted
-refresh retry instead of serving a half-resolved index, and pause semantic
-search until `oracle embed` re-runs after a re-index. An index built by an
-older version is refused with a `--force` hint at every entry point rather
-than silently mis-queried.
-
----
+The data model (tables, columns, the FTS index) is described in
+[`docs/ARCHITECTURE.md` §7](docs/ARCHITECTURE.md#7-storage).
 
 ## Limitations
 
+The full list, with the reason for each, is in
+[`docs/ARCHITECTURE.md` §12](docs/ARCHITECTURE.md#12-known-gaps). The three that
+most often matter in practice:
+
 * **Dynamic dispatch is approximated.** `call(target, "foo")()` and
   `call(src, proc_name)` are not resolved.
-* **Local variable types are best-effort.** Explicit `var/type/name` and
-  `for(var/type/name in ...)` are captured; a bare `var/x = some_call()` stays
-  untyped, so `x.foo()` falls back to the other strategies.
-* **Preprocessor conditionals** are walked, but inactive branches are still
-  indexed (DM has no reliable way to know which `#if` is live without the
-  full define set of the build).
 * **Semantic search is conservative.** Vectors only rerank when the lexical
-  ranker is unsure, and the fusion weights lexical 2:1. That protects precise
-  symbol lookups but means a bad lexical top hit is rarely overturned.
-* **The embedding model is general-purpose English.** It knows "projectile"
-  and "airlock", not BYOND jargon like `ex_act` or `delaminate`; DM-specific
-  vocabulary would need fine-tuning.
-* **Cross-fork comparison is path-based.** A rename is now reported when the
-  body is byte-identical and the match is unique, and `port` follows such a
-  rename instead of calling the symbol missing — but a rename *with* edits
-  still shows up as one missing plus one extra.
-* **`ci` needs the index to match the new side of the diff.** It maps hunks to
-  symbols by line number, so re-index before running it in a pipeline.
-* **`ci` can only reconstruct a fully deleted file from the diff alone.** The
-  old side of a partial deletion is not available with `--unified=0`, so pass
-  `--base-rev <ref>` to read the whole old file from git; without it a proc
-  removed from a surviving file is only attributed when the hunk still lands
-  inside it.
-* **Deleted symbols are not expanded transitively.** Their call sites are
-  reported at depth 1; the graph no longer contains the removed node, so there
-  is nothing to walk from it.
-* **New overrides are not "affected".** Adding `attack_self` to a new type does
-  not change any existing call edge, so the impact list stays empty even though
-  behaviour changed. The changed symbol is still reported.
-* **Test suggestions are heuristic.** They come from call edges into unit test
-  datums plus file-name mentions, not from coverage data.
-* **Type bodies cover var declarations only.** Nested procs and subtypes are
-  separate symbols, so a type's `body_hash` changes when its defaults change,
-  not when a member proc changes.
-* **Old indexes must be rebuilt.** The schema is versioned; `index --force` is
-  required after an upgrade, and every command says so instead of guessing.
-  A database that predates versioning (no `schema_version` row) is reported
-  the same way, not with a bare SQL error.
-* **Signal linking is repo-global per constant.** Every emission of `COMSIG_X`
-  is linked to every handler registered for `COMSIG_X`, even across unrelated
-  types — an over-approximation; the `synthetic` flag on the edge marks it as
-  derived. Handlers that only resolve by guessing (`ambiguous`/`virtual`/…)
-  are deliberately not linked.
-* **Narrowings are keyed by proc path.** A proc split across files via
-  `#include` could theoretically collide; in practice the line ranges are
-  per-proc-path and the collision is rare.
-* **Maps, icons and TGUI** are out of scope. This is a code oracle, not an
-  asset index.
-
----
+  ranker is unsure, so a wrong lexical top hit is rarely overturned.
+* **Maps, icons and TGUI are out of scope.** This is a code oracle, not an asset
+  index.
 
 ## Roadmap
 
@@ -571,17 +476,6 @@ python -m pip install -e ".[all]"   # dev + embeddings + mcp
 python -m pytest -q
 ```
 
-186 tests cover the parser (typed vars, prefix forms, params, locals, call
-attribution, signal/callback macros, istype narrowings, explicit `parent_type`,
-bodyless type paths, define recovery, doc-comment attachment), the resolver
-(inheritance, receiver inference, macros, builtins, ambiguity, parent-call
-walking, signal linking), the query layer (search, callers, impact, LIKE
-escaping, empty patterns, full-size type families, overrides), the embedding
-layer (fusion weights, the confidence gate, cosine lookup, the dirty flag),
-the MCP server (tool registration and JSON output, env-var auto-refresh), the
-review regression suite (schema guards, refresh durability, cross-fork
-refusal), cross-fork diff/port (including rename pairing and the trivial-body
-guard), CI change impact (including the callers of a deleted file and the
-stale-index check), incremental indexing (schema guard, stale rows, deleted
-files, concurrent-writer skip), context budgets, eval-file validation and the
-CLI's markup-safe output.
+The tests live in `tests/`, one file per layer or review wave: parser, resolver,
+query, embeddings, MCP, cross-fork diff and port, CI, incremental indexing,
+context budgets, the eval harness, the preprocessor, and the CLI's output.
