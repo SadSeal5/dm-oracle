@@ -45,6 +45,11 @@ class IndexReport:
     resolutions: dict[str, int] = field(default_factory=dict)
     elapsed: float = 0.0
     errors: list[tuple[str, str]] = field(default_factory=list)
+    # Paths whose kept declaration was deleted in this run, and the files this
+    # run has already handled. Declarers of a touched path are re-indexed so a
+    # surviving declaration can become the kept one.
+    touched_types: set[str] = field(default_factory=set)
+    visited: set[str] = field(default_factory=set)
 
 
 def _sha1(data: bytes) -> str:
@@ -104,6 +109,17 @@ def _write_parsed(conn: sqlite3.Connection, parsed: ParsedFile, file_id: int) ->
     for symbol_id, sym in zip(ids, parsed.symbols):
         body = sym.body[:MAX_FTS_BODY]
         store.insert_fts(conn, symbol_id, sym.path, sym.name, sym.signature, sym.doc, body)
+
+    # The span is what dedupe compares, so the best declaration can be chosen
+    # from this table without parsing the other files.
+    conn.executemany(
+        "INSERT OR IGNORE INTO type_declarations(path, file_id, span) VALUES (?, ?, ?)",
+        [
+            (sym.path, file_id, sym.end_byte - sym.start_byte)
+            for sym in parsed.symbols
+            if sym.kind == "type"
+        ],
+    )
 
     path_to_id: dict[str, int] = {}
     for symbol_id, sym in zip(ids, parsed.symbols):
@@ -211,6 +227,73 @@ def _refresh_type_hashes(conn: sqlite3.Connection) -> None:
     conn.executemany("UPDATE symbols SET body_hash = ? WHERE id = ?", updates)
 
 
+def _forget_file(conn: sqlite3.Connection, file_id: int, rel: str, report: IndexReport) -> None:
+    """Delete a file's rows, remembering which type paths it kept."""
+    report.visited.add(rel)
+    report.touched_types.update(
+        row[0]
+        for row in conn.execute(
+            "SELECT DISTINCT path FROM symbols WHERE file_id = ? AND kind = 'type'", (file_id,)
+        )
+    )
+    store.delete_file(conn, file_id)
+
+
+def _best_declarer(conn: sqlite3.Connection, type_path: str) -> str | None:
+    """The file whose declaration of *type_path* dedupe would keep, if re-parsed.
+
+    Same rule as `_dedupe`: the largest span, then a stable tie-break.
+    """
+    row = conn.execute(
+        """
+        SELECT f.path FROM type_declarations td
+        JOIN files f ON f.id = td.file_id
+        WHERE td.path = ?
+        ORDER BY td.span DESC, f.path
+        LIMIT 1
+        """,
+        (type_path,),
+    ).fetchone()
+    return row[0] if row is not None else None
+
+
+def _reindex_declarers(
+    conn: sqlite3.Connection,
+    paths: RepoPaths,
+    report: IndexReport,
+    defines: dict[str, str] | None = None,
+) -> None:
+    """Re-parse the best remaining declaration of every type whose kept row was lost.
+
+    Dedupe keeps one declaration per type path. When that declaration is gone
+    (its file changed or was removed), the next-largest declaration in an
+    unchanged file has no rows, so the type vanishes until a full rebuild. Only
+    that one declaration is re-parsed, and only when its file was not already
+    handled in this run. Re-parsing can delete more kept rows, so this repeats
+    until nothing new is touched.
+    """
+    done: set[str] = set()
+    while True:
+        pending = report.touched_types - done
+        if not pending:
+            return
+        done |= pending
+        for type_path in sorted(pending):
+            rel = _best_declarer(conn, type_path)
+            if rel is None or rel in report.visited:
+                continue
+            path = paths.root / rel
+            try:
+                stat = path.stat()
+                data = path.read_bytes()
+            except OSError as exc:
+                report.files_failed += 1
+                report.errors.append((rel, f"read error: {exc}"))
+                continue
+            row = conn.execute("SELECT id FROM files WHERE path = ?", (rel,)).fetchone()
+            _index_one(conn, paths, path, rel, stat, _sha1(data), row, report, data=data, defines=defines)
+
+
 def _index_one(
     conn: sqlite3.Connection,
     paths: RepoPaths,
@@ -228,8 +311,9 @@ def _index_one(
     *data* is the already-read content (used for the digest); passing it avoids
     a second read, so the hashed bytes and the parsed bytes are the same.
     """
+    report.visited.add(rel)
     if prev is not None:
-        store.delete_file(conn, int(prev["id"]))
+        _forget_file(conn, int(prev["id"]), rel, report)
     parsed = (
         parse_source(data, rel, defines)
         if data is not None
@@ -353,8 +437,9 @@ def run_index(
             # Drop files that disappeared from disk.
             for rel, row in existing.items():
                 if rel not in seen_paths:
-                    store.delete_file(conn, int(row["id"]))
+                    _forget_file(conn, int(row["id"]), rel, report)
                     report.files_removed += 1
+            _reindex_declarers(conn, paths, report, defines=defines)
 
             if report.files_indexed or report.files_removed or force:
                 store.set_meta(conn, "needs_resolve", "1")
@@ -483,8 +568,9 @@ def ensure_fresh(paths: RepoPaths, quiet: bool = True) -> IndexReport | None:
                         "SELECT id FROM files WHERE path = ?", (rel,)
                     ).fetchone()
                     if row is not None:
-                        store.delete_file(conn, int(row["id"]))
+                        _forget_file(conn, int(row["id"]), rel, report)
                         report.files_removed += 1
+                _reindex_declarers(conn, paths, report)
                 if report.files_indexed or report.files_removed:
                     # Durable markers committed with the file writes: a crash
                     # before resolve_all completes is retried on the next call.

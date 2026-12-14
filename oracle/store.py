@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Iterator, Mapping, Sequence
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 # `..()` invokes the parent implementation of the current proc, while `.()`
 # is self-recursion. One definition shared by the resolver, `query.overrides`,
@@ -113,6 +113,18 @@ CREATE TABLE IF NOT EXISTS inherits (
 CREATE INDEX IF NOT EXISTS idx_inherits_child  ON inherits(child);
 CREATE INDEX IF NOT EXISTS idx_inherits_parent ON inherits(parent);
 CREATE INDEX IF NOT EXISTS idx_inherits_file   ON inherits(file_id);
+
+-- Every declaration of every type path, including the ones dedupe removes.
+-- When the kept declaration is deleted, these say which files must be
+-- re-indexed so another declaration can take its place.
+CREATE TABLE IF NOT EXISTS type_declarations (
+    path     TEXT NOT NULL,
+    file_id  INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    span     INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (path, file_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_type_decl_file ON type_declarations(file_id);
 
 CREATE TABLE IF NOT EXISTS defines (
     id      INTEGER PRIMARY KEY,
@@ -347,6 +359,7 @@ def reset(conn: sqlite3.Connection) -> None:
         "embeddings",
         "calls",
         "inherits",
+        "type_declarations",
         "defines",
         "params",
         "locals",
