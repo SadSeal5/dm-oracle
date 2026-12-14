@@ -403,6 +403,13 @@ checkout: recall@5 37% (22/60), MRR 0.249, top-1 20%.
 query with the baseline, and it is not used for tuning. Its baseline is
 recall@5 33% (20/60), MRR 0.252, top-1 22%. Compare changes against both.
 
+Doc-derived queries are the symbol's own doc comment, so they favour
+full-text matches. `evals/ss13_dev.json` has 134 hand-written developer
+questions instead ("set a mob on fire", "rebuild a powernet across connected
+cables"), written from the tgstation code and checked against the index, with
+no doc comment text. On tgstation at 76d15a30 it scores recall@5 33% (44/134),
+MRR 0.237, top-1 19%. A ranking change should lose on none of the sets.
+
 The one remaining miss is `"explosion damage"` → `/atom/proc/ex_act`. Both
 rankers prefer `/datum/corpse_damage/cause_of_death/explosion`; the vector
 model puts `ex_act` outside its top 20. Natural-language phrasings do improve —

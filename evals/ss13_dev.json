@@ -1,0 +1,942 @@
+[
+  {
+    "query": "how much stamina damage a mob takes",
+    "expect": [
+      "/mob/living/proc/adjust_stamina_loss"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "add suffocation damage to a mob",
+    "expect": [
+      "/mob/living/proc/adjust_oxy_loss"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "change toxin damage on a mob",
+    "expect": [
+      "/mob/living/proc/adjust_tox_loss"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "burn damage adjustment for living mobs",
+    "expect": [
+      "/mob/living/proc/adjust_fire_loss"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "recalculate mob health after damage",
+    "expect": [
+      "/mob/living/proc/updatehealth"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "paralyze a mob for some time",
+    "expect": [
+      "/mob/living/proc/Paralyze"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "stun a living mob",
+    "expect": [
+      "/mob/living/proc/Stun"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "knock a mob down on the floor",
+    "expect": [
+      "/mob/living/proc/Knockdown"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "make a mob unconscious",
+    "expect": [
+      "/mob/living/proc/Unconscious"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "set a mob on fire",
+    "expect": [
+      "/mob/living/proc/ignite_mob"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "put out a burning mob",
+    "expect": [
+      "/mob/living/proc/extinguish_mob"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "add fire stacks to a mob",
+    "expect": [
+      "/mob/living/proc/adjust_fire_stacks"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "give a mob a status effect",
+    "expect": [
+      "/mob/living/proc/apply_status_effect"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "remove a status effect from a mob",
+    "expect": [
+      "/mob/living/proc/remove_status_effect"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "check whether a mob has a status effect",
+    "expect": [
+      "/mob/living/proc/has_status_effect"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "gib a mob into pieces",
+    "expect": [
+      "/mob/living/proc/gib"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "turn a mob into dust",
+    "expect": [
+      "/mob/living/proc/dust"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "electric shock hitting a mob",
+    "expect": [
+      "/mob/living/proc/electrocute_act"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "put an item in a mob's hands",
+    "expect": [
+      "/mob/proc/put_in_hands"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "drop the held item on the ground",
+    "expect": [
+      "/mob/proc/dropItemToGround"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "equip an item into an inventory slot if it fits",
+    "expect": [
+      "/mob/proc/equip_to_slot_if_possible"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "item in the active hand",
+    "expect": [
+      "/mob/proc/get_active_held_item"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "switch which hand is active",
+    "expect": [
+      "/mob/proc/swap_hand"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "move an atom directly into another location",
+    "expect": [
+      "/atom/movable/proc/forceMove"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "add a reagent to a container",
+    "expect": [
+      "/datum/reagents/proc/add_reagent"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "remove a reagent from a holder",
+    "expect": [
+      "/datum/reagents/proc/remove_reagent"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "transfer reagents from one holder to another",
+    "expect": [
+      "/datum/reagents/proc/trans_to"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "check if a holder contains a reagent",
+    "expect": [
+      "/datum/reagents/proc/has_reagent"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "metabolize chemicals inside a mob each tick",
+    "expect": [
+      "/datum/reagents/proc/metabolize"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "reagent splashed or touching a mob",
+    "expect": [
+      "/datum/reagent/proc/expose_mob"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "empty all reagents from a holder",
+    "expect": [
+      "/datum/reagents/proc/clear_reagents"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "check holder for chemical reactions",
+    "expect": [
+      "/datum/reagents/proc/handle_reactions"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "reagent overdose effects",
+    "expect": [
+      "/datum/reagent/proc/overdose_process"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "combine two gas mixtures",
+    "expect": [
+      "/datum/gas_mixture/proc/merge"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "take some gas out of a gas mixture",
+    "expect": [
+      "/datum/gas_mixture/proc/remove"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "pressure of a gas mixture",
+    "expect": [
+      "/datum/gas_mixture/proc/return_pressure"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "heat capacity of a gas mixture",
+    "expect": [
+      "/datum/gas_mixture/proc/heat_capacity"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "atmos machine processing each atmos tick",
+    "expect": [
+      "/obj/machinery/proc/process_atmos"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "machine draws power from its area",
+    "expect": [
+      "/obj/machinery/proc/use_energy"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "is this machine powered",
+    "expect": [
+      "/obj/machinery/proc/powered"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "machine reacts to area power change",
+    "expect": [
+      "/obj/machinery/proc/power_change"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "generator adds power to the powernet",
+    "expect": [
+      "/obj/machinery/power/proc/add_avail"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "machine adds load to the powernet",
+    "expect": [
+      "/obj/machinery/power/proc/add_load"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "rebuild a powernet across connected cables",
+    "expect": [
+      "/proc/propagate_network"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "screwdriver used on an object",
+    "expect": [
+      "/atom/proc/screwdriver_act"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "wrench used on something",
+    "expect": [
+      "/atom/proc/wrench_act"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "welding tool used on an atom",
+    "expect": [
+      "/atom/proc/welder_act"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "crowbar prying an atom",
+    "expect": [
+      "/atom/proc/crowbar_act"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "multitool used on an atom",
+    "expect": [
+      "/atom/proc/multitool_act"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "use a tool with a delay and sound",
+    "expect": [
+      "/obj/item/proc/use_tool"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "item hitting a mob in melee",
+    "expect": [
+      "/obj/item/proc/attack"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "item hitting an object or structure",
+    "expect": [
+      "/obj/item/proc/attack_atom"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "ranged click with an item after attacking",
+    "expect": [
+      "/obj/item/proc/afterattack"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "item picked up by a mob",
+    "expect": [
+      "/obj/item/proc/pickup"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "item dropped by a mob",
+    "expect": [
+      "/obj/item/proc/dropped"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "item equipped into a slot",
+    "expect": [
+      "/obj/item/proc/equipped"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "gun firing logic",
+    "expect": [
+      "/obj/item/gun/proc/process_fire"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "can the gun shoot right now",
+    "expect": [
+      "/obj/item/gun/proc/can_shoot"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "launch a projectile at an angle",
+    "expect": [
+      "/obj/projectile/proc/fire"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "projectile hits its target",
+    "expect": [
+      "/obj/projectile/proc/on_hit"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "load a magazine into a ballistic gun",
+    "expect": [
+      "/obj/item/gun/ballistic/proc/insert_magazine"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "chamber the next round in a ballistic gun",
+    "expect": [
+      "/obj/item/gun/ballistic/proc/chamber_round"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "start pulling an object",
+    "expect": [
+      "/atom/movable/proc/start_pulling"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "stop pulling",
+    "expect": [
+      "/atom/movable/proc/stop_pulling"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "buckle a mob to a chair",
+    "expect": [
+      "/atom/movable/proc/buckle_mob"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "unbuckle a mob",
+    "expect": [
+      "/atom/movable/proc/unbuckle_mob"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "open a locker",
+    "expect": [
+      "/obj/structure/closet/proc/open"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "lock or unlock a closet",
+    "expect": [
+      "/obj/structure/closet/proc/togglelock"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "bolt an airlock",
+    "expect": [
+      "/obj/machinery/door/airlock/proc/bolt"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "electrified airlock shocking someone",
+    "expect": [
+      "/obj/machinery/door/airlock/proc/shock"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "speak into a radio",
+    "expect": [
+      "/obj/item/radio/proc/talk_into"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "send a signal on a radio frequency",
+    "expect": [
+      "/datum/radio_frequency/proc/post_signal"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "station wide priority announcement",
+    "expect": [
+      "/proc/priority_announce"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "minor announcement to the crew",
+    "expect": [
+      "/proc/minor_announce"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "send a message to admins",
+    "expect": [
+      "/proc/message_admins"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "write to the game log",
+    "expect": [
+      "/proc/log_game"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "play a sound at a location",
+    "expect": [
+      "/proc/playsound"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "message everyone who can see the atom",
+    "expect": [
+      "/atom/proc/visible_message"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "message everyone who can hear the atom",
+    "expect": [
+      "/atom/proc/audible_message"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "send a chat message to a player",
+    "expect": [
+      "/proc/to_chat"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "small popup text above an atom",
+    "expect": [
+      "/atom/proc/balloon_alert"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "timed action with progress bar",
+    "expect": [
+      "/proc/do_after"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "register a signal handler",
+    "expect": [
+      "/datum/proc/RegisterSignal"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "add a component to a datum",
+    "expect": [
+      "/datum/proc/_AddComponent"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "find a component on a datum",
+    "expect": [
+      "/datum/proc/GetComponent"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "attach an element to a datum",
+    "expect": [
+      "/datum/proc/_AddElement"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "delete an object safely",
+    "expect": [
+      "/proc/qdel"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "cleanup when a datum is destroyed",
+    "expect": [
+      "/datum/proc/Destroy"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "subsystem work every tick",
+    "expect": [
+      "/datum/controller/subsystem/proc/fire"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "subsystem setup at round start",
+    "expect": [
+      "/datum/controller/subsystem/proc/Initialize"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "master controller main loop",
+    "expect": [
+      "/datum/controller/master/proc/Loop"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "atom setup after it is created",
+    "expect": [
+      "/atom/proc/Initialize"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "initialization after everything else loaded",
+    "expect": [
+      "/atom/proc/LateInitialize"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "random safe turf on the station",
+    "expect": [
+      "/proc/get_safe_random_station_turf"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "create an explosion",
+    "expect": [
+      "/proc/explosion"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "emp pulse at a location",
+    "expect": [
+      "/proc/empulse"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "sync cyborg laws with its AI",
+    "expect": [
+      "/mob/living/silicon/robot/proc/lawsync"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "silicon states its laws",
+    "expect": [
+      "/mob/living/silicon/proc/statelaws"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "assign a job to a player",
+    "expect": [
+      "/datum/controller/subsystem/job/proc/assign_role"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "make someone an antagonist",
+    "expect": [
+      "/datum/mind/proc/add_antag_datum"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "remove an antagonist role from a mind",
+    "expect": [
+      "/datum/mind/proc/remove_antag_datum"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "move a mind into a new body",
+    "expect": [
+      "/datum/mind/proc/transfer_to"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "leave the body as a ghost",
+    "expect": [
+      "/mob/proc/ghostize"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "heal a mob completely",
+    "expect": [
+      "/mob/living/proc/fully_heal"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "heal damage on a limb",
+    "expect": [
+      "/obj/item/bodypart/proc/heal_damage"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "limb takes damage",
+    "expect": [
+      "/obj/item/bodypart/proc/receive_damage"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "cut off a limb",
+    "expect": [
+      "/obj/item/bodypart/proc/dismember"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "apply a wound to a limb",
+    "expect": [
+      "/datum/wound/proc/apply_wound"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "carbon mob breathing",
+    "expect": [
+      "/mob/living/carbon/proc/breathe"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "change a mob's nutrition",
+    "expect": [
+      "/mob/living/proc/adjust_nutrition"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "use some sheets from a stack",
+    "expect": [
+      "/obj/item/stack/proc/use"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "merge two stacks together",
+    "expect": [
+      "/obj/item/stack/proc/merge"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "put an item into storage",
+    "expect": [
+      "/datum/storage/proc/attempt_insert"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "can this item go into the storage",
+    "expect": [
+      "/datum/storage/proc/can_insert"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "craft an item from a recipe",
+    "expect": [
+      "/datum/component/personal_crafting/proc/construct_item"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "call the emergency shuttle",
+    "expect": [
+      "/datum/controller/subsystem/shuttle/proc/requestEvac"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "recall the emergency shuttle",
+    "expect": [
+      "/datum/controller/subsystem/shuttle/proc/cancel_evac"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "round start setup",
+    "expect": [
+      "/datum/controller/subsystem/ticker/proc/setup"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "round end report",
+    "expect": [
+      "/datum/controller/subsystem/ticker/proc/declare_completion"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "trigger a random event",
+    "expect": [
+      "/datum/round_event_control/proc/run_event"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "open a tgui window",
+    "expect": [
+      "/datum/proc/ui_interact"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "handle a tgui button press",
+    "expect": [
+      "/datum/proc/ui_act"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "data sent to a tgui window",
+    "expect": [
+      "/datum/proc/ui_data"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "more detailed examine text",
+    "expect": [
+      "/atom/proc/examine_more"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "atom hears someone speak",
+    "expect": [
+      "/atom/movable/proc/Hear"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "does it know a language",
+    "expect": [
+      "/atom/movable/proc/has_language"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "accents and speech changes on said message",
+    "expect": [
+      "/mob/living/proc/treat_message"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "flash blinding a mob",
+    "expect": [
+      "/mob/living/proc/flash_act"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "loud bang hurting ears",
+    "expect": [
+      "/mob/living/proc/soundbang_act"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "change a turf into another type",
+    "expect": [
+      "/turf/proc/ChangeTurf"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "remove the top layer of a turf",
+    "expect": [
+      "/turf/proc/ScrapeAway"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "break a floor tile",
+    "expect": [
+      "/turf/open/proc/break_tile",
+      "/turf/proc/break_tile",
+      "/turf/open/floor/proc/break_tile_to_plating"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "harvest a plant",
+    "expect": [
+      "/obj/item/seeds/proc/harvest"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "make a floor wet and slippery",
+    "expect": [
+      "/turf/open/proc/MakeSlippery"
+    ],
+    "mode": "text"
+  }
+]
