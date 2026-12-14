@@ -21,12 +21,12 @@ def broken_parser(monkeypatch: pytest.MonkeyPatch):
     """Make any source containing BROKEN fail to parse, like a parser exception."""
     real = indexer.parse_source
 
-    def fake(data: bytes, rel: str) -> ParsedFile:
+    def fake(data: bytes, rel: str, defines=None) -> ParsedFile:
         if b"BROKEN" in data:
             parsed = ParsedFile(path=rel, source=data)
             parsed.error = "RuntimeError: simulated parser failure"
             return parsed
-        return real(data, rel)
+        return real(data, rel, defines)
 
     monkeypatch.setattr(indexer, "parse_source", fake)
     return fake

@@ -1322,13 +1322,24 @@ def _enclosing_proc(node: Node, proc_paths: dict[int, str]) -> str | None:
     return None
 
 
-def parse_source(source: bytes, rel: str = "<memory>") -> ParsedFile:
+def parse_source(
+    source: bytes,
+    rel: str = "<memory>",
+    defines: dict[str, str] | None = None,
+) -> ParsedFile:
     """Parse DM source that has no file on disk.
 
     `ci` uses this on the old side of a deletion: the diff carries the text, but
     the file is gone, so there is nothing to read.
     """
     parsed = ParsedFile(path=rel, source=source)
+    if defines is not None:
+        # Only the branches that the chosen build defines activate reach the parser.
+        from .preprocess import blank_inactive
+
+        text_in = source.decode("utf-8", "surrogateescape")
+        source = blank_inactive(text_in, defines).encode("utf-8", "surrogateescape")
+        parsed.source = source
     try:
         tree = make_parser().parse(source)
         proc_paths: dict[int, str] = {}
@@ -1344,7 +1355,7 @@ def parse_source(source: bytes, rel: str = "<memory>") -> ParsedFile:
     return parsed
 
 
-def parse_file(path: Path, root: Path) -> ParsedFile:
+def parse_file(path: Path, root: Path, defines: dict[str, str] | None = None) -> ParsedFile:
     source = path.read_bytes()
     rel = path.relative_to(root).as_posix()
-    return parse_source(source, rel)
+    return parse_source(source, rel, defines)
