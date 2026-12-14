@@ -140,6 +140,11 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
                 f"rebuild it with `oracle -r {root} index --force`"
             )
         try:
+            store.ensure_complete(conn)
+        except store.IndexIncomplete:
+            conn.close()
+            raise
+        try:
             yield conn
         finally:
             conn.close()
