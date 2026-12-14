@@ -96,3 +96,26 @@ def test_context_recall_counts_expected_symbols_in_the_bundle(tmp_path: Path) ->
         assert report.results[1].missed == ["/nope/proc/missing"]
     finally:
         conn.close()
+
+
+def test_missing_expected_reports_only_absent_symbols(tmp_path: Path) -> None:
+    from oracle import eval as eval_mod
+    from oracle.config import RepoPaths
+    from oracle.indexer import run_index
+
+    (tmp_path / "a.dm").write_text("/obj/item/proc/attack_self()\n\treturn 0\n", encoding="utf-8")
+    paths = RepoPaths.discover(tmp_path)
+    run_index(paths, quiet=True)
+    conn = store.connect(paths.db_path)
+    try:
+        questions = [
+            eval_mod.Question(query="a", expect=["/obj/item/proc/attack_self"], mode="symbol"),
+            eval_mod.Question(query="b", expect=["/gone/proc/old_name"], mode="symbol"),
+            eval_mod.Question(query="c", expect=["/gone/proc/old_name"], mode="symbol"),
+        ]
+        assert eval_mod.missing_expected(conn, questions) == [
+            ("b", "/gone/proc/old_name"),
+            ("c", "/gone/proc/old_name"),
+        ]
+    finally:
+        conn.close()

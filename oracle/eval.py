@@ -187,3 +187,26 @@ def run_context_eval(
             )
         )
     return report
+
+
+def missing_expected(
+    conn: sqlite3.Connection,
+    questions: list[Question],
+) -> list[tuple[str, str]]:
+    """(query, path) pairs whose expected symbol is not in the index at all.
+
+    Such a question can never score, so a low recall on it says nothing about
+    retrieval. Reporting them keeps a stale gold set from looking like a
+    ranking problem.
+    """
+    present: dict[str, bool] = {}
+    missing: list[tuple[str, str]] = []
+    for question in questions:
+        for path in question.expect:
+            if path not in present:
+                present[path] = conn.execute(
+                    "SELECT 1 FROM symbols WHERE path = ? LIMIT 1", (path,)
+                ).fetchone() is not None
+            if not present[path]:
+                missing.append((question.query, path))
+    return missing
