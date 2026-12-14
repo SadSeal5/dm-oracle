@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import multiprocessing
 import os
 import sqlite3
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable, Iterable, Iterator
 
 from rich.console import Console
 from rich.progress import (
@@ -305,20 +308,23 @@ def _index_one(
     report: IndexReport,
     data: bytes | None = None,
     defines: dict[str, str] | None = None,
+    parsed: ParsedFile | None = None,
 ) -> None:
     """Replace one file's rows in the index with freshly parsed ones.
 
     *data* is the already-read content (used for the digest); passing it avoids
     a second read, so the hashed bytes and the parsed bytes are the same.
+    *parsed* is that content already parsed (by a worker process).
     """
     report.visited.add(rel)
     if prev is not None:
         _forget_file(conn, int(prev["id"]), rel, report)
-    parsed = (
-        parse_source(data, rel, defines)
-        if data is not None
-        else parse_file(path, paths.root, defines)
-    )
+    if parsed is None:
+        parsed = (
+            parse_source(data, rel, defines)
+            if data is not None
+            else parse_file(path, paths.root, defines)
+        )
     if parsed.error:
         # Quarantine: a failed parse must not look like a successful one. The
         # stored digest carries a prefix no SHA-1 can equal, and the mtime/size
@@ -337,13 +343,67 @@ def _index_one(
     report.files_indexed += 1
 
 
+# Parsing is most of a full build and each file parses on its own, so a build
+# with many files to parse hands the parsing to worker processes. Writes stay
+# in the main process, in file order, so symbol ids and every row come out the
+# same as a serial build.
+PARALLEL_MIN_FILES = 64
+_PARSE_CHUNK = 8
+
+
+def _default_jobs() -> int:
+    return max(1, min(os.cpu_count() or 1, 8))
+
+
+def _parse_job(job: tuple[bytes, str, dict[str, str] | None]) -> ParsedFile:
+    data, rel, defines = job
+    parsed = parse_source(data, rel, defines)
+    # tree-sitter nodes cannot cross a process boundary, and nothing reads
+    # them once parsing is done.
+    for symbol in parsed.symbols:
+        symbol.node = None
+    return parsed
+
+
+@contextmanager
+def _parser(
+    count: int, jobs: int, defines: dict[str, str] | None
+) -> Iterator[Callable[[Iterable[tuple[bytes, str]]], Iterable[ParsedFile]]]:
+    """Yield a function that parses (data, rel) pairs in order.
+
+    Uses a fork-based process pool when there are enough files and more than
+    one job; otherwise parses in this process. The pool is created before any
+    progress display starts, so no thread is running when it forks.
+    """
+    use_pool = (
+        jobs > 1
+        and count >= PARALLEL_MIN_FILES
+        and "fork" in multiprocessing.get_all_start_methods()
+    )
+    if not use_pool:
+        yield lambda items: (parse_source(data, rel, defines) for data, rel in items)
+        return
+    pool = multiprocessing.get_context("fork").Pool(min(jobs, count))
+    try:
+        yield lambda items: pool.imap(
+            _parse_job, ((data, rel, defines) for data, rel in items), chunksize=_PARSE_CHUNK
+        )
+    finally:
+        pool.terminate()
+        pool.join()
+
+
 def run_index(
     paths: RepoPaths,
     force: bool = False,
     quiet: bool = False,
     defines: dict[str, str] | None | str = "keep",
+    jobs: int | None = None,
 ) -> IndexReport:
     """Index the repository.
+
+    *jobs* is the number of parser processes; ``None`` picks one per CPU (up to
+    8), and 1 parses in this process.
 
     *defines* selects the preprocessor mode. ``"keep"`` (the default) reuses what
     the index was built with, so refreshes stay consistent. ``None`` turns the
@@ -392,12 +452,18 @@ def run_index(
         # A full build starts from empty tables (a forced rebuild, or a new index).
         full_build = force or conn.execute("SELECT 1 FROM files LIMIT 1").fetchone() is None
 
-        with progress, store.transaction(conn):
+        if jobs is None:
+            jobs = _default_jobs()
+
+        with store.transaction(conn):
             if full_build:
                 # Skip per-symbol trigram writes; the index is rebuilt once
                 # at the end of this transaction.
                 store.suspend_path_trigram(conn)
-            task = progress.add_task("files", total=len(files))
+
+            # Decide what to parse: stat every file, read and hash only those
+            # whose fingerprint changed.
+            todo: list[tuple[Path, str, os.stat_result, str, sqlite3.Row | None, bytes]] = []
             for path in files:
                 rel = path.relative_to(paths.root).as_posix()
                 seen_paths.add(rel)
@@ -408,14 +474,12 @@ def run_index(
                 except OSError as exc:
                     report.files_failed += 1
                     report.errors.append((rel, f"read error: {exc}"))
-                    progress.advance(task)
                     continue
 
                 # Fast path: the mtime+size fingerprint matches, so the content
                 # cannot have changed since it was indexed — no read, no parse.
                 if prev is not None and not force and _fingerprint_matches(prev, stat):
                     report.files_skipped += 1
-                    progress.advance(task)
                     continue
 
                 try:
@@ -424,7 +488,6 @@ def run_index(
                 except OSError as exc:
                     report.files_failed += 1
                     report.errors.append((rel, f"read error: {exc}"))
-                    progress.advance(task)
                     continue
 
                 if prev is not None and not force and prev["sha1"] == digest:
@@ -435,11 +498,21 @@ def run_index(
                         (stat.st_mtime, stat.st_size, int(prev["id"])),
                     )
                     report.files_skipped += 1
-                    progress.advance(task)
                     continue
 
-                _index_one(conn, paths, path, rel, stat, digest, prev, report, data=data, defines=defines)
-                progress.advance(task)
+                todo.append((path, rel, stat, digest, prev, data))
+
+            # The parser pool (if any) forks before the progress display starts
+            # its refresh thread.
+            with _parser(len(todo), jobs, defines) as parse, progress:
+                task = progress.add_task("files", total=len(todo))
+                parsed_files = parse((data, rel) for _path, rel, _stat, _digest, _prev, data in todo)
+                for (path, rel, stat, digest, prev, data), parsed in zip(todo, parsed_files):
+                    _index_one(
+                        conn, paths, path, rel, stat, digest, prev, report,
+                        data=data, defines=defines, parsed=parsed,
+                    )
+                    progress.advance(task)
 
             # Drop files that disappeared from disk.
             for rel, row in existing.items():

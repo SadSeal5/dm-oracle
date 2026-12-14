@@ -339,6 +339,13 @@ index) drops the triggers, writes every symbol, then recreates them and
 rebuilds the index in one pass (`suspend_path_trigram`, `resume_path_trigram`).
 Incremental runs keep the triggers, so edits and deletes stay in step.
 
+`run_index` first decides which files to parse (stat, then read and hash only
+what changed). With 64 or more to parse, it parses them in a fork-based
+process pool (`index --jobs`, default one per CPU up to 8) and writes the
+results in the main process in file order, so ids and rows match a serial
+build. `ParsedSymbol.node` is dropped before results cross the process
+boundary. Smaller refreshes, and `ensure_fresh`, parse in-process.
+
 `embeddings` holds one row per symbol (`symbol_id` primary key), so switching
 models replaces vectors instead of accumulating them. The active model name is
 stored in `meta.embedding_model`; queries read it rather than assuming the
