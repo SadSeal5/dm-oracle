@@ -65,6 +65,13 @@ def test_missing_file_raises_oserror(tmp_path: Path) -> None:
         load_questions(tmp_path / "nope.json")
 
 
+def test_doc_derived_gold_set_loads() -> None:
+    root = Path(__file__).resolve().parents[1]
+    questions = load_questions(root / "evals" / "ss13_docs.json")
+    assert len(questions) >= 50
+    assert all(q.mode == "text" and len(q.expect) == 1 for q in questions)
+
+
 def test_context_recall_counts_expected_symbols_in_the_bundle(tmp_path: Path) -> None:
     from oracle import eval as eval_mod
     from oracle.config import RepoPaths

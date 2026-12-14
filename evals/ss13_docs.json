@@ -1,0 +1,422 @@
+[
+  {
+    "query": "Enables event logging for a datum",
+    "expect": [
+      "/datum/proc/enable_evlogging"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Changes the range which the light reaches",
+    "expect": [
+      "/datum/component/overlay_lighting/proc/set_range"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns the next task to run, or null if nothing is available",
+    "expect": [
+      "/datum/tasking_strategy/proc/get_next_task"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Fill a tile with air from the distro node",
+    "expect": [
+      "/obj/machinery/atmospherics/components/unary/airlock_pump/proc/fill_tile"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Prints a funny message, exists so I can override it to print a different message",
+    "expect": [
+      "/datum/action/cooldown/spell/conjure_item/clown_pockets/proc/cast_message"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Always creates a fresh instance regardless of whether config is provided",
+    "expect": [
+      "/datum/ai_controller/proc/resolve_child_node"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Fetches dynamic lumcount from lightsources potentially in view of this turf from our spatial grid",
+    "expect": [
+      "/turf/proc/get_dynamic_lumcount"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Called when TRAIT_PARALYSIS is removed from the limb",
+    "expect": [
+      "/obj/item/bodypart/proc/on_paralysis_trait_loss"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Formats the text for what is required to complete the bounty, for display purposes",
+    "expect": [
+      "/datum/bounty/proc/print_required"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "What happens if one of the items is moved away from the mob",
+    "expect": [
+      "/datum/status_effect/cuffed_item/proc/cleanup_effect"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Try to insert more fuel into the generator",
+    "expect": [
+      "/obj/item/mecha_parts/mecha_equipment/generator/proc/load_fuel"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Teleports user to target using do_teleport",
+    "expect": [
+      "/datum/action/innate/dash/proc/teleport"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "signal called when a parent that's been hooked into this moves",
+    "expect": [
+      "/obj/effect/abstract/particle_holder/proc/on_move"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Generates report data used in `/datum/detective_scanner_log/proc/generate_report_text()`",
+    "expect": [
+      "/datum/detective_scan_category/proc/generate_report_data"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Checks if we would be providing any useful benefit at present",
+    "expect": [
+      "/datum/action/changeling/void_adaption/proc/check_environment"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Processes thru any assets that were registered before we were loaded as a transport",
+    "expect": [
+      "/datum/asset_transport/webroot/proc/load_existing_assets"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Called after we heal someone, show some visuals",
+    "expect": [
+      "/mob/living/basic/guardian/support/proc/after_healed"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Displays a turf from the z level below us on our level",
+    "expect": [
+      "/datum/z_pillar/proc/display_turf"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Proc for deinitializing the pawn to the old controller",
+    "expect": [
+      "/datum/ai_controller/proc/UnpossessPawn"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "The proper proc to call when you want to remove something",
+    "expect": [
+      "/datum/embedding/proc/remove_embedding"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns blood color for wound bleeding overlays",
+    "expect": [
+      "/datum/blood_type/proc/get_wound_color"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Modifies any blades you hold/pickup/drop when the amulet is disabled",
+    "expect": [
+      "/obj/item/clothing/neck/moon_amulet/proc/on_amulet_deactivate"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Block deletion of their saw under normal circumstances",
+    "expect": [
+      "/mob/living/basic/boss/blood_drunk_miner/proc/on_saw_deleted"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Shows the linked action to the owner Carbon",
+    "expect": [
+      "/datum/action/innate/sign_language/proc/show_action"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns TRUE if the world should do a TGS hard reboot",
+    "expect": [
+      "/world/proc/check_hard_reboot"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "The fish is well cooked",
+    "expect": [
+      "/obj/item/fish/proc/well_cooked"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "On toggling the visor, we may want to add or remove FOV trait from the wearer",
+    "expect": [
+      "/datum/component/clothing_fov_visor/proc/on_visor_toggle"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "If we're attacking a carbon, pick a random defence zone",
+    "expect": [
+      "/datum/element/attack_zone_randomiser/proc/randomise"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Proc responsible for placing the soil inside track onto the turf or inside a hydroponic tray",
+    "expect": [
+      "/obj/item/soil_sack/proc/transfer_soil"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "When the ritual totem is depleted of antimagic",
+    "expect": [
+      "/obj/item/ritual_totem/proc/expire"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "do after checks for the mecha equipment do afters",
+    "expect": [
+      "/obj/item/mecha_parts/mecha_equipment/proc/do_after_checks"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Creates an action button movable for the passed mob, and returns it",
+    "expect": [
+      "/datum/action/proc/create_button"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Add the antag datum to our new contestant, also printing some flavour text",
+    "expect": [
+      "/obj/item/implant/explosive/battle_royale/proc/announce"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Place an AI in control of your suit functions",
+    "expect": [
+      "/obj/item/mod/control/proc/ai_enter_mod"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "If this node requires 0 points to research",
+    "expect": [
+      "/datum/techweb_node/proc/is_free"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Does some steam effects from the jaunt at passed loc",
+    "expect": [
+      "/datum/action/cooldown/spell/jaunt/ethereal_jaunt/proc/do_steam_effects"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Reveals the headrev after a set amount of time",
+    "expect": [
+      "/datum/dynamic_ruleset/roundstart/revolution/proc/reveal_head"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "At this point, cast_on == owner",
+    "expect": [
+      "/datum/action/cooldown/spell/aoe/proc/cast"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Helper to list out all accessories with an icon besides it, for use in examine",
+    "expect": [
+      "/obj/item/clothing/under/proc/list_accessories_with_icon"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "When a direction of the user changes, so do the masks",
+    "expect": [
+      "/datum/component/fov_handler/proc/on_dir_change"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Proc that allows players to fill the parent with mats",
+    "expect": [
+      "/datum/material_container/proc/attempt_insert"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Shows a header name on top when you investigate an appearance/image",
+    "expect": [
+      "/image/proc/vv_get_header"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Start listening to this turf without triggering effects on anything already on it",
+    "expect": [
+      "/datum/component/material_turf_tracking/proc/register_turf"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Removes the currently inserted brain from the MMI",
+    "expect": [
+      "/obj/item/brain_processor/organic/proc/remove_brain"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Updates our avatar's ID to match our avatar's name",
+    "expect": [
+      "/datum/component/avatar_connection/proc/update_avatar_id"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Stop the reaction and reduce ore explosive power",
+    "expect": [
+      "/obj/item/gibtonite/proc/defuse"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Report that an immediate command action has completed if this command is still active",
+    "expect": [
+      "/datum/pet_command/proc/finish_command"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Triggered on wield of two handed item",
+    "expect": [
+      "/obj/item/dualsaber/proc/on_wield"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Contents *under* the reinforced flooring is protected from explosions (unless it's devastate level)",
+    "expect": [
+      "/turf/open/floor/engine/proc/can_propagate_explosion"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Called after the holo-point expires to restore the holopad's state",
+    "expect": [
+      "/obj/machinery/holopad/proc/clear_holo_point"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Prepares an atom to be deleted once the atoms SS is initialized",
+    "expect": [
+      "/datum/controller/subsystem/atoms/proc/prepare_deletion"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns TRUE if the blackboard value at key is strictly greater than threshold",
+    "expect": [
+      "/datum/bt_node/decorator/proc/bb_key_greater"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Checks if the lighter is able to perform a welding task",
+    "expect": [
+      "/obj/item/lighter/proc/tool_use_check"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns -1 so that you cant extract the chems",
+    "expect": [
+      "/obj/item/grenade/chem_grenade/rust_sower/proc/on_try_grind"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns a bitfield used to ignore some checks in template.check_deploy()",
+    "expect": [
+      "/obj/item/survivalcapsule/proc/get_ignore_flags"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Gets a list of all machines that are either the passed type or a subtype",
+    "expect": [
+      "/datum/controller/subsystem/machines/proc/get_machines_by_type_and_subtypes"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Clears any side effects we set due to being drunk",
+    "expect": [
+      "/datum/status_effect/inebriated/drunk/proc/clear_effects"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Called after a target is selected and written to the blackboard",
+    "expect": [
+      "/datum/bt_node/ai_behavior/acquire_target/proc/on_target_found"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "didnt want to mess up is_blocked_turf_ignore_climbable",
+    "expect": [
+      "/obj/item/climbing_hook/proc/target_blocked"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "RECYCLER, emaggs the recycler disabling its safety",
+    "expect": [
+      "/obj/machinery/recycler/proc/ninjadrain_act"
+    ],
+    "mode": "text"
+  }
+]
