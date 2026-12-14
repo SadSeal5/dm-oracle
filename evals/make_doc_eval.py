@@ -67,6 +67,12 @@ if __name__ == "__main__":
     parser.add_argument("db")
     parser.add_argument("out")
     parser.add_argument("--seed", type=int, default=SEED)
-    parser.add_argument("--exclude", help="gold set whose expected paths must not appear here")
+    parser.add_argument(
+        "--exclude", action="append", default=[],
+        help="gold set whose expected paths must not appear here (repeatable)",
+    )
     args = parser.parse_args()
-    main(args.db, args.out, seed=args.seed, exclude=_excluded_paths(args.exclude) if args.exclude else None)
+    excluded: set[str] = set()
+    for gold in args.exclude:
+        excluded |= _excluded_paths(gold)
+    main(args.db, args.out, seed=args.seed, exclude=excluded or None)

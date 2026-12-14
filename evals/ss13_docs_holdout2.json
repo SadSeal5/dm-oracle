@@ -1,0 +1,422 @@
+[
+  {
+    "query": "Returns whether the given mob is convertable to the blood cult",
+    "expect": [
+      "/proc/is_convertable_to_cult"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Changes \"I saw Joe x\" to \"I saw the engineer x\"",
+    "expect": [
+      "/datum/mood_event/conditional/see_death/proc/get_descriptor"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Precache files without clogging up the browse() queue, used for passively sending files on connection start",
+    "expect": [
+      "/datum/asset_transport/proc/send_assets_slow"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Return TRUE to cancel other attack hand effects that respect it",
+    "expect": [
+      "/atom/proc/attack_hand"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "by default, returns the lungs' breath_noise var as a notice",
+    "expect": [
+      "/obj/item/organ/lungs/proc/hear_breath_noise"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "The processing of our trait",
+    "expect": [
+      "/datum/plant_gene/trait/backfire/chili_heat/proc/process"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Whenever we enter or exit blood crawl, reset our bonus and hitstreaks",
+    "expect": [
+      "/mob/living/basic/demon/slaughter/proc/on_crawl"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Refresh the views of everyone currently viewing the storage",
+    "expect": [
+      "/datum/storage/proc/refresh_views"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Called when user clicks on the book with a writing utensil",
+    "expect": [
+      "/obj/item/book/proc/writing_utensil_act"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Let late-joiners jump on this gimmick too",
+    "expect": [
+      "/datum/station_trait/skub/proc/can_display_lobby_button"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Inform ghosts that they can possess this",
+    "expect": [
+      "/datum/component/ghost_direct_control/proc/on_examined"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "would transfer to next pipe segment, but we are in a trunk",
+    "expect": [
+      "/obj/structure/disposalpipe/trunk/proc/transfer"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Builds a single directional arrow image for a path step visualization",
+    "expect": [
+      "/datum/controller/subsystem/pathfinder/proc/render_path_arrow"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Removes the data at the given item, and queues a save",
+    "expect": [
+      "/datum/json_database/proc/remove"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "flavorful variant of psykerizing that deals damage and sends messages before calling psykerize()",
+    "expect": [
+      "/mob/living/carbon/human/proc/slow_psykerize"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns the mob this is being displayed to, if any",
+    "expect": [
+      "/atom/movable/screen/proc/get_mob"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Removes the climbable trait if the crate or whatever it is gets pushed away",
+    "expect": [
+      "/datum/element/climb_walkable/proc/on_climbable_moved"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Used to update sounds and tool parameters during switching",
+    "expect": [
+      "/obj/item/spess_knife/proc/update_tool_parameters"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Performs the aftereffects of blocking a projectile",
+    "expect": [
+      "/mob/living/proc/block_projectile_effects"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Removes the digital effect around the target",
+    "expect": [
+      "/atom/proc/remove_digital_aura"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Calls the default explosion subsystem handiler to explode with fire (random firespots and noise)",
+    "expect": [
+      "/datum/chemical_reaction/proc/explode_fire"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Get raw numerical achievement value from the database",
+    "expect": [
+      "/datum/award/proc/get_raw_value"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns a list of potential turfs to mount on",
+    "expect": [
+      "/obj/proc/get_turfs_to_mount_on"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Special movable stationary port, for your mothership shenanigans",
+    "expect": [
+      "/obj/docking_port/stationary/movable/proc/onShuttleMove"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "If you have certain spells, use a different targeting strategy",
+    "expect": [
+      "/mob/living/basic/carp/magic/proc/assign_spell_ai"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns a list of strings to be displayed after the descriptor",
+    "expect": [
+      "/atom/proc/examine_post_descriptor"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Called when a passenger tries lying down/getting up",
+    "expect": [
+      "/obj/golfcart_rear/proc/passenger_falling_down"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Called by carbons after they disconnect the tank from their breathing apparatus",
+    "expect": [
+      "/obj/item/tank/proc/after_internals_closed"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Implements behaviour that makes it possible to unanchor the railing",
+    "expect": [
+      "/obj/structure/railing/proc/wrench_act"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Kills the rat and changes its icon state to be splatted (bloody)",
+    "expect": [
+      "/mob/living/basic/mouse/proc/splat"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "What to add when the beam connects to a target",
+    "expect": [
+      "/datum/status_effect/cosmic_beam/proc/on_beam_hit"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns reagent datum from reagent name string",
+    "expect": [
+      "/proc/get_chem_id"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Removes this action as the active ability of the passed mob",
+    "expect": [
+      "/datum/action/innate/proc/unset_ranged_ability"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Pays off a fine and attempts to fix any weird values",
+    "expect": [
+      "/datum/crime/citation/proc/pay_fine"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Log the creation of an image by a player",
+    "expect": [
+      "/proc/log_player_image_creation"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "We wait until after we actually deduct chemical cost (or don't deduct",
+    "expect": [
+      "/datum/action/changeling/fakedeath/proc/try_to_sting"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Lets you stop the process with enough brute damage",
+    "expect": [
+      "/obj/item/organ/heart/ethereal/proc/on_take_damage"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Creates a floating blade, adds it to our blade list, and makes it orbit our owner",
+    "expect": [
+      "/datum/status_effect/protective_blades/proc/create_blade"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Checks if a mob can climb out of the disposal, and lets them if they can",
+    "expect": [
+      "/obj/machinery/disposal/proc/attempt_escape"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns a message input, sanitized and checked against the filter",
+    "expect": [
+      "/datum/computer_file/program/messenger/proc/sanitize_pda_message"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Healing a simple mob, just an adjust_brute_loss() call",
+    "expect": [
+      "/obj/item/stack/medical/proc/heal_simplemob"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Used to create tier alists for weights and min_pop values",
+    "expect": [
+      "/datum/dynamic_ruleset/proc/load_tier_list"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Given a photo (or null), will change the contained picture, and queue a persistent save",
+    "expect": [
+      "/obj/structure/sign/picture_frame/proc/set_and_save_framed"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Signal called when a bodypart is destroyed",
+    "expect": [
+      "/datum/status_effect/grouped/bodypart_effect/proc/on_bodypart_destroyed"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "The actual meat and bones of the noogie'ing",
+    "expect": [
+      "/obj/item/hand_item/noogie/proc/noogie_loop"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Costlier version of icon2html() that uses getFlatIcon() to account for overlays, underlays, etc",
+    "expect": [
+      "/proc/costly_icon2html"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "(Re)starts ticking, also (re)starting processing if the effect is permanent",
+    "expect": [
+      "/datum/status_effect/proc/start_ticking"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Redirects clicks to use the drill if possible when enabled",
+    "expect": [
+      "/obj/item/mecha_parts/mecha_equipment/drill/proc/on_mech_click"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Requests the mapGeneratorModule(s) to (re)generate",
+    "expect": [
+      "/datum/map_generator/proc/generate"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns the amount of time we have to wait before backup power comes back",
+    "expect": [
+      "/obj/machinery/door/airlock/proc/remaining_backup_outage"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Helper for slotting in a new loadout item",
+    "expect": [
+      "/datum/preferences/proc/add_loadout_item"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Contains any special effects that we apply to living, non-cyborg mobs we stun",
+    "expect": [
+      "/obj/item/melee/baton/proc/additional_effects_non_cyborg"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "damage ONE external organ, organ gets randomly selected from damaged ones",
+    "expect": [
+      "/mob/living/proc/take_bodypart_damage"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Gets the camera chunk the passed turf is in",
+    "expect": [
+      "/datum/controller/subsystem/cameras/proc/get_turf_camera_chunk"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Removes the supply manifest from the closet, returning TRUE if one was torn off",
+    "expect": [
+      "/obj/structure/closet/crate/proc/tear_manifest"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Adds a mob reference to the list of all suicided mobs",
+    "expect": [
+      "/mob/proc/add_to_mob_suicide_list"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Signal handler for the liver losing the TRAIT_COMEDY_METABOLISM trait",
+    "expect": [
+      "/obj/item/organ/liver/proc/on_remove_comedy_metabolism"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Checks if an origin department is on cooldown for calling a target department",
+    "expect": [
+      "/proc/reta_on_cooldown"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns death message for mob examine text",
+    "expect": [
+      "/mob/living/carbon/proc/generate_death_examine_text"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Registers the navbeacon to the global beacon lists",
+    "expect": [
+      "/obj/machinery/navbeacon/proc/glob_lists_register"
+    ],
+    "mode": "text"
+  }
+]
