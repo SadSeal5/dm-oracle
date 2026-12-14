@@ -1056,12 +1056,23 @@ def show(
     if not hits:
         console.print(f"[red]not found:[/] {path}")
         raise typer.Exit(1)
-    for hit in hits:
+    if len(hits) > 1:
+        same_path = len({hit.path for hit in hits}) == 1
+        if same_path:
+            console.print(
+                f"[yellow]{len(hits)} declarations of {escape(hits[0].path)}[/], all shown"
+            )
+        else:
+            console.print(
+                f"[yellow]{len(hits)} matches for {escape(path)}[/], closest first"
+            )
+    for index, hit in enumerate(hits, 1):
+        title = f"symbol {index} of {len(hits)}" if len(hits) > 1 else "symbol"
         console.print(
             Panel(
                 f"[bold]{hit.path}[/]\n[dim]{hit.kind} · {hit.location} · {hit.flags or 'no flags'}[/]"
                 + (f"\n\n{escape(hit.doc)}" if hit.doc else ""),
-                title="symbol",
+                title=title,
             )
         )
         if not no_source:
@@ -1174,6 +1185,18 @@ def impact(
 
     tree = Tree(f"[bold]{root.symbol.path}[/] [dim]{root.symbol.file}:{root.symbol.start_line}[/]")
     render(root, tree)
+    if len(root.declarations) > 1:
+        where = ", ".join(f"{hit.file}:{hit.start_line}" for hit in root.declarations)
+        console.print(
+            f"[yellow]{len(root.declarations)} declarations[/] [dim]({where})[/]; "
+            "callers of all of them are included"
+        )
+    if root.alternatives:
+        others = sorted({hit.path for hit in root.alternatives})
+        console.print(
+            f"[yellow]also matched[/] {escape(', '.join(others))}; "
+            "pass the full path to choose one"
+        )
     console.print(tree)
 
 

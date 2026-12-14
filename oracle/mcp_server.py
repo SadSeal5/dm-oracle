@@ -254,7 +254,14 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
             )
             if node is None:
                 return json.dumps({"error": f"not found: {symbol_path}"})
-            return json.dumps(_impact(node), indent=2)
+            payload = _impact(node)
+            if len(node.declarations) > 1:
+                payload["declarations"] = [
+                    {"file": hit.file, "line": hit.start_line} for hit in node.declarations
+                ]
+            if node.alternatives:
+                payload["alternatives"] = sorted({hit.path for hit in node.alternatives})
+            return json.dumps(payload, indent=2)
 
     @_tool(
         description=(
