@@ -40,6 +40,20 @@ class SchemaMismatch(RuntimeError):
         self.found = found
         self.expected = expected
 
+# The triggers that keep symbols_path_tri in step with symbols. A full build
+# drops them (see suspend_path_trigram) and rebuilds the index once at the end,
+# which is much cheaper than one index write per inserted symbol.
+PATH_TRIGRAM_TRIGGER_NAMES = ("symbols_path_tri_ai", "symbols_path_tri_ad")
+PATH_TRIGRAM_TRIGGERS = (
+    """CREATE TRIGGER IF NOT EXISTS symbols_path_tri_ai AFTER INSERT ON symbols BEGIN
+    INSERT INTO symbols_path_tri(rowid, path) VALUES (new.id, new.path);
+END""",
+    """CREATE TRIGGER IF NOT EXISTS symbols_path_tri_ad AFTER DELETE ON symbols BEGIN
+    INSERT INTO symbols_path_tri(symbols_path_tri, rowid, path)
+    VALUES ('delete', old.id, old.path);
+END""",
+)
+
 SCHEMA = """
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -204,19 +218,10 @@ CREATE INDEX IF NOT EXISTS idx_embeddings_model ON embeddings(model);
 -- Substring search over paths. A trigram index answers `LIKE '%text%'` for
 -- patterns of three or more characters without scanning every symbol. It is
 -- an external-content index over symbols.path, kept in step by the triggers
--- below, so every insert and delete path maintains it.
+-- in PATH_TRIGRAM_TRIGGERS, so every insert and delete path maintains it.
 CREATE VIRTUAL TABLE IF NOT EXISTS symbols_path_tri USING fts5(
     path, content='symbols', content_rowid='id', tokenize='trigram'
 );
-
-CREATE TRIGGER IF NOT EXISTS symbols_path_tri_ai AFTER INSERT ON symbols BEGIN
-    INSERT INTO symbols_path_tri(rowid, path) VALUES (new.id, new.path);
-END;
-
-CREATE TRIGGER IF NOT EXISTS symbols_path_tri_ad AFTER DELETE ON symbols BEGIN
-    INSERT INTO symbols_path_tri(symbols_path_tri, rowid, path)
-    VALUES ('delete', old.id, old.path);
-END;
 
 CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts USING fts5(
     path,
@@ -361,12 +366,43 @@ def init_schema(conn: sqlite3.Connection) -> None:
     if previous is not None:
         return
     conn.executescript(SCHEMA)
+    for statement in PATH_TRIGRAM_TRIGGERS:
+        conn.execute(statement)
     conn.execute(
         "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         (str(SCHEMA_VERSION),),
     )
     conn.commit()
+
+
+def suspend_path_trigram(conn: sqlite3.Connection) -> None:
+    """Drop the path-trigram triggers for a full build.
+
+    Each symbol insert otherwise writes a trigram entry as it happens. The
+    indexer calls resume_path_trigram once the build is done, which rebuilds
+    the index from symbols in one pass. Both must run in the same transaction
+    as the symbol writes: DDL does not open one on its own, so this begins it,
+    and a rollback then restores the triggers along with the rows.
+    """
+    if not conn.in_transaction:
+        conn.execute("BEGIN")
+    for name in PATH_TRIGRAM_TRIGGER_NAMES:
+        conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+
+
+def resume_path_trigram(conn: sqlite3.Connection) -> None:
+    """Refill symbols_path_tri from symbols and recreate its triggers.
+
+    The fill reads symbols in rowid order on purpose. FTS5's own 'rebuild'
+    reads the content table with a plain SELECT, which SQLite answers from the
+    covering path index, so rows arrive in path order; out-of-order rowids made
+    the build about four times slower (6.9 s against 1.8 s on tgstation).
+    """
+    conn.execute("INSERT INTO symbols_path_tri(symbols_path_tri) VALUES ('delete-all')")
+    conn.execute("INSERT INTO symbols_path_tri(rowid, path) SELECT id, path FROM symbols ORDER BY id")
+    for statement in PATH_TRIGRAM_TRIGGERS:
+        conn.execute(statement)
 
 
 def reset(conn: sqlite3.Connection) -> None:

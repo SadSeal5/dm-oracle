@@ -330,6 +330,15 @@ FTS5 is external-content-free: rows are inserted explicitly with the symbol
 id as `rowid`, so deleting a symbol requires deleting its FTS row first (the
 indexer does this in `delete_file` and `_dedupe`).
 
+Schema v9 adds `symbols_path_tri`, an FTS5 trigram index over `symbols.path`.
+`find` uses it for patterns of three or more characters instead of scanning
+every symbol, then applies the same `LIKE` filter, so results match a scan.
+Unlike `symbols_fts` it is external-content (`content='symbols'`) and kept in
+step by two triggers on `symbols`. A full build (a forced rebuild or a new
+index) drops the triggers, writes every symbol, then recreates them and
+rebuilds the index in one pass (`suspend_path_trigram`, `resume_path_trigram`).
+Incremental runs keep the triggers, so edits and deletes stay in step.
+
 `embeddings` holds one row per symbol (`symbol_id` primary key), so switching
 models replaces vectors instead of accumulating them. The active model name is
 stored in `meta.embedding_model`; queries read it rather than assuming the
