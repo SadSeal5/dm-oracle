@@ -721,6 +721,13 @@ def ci(
         if len(report.stale_files) > 5:
             sink.print(f"  [dim]… {len(report.stale_files) - 5:,} more[/]")
 
+    # A limit cut part of the analysis short. Say so, so a clean-looking report
+    # cannot hide an incomplete one.
+    if report.notes:
+        sink = Console(stderr=True) if as_json else console
+        for note in report.notes:
+            sink.print(f"[yellow]incomplete:[/] {escape(note)}")
+
     if as_json:
         console.print_json(json.dumps(report.to_dict()))
         if fail_on_affected and report.affected:
