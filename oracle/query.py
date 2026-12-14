@@ -258,6 +258,18 @@ def search_text(conn: sqlite3.Connection, query: str, limit: int = 20) -> list[t
     return results[:limit]
 
 
+# Scoring weights for `hybrid_search`. Lower scores rank first. Each one is
+# named so the eval sets can be swept without touching the scorer.
+RANK_EXACT_NAME = 300.0  # name equals the query (or the joined tokens)
+RANK_PATH_TOKEN = 25.0  # per matched path segment, squared
+RANK_NAME_TOKEN = 30.0  # name is one of the query tokens
+RANK_PROC = 80.0  # procs rank above other kinds
+RANK_OTHER_KIND = 20.0  # vars and verbs rank below types
+RANK_FTS_TOP = 60.0  # best full-text position bonus
+RANK_FTS_STEP = 2.0  # bonus lost per full-text position
+RANK_LENGTH = 0.0  # per character of path; 0 means length does not rank
+
+
 def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[SymbolHit]:
     """Combine path search, underscore-joined search and full-text search.
 
@@ -316,27 +328,27 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
         value = 0.0
         exact = False
         if name == query_lower:
-            value -= 300
+            value -= RANK_EXACT_NAME
             exact = True
         elif not multi and name == joined_lower:
-            value -= 300
+            value -= RANK_EXACT_NAME
             exact = True
         segments = path_tokens(path)
         matched = sum(1 for token in token_set if token in segments)
-        value -= matched * matched * 25
+        value -= matched * matched * RANK_PATH_TOKEN
         if not exact and name in token_set:
-            value -= 30
+            value -= RANK_NAME_TOKEN
         if hit.kind == "proc":
-            value -= 80
+            value -= RANK_PROC
         elif hit.kind == "type":
             value -= 0
         else:
-            value += 20
+            value += RANK_OTHER_KIND
         if not exact and matched == 0:
             fts_position = fts_positions.get(hit.path)
             if fts_position is not None:
-                value -= max(0, 40 - fts_position * 2)
-        value += len(hit.path) * 0.05
+                value -= max(0, RANK_FTS_TOP - fts_position * RANK_FTS_STEP)
+        value += len(hit.path) * RANK_LENGTH
         return value
 
     candidates.sort(key=score)
