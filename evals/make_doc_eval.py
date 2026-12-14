@@ -7,16 +7,22 @@ treat it as a complement to the hand-written set, not a replacement.
 
     python evals/make_doc_eval.py /path/to/indexed/.oracle/oracle.db evals/ss13_docs.json
 
-The output is deterministic for a given index and seed.
+The held-out set (see the `eval` section of README.md) uses another seed and excludes every
+path already in the set it must not overlap with:
+
+    python evals/make_doc_eval.py DB evals/ss13_docs_heldout.json \
+        --seed 11 --exclude evals/ss13_docs.json
+
+The output is deterministic for a given index, seed and exclude file.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import random
 import re
 import sqlite3
-import sys
 from pathlib import Path
 
 SEED = 7
@@ -29,7 +35,7 @@ def first_sentence(doc: str) -> str:
     return re.sub(r"^[\*\s/]+", "", head).strip().rstrip(".")
 
 
-def main(db_path: str, out_path: str) -> None:
+def main(db_path: str, out_path: str, seed: int = SEED, exclude: set[str] | None = None) -> None:
     conn = sqlite3.connect(db_path)
     rows = conn.execute(
         "SELECT path, name, doc FROM symbols WHERE kind = 'proc' AND doc IS NOT NULL "
@@ -43,14 +49,24 @@ def main(db_path: str, out_path: str) -> None:
             continue
         if re.search(r"COMSIG|TODO|FIXME|\bhack\b", question, re.I):
             continue
+        if exclude and path in exclude:
+            continue
         candidates.append((path, question))
-    picked = random.Random(SEED).sample(candidates, min(SAMPLE, len(candidates)))
+    picked = random.Random(seed).sample(candidates, min(SAMPLE, len(candidates)))
     data = [{"query": question, "expect": [path], "mode": "text"} for path, question in picked]
     Path(out_path).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"wrote {len(data)} questions from {len(candidates)} candidates to {out_path}")
 
 
+def _excluded_paths(path: str) -> set[str]:
+    return {entry["expect"][0] for entry in json.loads(Path(path).read_text(encoding="utf-8"))}
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit(__doc__)
-    main(sys.argv[1], sys.argv[2])
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("db")
+    parser.add_argument("out")
+    parser.add_argument("--seed", type=int, default=SEED)
+    parser.add_argument("--exclude", help="gold set whose expected paths must not appear here")
+    args = parser.parse_args()
+    main(args.db, args.out, seed=args.seed, exclude=_excluded_paths(args.exclude) if args.exclude else None)

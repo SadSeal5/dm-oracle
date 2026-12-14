@@ -396,6 +396,13 @@ The confidence gate is what keeps semantic from degrading lexical: pure vector
 ranking alone scored `MRR 0.668 · top-1 53%` on this set, because DM symbol
 names (`attack_self`, `delaminate`) are already excellent lexical signals.
 
+Two doc-derived sets test natural-language retrieval without hand-written
+questions. `evals/ss13_docs.json` is the baseline, measured on the tgstation
+checkout: recall@5 37% (22/60), MRR 0.249, top-1 20%.
+`evals/ss13_docs_heldout.json` is held out: it shares no expected path or
+query with the baseline, and it is not used for tuning. Its baseline is
+recall@5 33% (20/60), MRR 0.252, top-1 22%. Compare changes against both.
+
 The one remaining miss is `"explosion damage"` → `/atom/proc/ex_act`. Both
 rankers prefer `/datum/corpse_damage/cause_of_death/explosion`; the vector
 model puts `ex_act` outside its top 20. Natural-language phrasings do improve —

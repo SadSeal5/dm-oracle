@@ -1,0 +1,422 @@
+[
+  {
+    "query": "Returns a list of all missing limbs this mob should have on them, but don't",
+    "expect": [
+      "/mob/living/carbon/proc/get_missing_limbs"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Proc called in trophy_fishes.dm, when a fish is mounted on persistent trophy mounts",
+    "expect": [
+      "/obj/item/fish/proc/persistence_save"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns a random, acceptable jumpskirt typepath",
+    "expect": [
+      "/proc/get_random_jumpskirt"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "heal up to amount damage, in a given order",
+    "expect": [
+      "/mob/living/proc/heal_ordered_damage"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns the bodypart holding the passed item",
+    "expect": [
+      "/mob/living/carbon/proc/get_hand_of_item"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Sets [new_jaunter] as our jaunter, forcemoves them into our contents",
+    "expect": [
+      "/obj/effect/dummy/phased_mob/proc/set_jaunter"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Makes the light settings reflect the borg's headlamp settings",
+    "expect": [
+      "/obj/item/modular_computer/pda/silicon/cyborg/proc/ui_data"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Hashes the loaded map config and DMM files",
+    "expect": [
+      "/datum/controller/subsystem/navmap/proc/current_map_fingerprint"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Changes the overflow role to a new job type",
+    "expect": [
+      "/datum/controller/subsystem/job/proc/set_overflow_role"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Removes all punctuation sequences from the beginning and the end of the input string",
+    "expect": [
+      "/proc/strip_outer_punctuation"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Makes free golems slow and sad on the space station",
+    "expect": [
+      "/obj/effect/mob_spawn/ghost_role/human/golem/proc/try_keep_home"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Sets the base blood volume of the mob, returns the blood volume of the mob after",
+    "expect": [
+      "/mob/living/proc/set_blood_volume"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "A briefcase that contains various sought-after spoils",
+    "expect": [
+      "/obj/item/storage/briefcase/secure/riches/proc/PopulateContents"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns the original fantasy variable value",
+    "expect": [
+      "/obj/item/proc/reset_fantasy_variable"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Converts a cost modifier alist to alternating flag/multiplier entries for the DLL",
+    "expect": [
+      "/proc/nav_cost_modifiers_to_native"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns true if the map we're playing on is on a planet",
+    "expect": [
+      "/datum/controller/subsystem/mapping/proc/is_planetary"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Signal to decrease burden_level (see update_burden proc) if a trauma is removed",
+    "expect": [
+      "/datum/brain_trauma/special/burdened/proc/trauma_removed_burden"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Gaining or losing [TRAIT_TOO_TALL] updates our height",
+    "expect": [
+      "/mob/living/carbon/human/proc/on_tootall_trait"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns the messenger's job, caches the job in case the recipient becomes invalid later",
+    "expect": [
+      "/datum/pda_chat/proc/get_recipient_job"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Called when our puller is somehow deleted, we simply clear the reference to them",
+    "expect": [
+      "/datum/component/marionette/proc/on_puller_qdel"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Completely random image and color generation (obeys what a player can choose from)",
+    "expect": [
+      "/datum/bodypart_overlay/mutant/proc/randomize_appearance"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Grants temporary department access to this ID card",
+    "expect": [
+      "/obj/item/card/id/proc/grant_reta_access"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Proc that sets on fire something or everything on the turf that's not immune to lava",
+    "expect": [
+      "/turf/open/lava/proc/burn_stuff"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Is target something we should even attempt to start launching?",
+    "expect": [
+      "/obj/machinery/power/manufacturing/sorter/proc/can_be_launched"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Deplete charges if spell is cast successfully",
+    "expect": [
+      "/obj/item/teleportation_scroll/proc/on_spell_cast"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Create a laser in the direction we are facing",
+    "expect": [
+      "/datum/action/cooldown/mob_cooldown/brimbeam/proc/fire_laser"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "If we drank something, add a little extra",
+    "expect": [
+      "/obj/item/organ/liver/corrupt/proc/on_drank"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Plays the arrival jingle associated with the platform",
+    "expect": [
+      "/datum/transport_controller/linear/tram/proc/platform_arrival_jingle"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Start of a breath chain, calls [carbon/proc/breathe()]",
+    "expect": [
+      "/mob/living/carbon/proc/handle_breathing"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Sucks the target mob up into the console",
+    "expect": [
+      "/obj/machinery/computer/camera_advanced/xenobio/proc/suck_up"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "This proc is used to define what item types valid_types is filled with",
+    "expect": [
+      "/obj/structure/mystery_box/proc/generate_valid_types"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "simple getter for the broadcasting variable",
+    "expect": [
+      "/obj/item/radio/proc/get_broadcasting"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Updates the smoke state to something else, setting particles if relevant",
+    "expect": [
+      "/obj/machinery/coffeemaker/proc/toggle_steam"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Effect is disabled when they log out because client gets deleted",
+    "expect": [
+      "/datum/component/seethrough_mob/proc/on_client_disconnect"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Called whenever the paddles successfully shock something",
+    "expect": [
+      "/obj/item/shockpaddles/proc/do_success"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Gets a merger datum representing the connected blob of objects in the allowed_types argument",
+    "expect": [
+      "/atom/proc/GetMergeGroup"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Remove target limb from its owner, with side effects",
+    "expect": [
+      "/obj/item/bodypart/proc/dismember"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns the amount of objects we're storing at the moment",
+    "expect": [
+      "/datum/action_group/proc/size"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "If the guy whose UI we are pinned to got deleted",
+    "expect": [
+      "/datum/action/item_action/mod/pinnable/circuit/proc/pinner_deleted"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Fake our own death and fully heal",
+    "expect": [
+      "/datum/action/changeling/fakedeath/proc/sting_action"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Checks whether two turfs are connected by z-levels and navigation links",
+    "expect": [
+      "/datum/controller/subsystem/navmap/proc/groups_reachable"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Override this if you need to modify discovery message",
+    "expect": [
+      "/datum/exploration_event/proc/get_discovery_message"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Similar to get_status_text, but appends the text after the damage report, for additional status info",
+    "expect": [
+      "/obj/item/organ/proc/get_status_appendix"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Process asset cache client topic calls for `\"asset_cache_confirm_arrival=[INT]\"`",
+    "expect": [
+      "/client/proc/asset_cache_confirm_arrival"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "return first thing in L which has var/varname == value",
+    "expect": [
+      "/proc/get_element_by_var"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Generic helper to return a static-y humanoid appearance shown to other mobs when unconscious",
+    "expect": [
+      "/mob/living/proc/get_generic_humanoid_static_appearance"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns the pressure mult to be applied to our lungs",
+    "expect": [
+      "/datum/quirk/item_quirk/asthma/proc/get_pressure_mult"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Attempts to use the item to discipline the unruly slime",
+    "expect": [
+      "/mob/living/basic/slime/proc/try_discipline_slime"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "This proc lets the mob's brain decide what bodypart to attack with in an unarmed strike",
+    "expect": [
+      "/obj/item/organ/brain/proc/get_attacking_limb"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Loads all engravings, and places a select amount in maintenance and the prison",
+    "expect": [
+      "/datum/controller/subsystem/persistence/proc/load_wall_engravings"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Tries to upload the AI we have captured to the atom clicked",
+    "expect": [
+      "/obj/item/aicard/proc/upload_ai"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Even more aggressively smash a single part of a mob onto the table",
+    "expect": [
+      "/datum/element/table_smash/proc/tablelimbsmash"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "right click with multi tool to disconnect everything",
+    "expect": [
+      "/obj/machinery/air_sensor/proc/multitool_act_secondary"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Called when a loop is stopped, doesn't stop the loop itself",
+    "expect": [
+      "/datum/move_loop/proc/loop_stopped"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Give a typepath of a shuttle event to add to the shuttle",
+    "expect": [
+      "/obj/docking_port/mobile/proc/add_shuttle_event"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Called on atoms after everything has been moved",
+    "expect": [
+      "/atom/movable/proc/afterShuttleMove"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Looks for a cable connection beneath the machine",
+    "expect": [
+      "/obj/machinery/computer/vaultcontroller/proc/update_cable"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "webroot asset sending - does nothing unless passed legacy assets",
+    "expect": [
+      "/datum/asset_transport/webroot/proc/send_assets"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Admin only proc for giving a certain speech impediment to this mob",
+    "expect": [
+      "/mob/living/proc/admin_give_speech_impediment"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "Returns TRUE if the user can buy shuttles",
+    "expect": [
+      "/obj/machinery/computer/communications/proc/can_buy_shuttles"
+    ],
+    "mode": "text"
+  }
+]
