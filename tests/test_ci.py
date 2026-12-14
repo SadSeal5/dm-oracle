@@ -85,7 +85,7 @@ diff --git a/code/foo.dm b/code/foo.dm
 
 def test_expand_walks_transitive_callers(conn: sqlite3.Connection) -> None:
     file_id = _file(conn, "code/foo.dm")
-    leaf = add_symbol(conn, file_id, "proc", "/proc/leaf")
+    _leaf = add_symbol(conn, file_id, "proc", "/proc/leaf")
     mid = add_symbol(conn, file_id, "proc", "/proc/mid")
     top = add_symbol(conn, file_id, "proc", "/proc/top")
     add_symbol(conn, file_id, "proc", "/proc/unrelated")

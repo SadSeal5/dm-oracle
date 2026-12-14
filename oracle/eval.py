@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import embed, query
+from .context import build_query_context
 
 
 @dataclass
@@ -126,4 +127,63 @@ def run_eval(
                 rank = index
                 break
         report.results.append(Result(question=question, ranked=top_k, rank=rank))
+    return report
+
+
+@dataclass
+class ContextResult:
+    question: Question
+    found: list[str]
+    blocks: int
+    tokens: int
+
+    @property
+    def missed(self) -> list[str]:
+        return [path for path in self.question.expect if path not in self.found]
+
+
+@dataclass
+class ContextReport:
+    budget: int
+    results: list[ContextResult] = field(default_factory=list)
+
+    @property
+    def expected(self) -> int:
+        return sum(len(result.question.expect) for result in self.results)
+
+    @property
+    def found(self) -> int:
+        return sum(len(result.found) for result in self.results)
+
+    @property
+    def recall(self) -> float:
+        return self.found / self.expected if self.expected else 0.0
+
+
+def run_context_eval(
+    conn: sqlite3.Connection,
+    root: Path,
+    questions: list[Question],
+    budget: int,
+) -> ContextReport:
+    """Context recall: how many expected symbols land inside the packed bundle.
+
+    Retrieval (``run_eval``) asks whether the right symbol ranks high. This asks
+    the question an agent actually has: is it inside the token budget it gets?
+    A bundle is packed per question with the same budget ``oracle context``
+    would use.
+    """
+    report = ContextReport(budget=budget)
+    for question in questions:
+        bundle = build_query_context(conn, root, question.query, budget=budget)
+        packed = {block.symbol.path for block in bundle.blocks}
+        found = [path for path in question.expect if path in packed]
+        report.results.append(
+            ContextResult(
+                question=question,
+                found=found,
+                blocks=len(bundle.blocks),
+                tokens=bundle.tokens,
+            )
+        )
     return report

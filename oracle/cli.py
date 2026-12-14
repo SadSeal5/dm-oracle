@@ -164,6 +164,11 @@ def index(
     ctx: typer.Context,
     force: bool = typer.Option(False, "--force", help="Rebuild the index from scratch."),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Disable the progress bar."),
+    strict: bool = typer.Option(
+        False,
+        "--strict",
+        help="Exit 1 if any file failed to parse or read (use in CI).",
+    ),
     define: Optional[list[str]] = typer.Option(
         None,
         "--define",
@@ -206,6 +211,12 @@ def index(
         console.print(f"[red]cannot use {paths.db_path}: {exc}[/]")
         raise typer.Exit(2) from exc
     print_report(report, paths.db_path)
+    if strict and report.files_failed:
+        console.print(
+            f"[red]{report.files_failed} file(s) failed; their symbols are not indexed "
+            "(--strict)[/]"
+        )
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -292,6 +303,12 @@ def embed(
 def mcp(
     ctx: typer.Context,
     transport: str = typer.Option("stdio", "--transport", help="stdio, sse, or streamable-http."),
+    allow_network: bool = typer.Option(
+        False,
+        "--allow-network",
+        help="Required for sse or streamable-http. Those transports have no authentication; "
+        "only use them on a trusted local network.",
+    ),
     show_config: bool = typer.Option(False, "--print-config", help="Print an MCP client config snippet."),
     no_auto_refresh: bool | None = typer.Option(
         None,
@@ -307,6 +324,15 @@ def mcp(
 
         console.print(render_config(paths))
         return
+    if transport not in {"stdio", "sse", "streamable-http"}:
+        console.print(f"[red]unknown transport: {transport}[/] (use stdio, sse or streamable-http)")
+        raise typer.Exit(2)
+    if transport != "stdio" and not allow_network:
+        console.print(
+            f"[red]{transport} exposes the index over the network without authentication.[/] "
+            "Use stdio (the default), or pass [bold]--allow-network[/] if you accept that."
+        )
+        raise typer.Exit(2)
     # Fail fast with a readable message: a stdio server that starts and then
     # errors on every tool call is much harder to debug.
     _conn(ctx).close()
@@ -778,6 +804,13 @@ def eval_command(
     as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
     semantic: bool = typer.Option(False, "--semantic", "-s", help="Use vector search."),
     compare: bool = typer.Option(False, "--compare", help="Compare lexical and semantic side by side."),
+    context_budget: int = typer.Option(
+        0,
+        "--context-budget",
+        min=0,
+        max=60_000,
+        help="Also measure context recall: expected symbols packed into a bundle of this many tokens.",
+    ),
 ) -> None:
     """Measure retrieval quality against a gold set of questions."""
     conn = _conn(ctx)
@@ -878,10 +911,24 @@ def eval_command(
         else eval_mod.run_eval(conn, questions, k=k, semantic=False)
     )
 
+    ctx_report = (
+        eval_mod.run_context_eval(conn, _paths(ctx).root, questions, context_budget)
+        if context_budget
+        else None
+    )
+
     if as_json:
         import json
 
-        console.print_json(json.dumps(payload(report)))
+        data = payload(report)
+        if ctx_report is not None:
+            data["context"] = {
+                "budget": ctx_report.budget,
+                "expected": ctx_report.expected,
+                "found": ctx_report.found,
+                "recall": ctx_report.recall,
+            }
+        console.print_json(json.dumps(data))
         return
 
     table = Table(title=f"retrieval eval · k={k}", show_header=True, header_style="bold")
@@ -902,6 +949,11 @@ def eval_command(
         f"({report.hits}/{report.total})"
     )
     print_mode_breakdown("", report)
+    if ctx_report is not None:
+        console.print(
+            f"[bold]context recall[/] at {ctx_report.budget:,} tokens "
+            f"{ctx_report.recall:.0%}   ({ctx_report.found}/{ctx_report.expected} expected symbols packed)"
+        )
 
 
 @app.command()

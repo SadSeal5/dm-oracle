@@ -28,6 +28,9 @@ from .resolve import resolve_all
 console = Console()
 
 MAX_FTS_BODY = 40_000
+# Prefix on the stored digest of a file whose parse failed. A real SHA-1 is 40
+# hex characters, so a quarantined row never matches an honest digest.
+FAILED_DIGEST_PREFIX = "failed:"
 
 
 @dataclass
@@ -210,8 +213,16 @@ def _index_one(
         else parse_file(path, paths.root, defines)
     )
     if parsed.error:
+        # Quarantine: a failed parse must not look like a successful one. The
+        # stored digest carries a prefix no SHA-1 can equal, and the mtime/size
+        # fingerprint is set to values no real file has, so the next run re-reads
+        # and re-parses the file instead of trusting it. No partial symbols or
+        # calls are written, so `ci` and `impact` cannot report a false "clean".
         report.files_failed += 1
         report.errors.append((rel, parsed.error))
+        store.insert_file(conn, rel, parsed.loc, FAILED_DIGEST_PREFIX + digest, -1.0, -1)
+        report.files_indexed += 1  # its old rows were removed, so resolution must rerun
+        return
     file_id = store.insert_file(conn, rel, parsed.loc, digest, stat.st_mtime, stat.st_size)
     symbols, calls = _write_parsed(conn, parsed, file_id)
     report.symbols += symbols
