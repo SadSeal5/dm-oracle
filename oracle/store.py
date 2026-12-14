@@ -381,8 +381,12 @@ def suspend_path_trigram(conn: sqlite3.Connection) -> None:
 
     Each symbol insert otherwise writes a trigram entry as it happens. The
     indexer calls resume_path_trigram once the build is done, which rebuilds
-    the index from symbols in one pass.
+    the index from symbols in one pass. Both must run in the same transaction
+    as the symbol writes: DDL does not open one on its own, so this begins it,
+    and a rollback then restores the triggers along with the rows.
     """
+    if not conn.in_transaction:
+        conn.execute("BEGIN")
     for name in PATH_TRIGRAM_TRIGGER_NAMES:
         conn.execute(f"DROP TRIGGER IF EXISTS {name}")
 

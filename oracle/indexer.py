@@ -394,7 +394,8 @@ def run_index(
 
         with progress, store.transaction(conn):
             if full_build:
-                # Skip per-symbol trigram writes; the index is rebuilt once below.
+                # Skip per-symbol trigram writes; the index is rebuilt once
+                # at the end of this transaction.
                 store.suspend_path_trigram(conn)
             task = progress.add_task("files", total=len(files))
             for path in files:
@@ -450,10 +451,12 @@ def run_index(
             if report.files_indexed or report.files_removed or force:
                 store.set_meta(conn, "needs_resolve", "1")
                 store.set_meta(conn, "embeddings_dirty", "1")
+            if full_build:
+                # Same transaction as the suspend and the symbol writes: a
+                # failed build rolls the dropped triggers back with the rows.
+                store.resume_path_trigram(conn)
 
         _dedupe(conn)
-        if full_build:
-            store.resume_path_trigram(conn)
         conn.commit()
         # `report.symbols`/`report.calls` counted rows written this run, before
         # dedupe collapsed repeated type declarations. Report index totals instead.
