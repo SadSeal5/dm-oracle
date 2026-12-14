@@ -156,6 +156,21 @@ def test_type_family_is_not_truncated_at_five_thousand(conn: sqlite3.Connection)
     assert "/obj/child_5999" in family
 
 
+def test_search_text_can_keep_pure_bm25_order(conn: sqlite3.Connection) -> None:
+    file_id = store.insert_file(conn, "code/order.dm", 10, "ord", 0.0)
+    strong = add_symbol(conn, file_id, "proc", "/datum/proc/heat_spread", start_line=1, end_line=2)
+    named = add_symbol(conn, file_id, "var", "/datum/var/heat", start_line=3, end_line=3)
+    store.insert_fts(conn, strong, "/datum/proc/heat_spread", "heat_spread", "", "spread heat to the gas", "heat heat gas")
+    store.insert_fts(conn, named, "/datum/var/heat", "heat", "", "", "")
+    conn.commit()
+    promoted = [hit.path for hit, _ in query.search_text(conn, "spread heat gas")]
+    raw = [hit.path for hit, _ in query.search_text(conn, "spread heat gas", promote=False)]
+    # The promoted list puts the var named "heat" first; bm25 puts the proc
+    # that matches all three words first, and hybrid_search uses that order.
+    assert promoted[0] == "/datum/var/heat"
+    assert raw[0] == "/datum/proc/heat_spread"
+
+
 def test_text_search_survives_a_nul_byte(conn: sqlite3.Connection) -> None:
     _build(conn)
     # A NUL ended the FTS5 expression early: "unterminated string".
