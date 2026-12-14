@@ -68,6 +68,12 @@ class ImpactNode:
     depth: int
     via: str | None = None
     children: list["ImpactNode"] = field(default_factory=list)
+    # Only on the root. `declarations` is every declaration sharing its path
+    # (a proc can be declared in several `#if` branches or files). Callers are
+    # looked up by path, so they cover all of them. `alternatives` holds the
+    # other matches of a fallback lookup, when the name was not an exact path.
+    declarations: list[SymbolHit] = field(default_factory=list)
+    alternatives: list[SymbolHit] = field(default_factory=list)
 
 
 def _row_to_hit(row: sqlite3.Row) -> SymbolHit:
@@ -328,7 +334,7 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
 
 def get_symbol(conn: sqlite3.Connection, path: str) -> list[SymbolHit]:
     rows = conn.execute(
-        _SYMBOL_SELECT + " WHERE s.path = ? ORDER BY s.start_line",
+        _SYMBOL_SELECT + " WHERE s.path = ? ORDER BY f.path, s.start_line",
         (path,),
     ).fetchall()
     if rows:
@@ -593,6 +599,8 @@ def impact(conn: sqlite3.Connection, callee_path: str, max_depth: int = 3, limit
     root = root_hits[0]
     seen: set[str] = {root.path}
     node = ImpactNode(symbol=root, depth=0)
+    node.declarations = [hit for hit in root_hits if hit.path == root.path]
+    node.alternatives = [hit for hit in root_hits if hit.path != root.path]
     if limit == 0:
         return node
 
