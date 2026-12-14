@@ -639,6 +639,7 @@ def _walk(
                     end_byte=child.end_byte,
                     flags=_flags(child, source),
                     doc=_doc_comment(source, child.start_point[0] + 1, lines),
+                    body_hash=_var_hash(child, source),
                 )
             )
             continue
@@ -663,6 +664,7 @@ def _walk(
                     start_byte=child.start_byte,
                     end_byte=child.end_byte,
                     flags="assignment",
+                    body_hash=_var_hash(child, source),
                 )
             )
             continue
@@ -821,6 +823,11 @@ def _chain_segment_end(node: Node, source: bytes) -> tuple[int, int]:
     ]
     anchor = min(nested, key=lambda gc: gc.start_byte)
     return _declaration_start(anchor, source), anchor.start_point[0] + 1
+
+
+def _var_hash(node: Node, source: bytes) -> str:
+    """SHA-1 of a var declaration's full text, so a changed default is visible."""
+    return hashlib.sha1(_text(node, source).strip().encode("utf-8", "replace")).hexdigest()
 
 
 def _type_body_text(node: Node, source: bytes) -> str:

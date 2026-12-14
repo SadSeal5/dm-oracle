@@ -186,6 +186,29 @@ def _dedupe(conn: sqlite3.Connection) -> None:
         "  SELECT MIN(id) FROM inherits GROUP BY file_id, child, parent"
         ")"
     )
+    _refresh_type_hashes(conn)
+
+
+def _refresh_type_hashes(conn: sqlite3.Connection) -> None:
+    """Give each kept type a hash over the vars of *every* declaration of it.
+
+    Dedupe keeps one declaration per path, so the kept row's own body hash
+    ignores a default that is declared in another file. Var rows are never
+    deduped, so they still hold every declaration's vars. The hash is over
+    sorted ``(name, text hash)`` pairs, so a changed default anywhere changes it.
+    """
+    members: dict[str, list[str]] = {}
+    for parent, name, body_hash in conn.execute(
+        "SELECT parent, name, body_hash FROM symbols WHERE kind = 'var' AND parent IS NOT NULL"
+    ):
+        members.setdefault(parent, []).append(f"{name}\t{body_hash or ''}")
+    updates = []
+    for type_id, path in conn.execute("SELECT id, path FROM symbols WHERE kind = 'type'").fetchall():
+        digest = hashlib.sha1(
+            "\n".join(sorted(members.get(path, ()))).encode("utf-8", "replace")
+        ).hexdigest()
+        updates.append((digest, type_id))
+    conn.executemany("UPDATE symbols SET body_hash = ? WHERE id = ?", updates)
 
 
 def _index_one(

@@ -40,8 +40,8 @@ def _git(root: Path, *args: str) -> None:
 # --- 1. store.py: indexes and reset() VACUUM/auto_vacuum --------------------
 
 
-def test_store_adds_wave3_indexes_and_keeps_schema_v6(conn: sqlite3.Connection) -> None:
-    assert store.SCHEMA_VERSION == 6
+def test_store_adds_wave3_indexes_and_keeps_schema_current(conn: sqlite3.Connection) -> None:
+    assert store.SCHEMA_VERSION == 7
     indexes = {
         row["name"]
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
