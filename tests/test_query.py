@@ -154,3 +154,21 @@ def test_type_family_is_not_truncated_at_five_thousand(conn: sqlite3.Connection)
 
     assert len(family) == 6001
     assert "/obj/child_5999" in family
+
+
+def test_text_search_survives_a_nul_byte(conn: sqlite3.Connection) -> None:
+    _build(conn)
+    # A NUL ended the FTS5 expression early: "unterminated string".
+    assert query.search_text(conn, "\x00") == []
+    assert query.hybrid_search(conn, "\x00") == []
+    results = query.search_text(conn, "activate\x00item")
+    assert any(hit.path == "/obj/item/proc/attack_self" for hit, _snippet in results)
+
+
+def test_find_and_get_symbol_ignore_nul_bytes(conn: sqlite3.Connection) -> None:
+    _build(conn)
+    # LIKE stops at a NUL, so '%\x00%' used to match every symbol.
+    assert query.find(conn, "\x00") == []
+    assert [hit.path for hit in query.find(conn, "attack\x00_self")] == ["/obj/item/proc/attack_self"]
+    assert query.get_symbol(conn, "\x00") == []
+    assert query.get_symbol(conn, "") == []

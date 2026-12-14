@@ -151,7 +151,10 @@ def find(conn: sqlite3.Connection, pattern: str, kind: str | None = None, limit:
     Exact symbol-name matches rank first, then the shortest paths. An empty
     pattern matches nothing: ``LIKE '%%'`` would dump the whole index.
     """
-    if not pattern or not pattern.strip():
+    # SQLite and FTS5 read a NUL as the end of the string: LIKE would match
+    # everything before it, and the trigram MATCH fails outright.
+    pattern = (pattern or "").replace("\x00", "")
+    if not pattern.strip():
         return []
     limit = _clamp(limit)
     if limit == 0:
@@ -214,6 +217,9 @@ BM25_WEIGHTS: tuple[float, float, float, float, float] = (4.0, 10.0, 3.0, 8.0, 3
 
 def search_text(conn: sqlite3.Connection, query: str, limit: int = 20) -> list[tuple[SymbolHit, str]]:
     """FTS5 search over path/name/signature/doc/body. Returns hit + snippet."""
+    # FTS5 reads a NUL as the end of the expression, so even the quoted
+    # last-resort phrase fails with "unterminated string".
+    query = query.replace("\x00", " ")
     limit = _clamp(limit)
     if limit == 0 or not query.strip():
         return []
@@ -276,7 +282,7 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
     Natural-language queries ("bullet act") and symbol names ("bullet_act")
     both land on the same symbol without the caller having to guess.
     """
-    stripped = text.strip()
+    stripped = text.replace("\x00", " ").strip()
     limit = _clamp(limit)
     if limit == 0 or not stripped:
         return []
@@ -356,6 +362,10 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
 
 
 def get_symbol(conn: sqlite3.Connection, path: str) -> list[SymbolHit]:
+    path = path.replace("\x00", "")
+    if not path.strip():
+        # The suffix fallback below would be LIKE '%/', matching unrelated rows.
+        return []
     rows = conn.execute(
         _SYMBOL_SELECT + " WHERE s.path = ? ORDER BY f.path, s.start_line",
         (path,),
