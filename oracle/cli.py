@@ -164,6 +164,11 @@ def index(
     ctx: typer.Context,
     force: bool = typer.Option(False, "--force", help="Rebuild the index from scratch."),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Disable the progress bar."),
+    strict: bool = typer.Option(
+        False,
+        "--strict",
+        help="Exit 1 if any file failed to parse or read (use in CI).",
+    ),
 ) -> None:
     """Parse every .dm file and (re)build the index."""
     paths = _paths(ctx)
@@ -180,6 +185,12 @@ def index(
         console.print(f"[red]cannot use {paths.db_path}: {exc}[/]")
         raise typer.Exit(2) from exc
     print_report(report, paths.db_path)
+    if strict and report.files_failed:
+        console.print(
+            f"[red]{report.files_failed} file(s) failed; their symbols are not indexed "
+            "(--strict)[/]"
+        )
+        raise typer.Exit(1)
 
 
 @app.command()
