@@ -28,3 +28,13 @@ def test_heldout_entries_are_well_formed() -> None:
         assert len(entry["expect"]) == 1
         assert entry["expect"][0].startswith("/") and "/proc/" in entry["expect"][0]
         assert entry["query"].strip()
+
+
+def test_second_heldout_set_is_disjoint_from_both_others() -> None:
+    third = ROOT / "evals" / "ss13_docs_holdout2.json"
+    entries = _load(third)
+    assert len(entries) == 60
+    for other in (BASELINE, HELDOUT):
+        others = _load(other)
+        assert {e["expect"][0] for e in entries}.isdisjoint({e["expect"][0] for e in others})
+        assert {e["query"] for e in entries}.isdisjoint({e["query"] for e in others})
