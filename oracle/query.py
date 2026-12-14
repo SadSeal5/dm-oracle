@@ -191,6 +191,10 @@ def _fts_query(text: str) -> str:
     return " OR ".join(f'"{token}"' for token in tokens)
 
 
+# bm25 column weights for path, name, signature, doc, body (see `symbols_fts`).
+BM25_WEIGHTS: tuple[float, float, float, float, float] = (4.0, 10.0, 3.0, 8.0, 3.0)
+
+
 def search_text(conn: sqlite3.Connection, query: str, limit: int = 20) -> list[tuple[SymbolHit, str]]:
     """FTS5 search over path/name/signature/doc/body. Returns hit + snippet."""
     limit = _clamp(limit)
@@ -206,9 +210,9 @@ def search_text(conn: sqlite3.Connection, query: str, limit: int = 20) -> list[t
         JOIN symbols s ON s.id = symbols_fts.rowid
         JOIN files f ON f.id = s.file_id
         WHERE symbols_fts MATCH ?
-        ORDER BY bm25(symbols_fts, 4.0, 10.0, 3.0, 5.0, 1.0)
+        ORDER BY bm25(symbols_fts, {weights})
         LIMIT ?
-    """
+    """.format(weights=", ".join(repr(w) for w in BM25_WEIGHTS))
     try:
         rows = conn.execute(sql, (expression, fetch)).fetchall()
     except sqlite3.OperationalError:
