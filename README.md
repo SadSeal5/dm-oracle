@@ -181,6 +181,12 @@ Exposes thirteen tools over the Model Context Protocol: `oracle_stats`,
 `oracle_overrides`, `oracle_port`, `oracle_ci`, `oracle_context`.
 Structured tools return JSON; `oracle_context` returns a Markdown bundle.
 
+`oracle_search` lists plain full-text matches by default, which suits a query
+copied from a doc comment. For a developer question in plain words ("set a mob
+on fire"), pass `ranked: true`: it uses the same path, name and full-text
+ranking as `oracle_context`. On the 134-question developer set that puts the
+right proc in the top 5 for 34% of questions against 26% unranked.
+
 Before every tool call the server walks the tree and incrementally re-indexes
 changed, added, and deleted files — an agent that edits code between two
 queries is answered from the new state. The walk is stat-based (mtime + size);

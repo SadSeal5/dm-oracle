@@ -190,12 +190,31 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
             hits = query.find(conn, pattern, kind=kind, limit=_bound(limit, 1, 200))
             return json.dumps([_hit(hit) for hit in hits], indent=2)
 
-    @_tool(description="Full-text search over paths, signatures, docs and bodies.")
-    def oracle_search(query_text: str, limit: int = 10, semantic: bool = False) -> str:
+    @_tool(
+        description=(
+            "Full-text search over paths, signatures, docs and bodies. "
+            "Set ranked=true for a developer question in plain words "
+            "('set a mob on fire'): it adds path and name matching and ranks "
+            "basic procs first, the same ranking oracle_context uses."
+        )
+    )
+    def oracle_search(
+        query_text: str, limit: int = 10, semantic: bool = False, ranked: bool = False
+    ) -> str:
         if error := _too_long(query_text):
             return error
         limit = _bound(limit, 1, 100)
         with db() as conn:
+            if ranked and not semantic:
+                hits = query.hybrid_search(conn, query_text, limit=limit)
+                snippets = {
+                    hit.path: snippet
+                    for hit, snippet in query.search_text(conn, query_text, limit=max(limit * 4, 40))
+                }
+                return json.dumps(
+                    [{**_hit(hit), "snippet": snippets.get(hit.path, "")} for hit in hits],
+                    indent=2,
+                )
             if semantic and embed.has_embeddings(conn):
                 hits = embed.hybrid_semantic_search(conn, query_text, limit=limit)
                 return json.dumps(

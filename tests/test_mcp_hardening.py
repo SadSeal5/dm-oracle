@@ -101,3 +101,13 @@ def test_network_transport_needs_explicit_opt_in(tmp_path: Path) -> None:
 
     result = runner.invoke(app, ["-r", str(tmp_path), "mcp", "--transport", "carrier-pigeon"])
     assert result.exit_code == 2
+
+
+def test_search_ranked_uses_the_hybrid_ranking(tmp_path: Path) -> None:
+    server = _server(tmp_path)
+    # "attack self" has no full-text row in this fixture; only path matching finds it.
+    plain = json.loads(_call(server, "oracle_search", {"query_text": "attack self"}))
+    ranked = json.loads(_call(server, "oracle_search", {"query_text": "attack self", "ranked": True}))
+    assert plain == []
+    assert ranked[0]["path"] == "/obj/item/proc/attack_self"
+    assert set(ranked[0]) >= {"path", "snippet"}
