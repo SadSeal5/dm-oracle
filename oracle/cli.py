@@ -54,6 +54,12 @@ def _conn(ctx: typer.Context):
         )
         conn.close()
         raise typer.Exit(2)
+    try:
+        store.ensure_complete(conn)
+    except store.IndexIncomplete as exc:
+        conn.close()
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2)
     ctx.call_on_close(conn.close)
     return conn
 
@@ -86,6 +92,11 @@ def _other_conn(
     if found is not None:
         conn.close()
         raise store.SchemaMismatch(found, store.SCHEMA_VERSION)
+    try:
+        store.ensure_complete(conn)
+    except store.IndexIncomplete:
+        conn.close()
+        raise
     if ctx is not None:
         ctx.call_on_close(conn.close)
     return paths, conn
@@ -107,6 +118,9 @@ def _other_conn_or_exit(
             f"[red]{exc}[/] — rebuild it with "
             f"[bold]oracle -r {root} index --force[/]"
         )
+        raise typer.Exit(2) from exc
+    except store.IndexIncomplete as exc:
+        Console(stderr=True).print(f"[red]{root}: {exc}[/]")
         raise typer.Exit(2) from exc
 
 

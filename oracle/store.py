@@ -280,6 +280,27 @@ def schema_version(conn: sqlite3.Connection) -> int:
         return 0
 
 
+class IndexIncomplete(RuntimeError):
+    """The index was caught mid-refresh, or a refresh was interrupted."""
+
+
+def ensure_complete(conn: sqlite3.Connection) -> None:
+    """Refuse to answer from an index whose call graph is half-built.
+
+    The indexer commits the file rows and a `needs_resolve` marker first, then
+    dedupes and resolves calls in later commits. A reader that runs in between
+    would see duplicate type rows and unresolved call edges and report them as
+    fact. The marker is cleared only after resolution finishes, and it is
+    durable, so a crash leaves it set and the next query refuses instead of
+    answering from a partial graph.
+    """
+    if get_meta(conn, "needs_resolve", "0") == "1":
+        raise IndexIncomplete(
+            "the index is being refreshed or an earlier refresh was interrupted; "
+            "retry, or run `oracle index` to finish it"
+        )
+
+
 def is_old_index(conn: sqlite3.Connection) -> int | None:
     """Version of an existing index that must be rebuilt, else ``None``.
 
