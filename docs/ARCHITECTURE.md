@@ -218,19 +218,21 @@ Scoring (lower is better). Each weight is a `RANK_*` constant in `query.py`:
   0           kind == type
 +20           kind is var or verb                                 RANK_OTHER_KIND
 -30           name is one of the query tokens (not exact)         RANK_NAME_TOKEN
--(60 - 2·p)   FTS rank bonus at FTS position p, floored at 0,     RANK_FTS_TOP,
+-(80 - 2·p)   FTS rank bonus at FTS position p, floored at 0,     RANK_FTS_TOP,
               only when no path token matched                     RANK_FTS_STEP
-  0           per character of path                               RANK_LENGTH
++0.05·len     per character of path                               RANK_LENGTH
 ```
 
-`RANK_LENGTH` (was 0.05) is 0 and `RANK_FTS_TOP` went from 40 to 60, after a
-sweep on the hand-written set (`evals/ss13.json`) and the three doc eval sets
-(`evals/ss13_docs*.json`). About 33 settings were tried on those same sets, so
-the measured gain is optimistic. Setting `RANK_NAME_TOKEN` to 0 helped the doc
-sets but cost the hand-written set MRR (0.608 to 0.565), so it stays at 30:
-doc-derived queries are the symbol's own doc text, which favours full-text
-matches over name matches. `RANK_LENGTH` stays as a constant so a later sweep
-can try it again.
+`RANK_FTS_TOP` went from 40 to 80 over two changes, measured on the
+hand-written sets (`evals/ss13.json`, `evals/ss13_dev.json`) and the three doc
+eval sets (`evals/ss13_docs*.json`). `RANK_LENGTH` was briefly 0: that helped
+the doc sets but dropped the 134-question developer set from recall@5 38% to
+33%, because a short path is a good prior for the basic proc a developer asks
+about (`/mob/living/proc/adjust_tox_loss`, not a subtype override). Setting
+`RANK_NAME_TOKEN` to 0 likewise cost the hand-written set MRR (0.608 to 0.565).
+Doc-derived queries are the symbol's own doc text, which favours full-text
+matches; check every change on the hand-written sets too. About 50 settings
+have been tried on these sets, so measured gains are optimistic.
 
 Path tokens are split on `/` and `_`, so `damages` does not match `damage`.
 The FTS bonus is reserved for candidates that path search could not justify —

@@ -265,9 +265,9 @@ RANK_PATH_TOKEN = 25.0  # per matched path segment, squared
 RANK_NAME_TOKEN = 30.0  # name is one of the query tokens
 RANK_PROC = 80.0  # procs rank above other kinds
 RANK_OTHER_KIND = 20.0  # vars and verbs rank below types
-RANK_FTS_TOP = 60.0  # best full-text position bonus
+RANK_FTS_TOP = 80.0  # best full-text position bonus
 RANK_FTS_STEP = 2.0  # bonus lost per full-text position
-RANK_LENGTH = 0.0  # per character of path; 0 means length does not rank
+RANK_LENGTH = 0.05  # per character of path: shorter (more basic) paths first
 
 
 def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[SymbolHit]:
