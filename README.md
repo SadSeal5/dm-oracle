@@ -356,10 +356,18 @@ oracle -r <repo> context "how does being hit work" --semantic --budget 8000
 oracle -r <repo> symbol-context /obj/item/proc/attack_self --budget 8000
 ```
 
-A real bundle for `"supermatter delaminate"` (budget 6,000) contains 22
-symbols and ~5,600 tokens: the base `delaminate` proc, every delamination
-subtype, their callees, and the callers that trigger them. That is the whole
+A real bundle for `"supermatter delaminate"` (budget 6,000) contains 11
+symbols and ~5,900 tokens: the base `delaminate` proc, the delamination
+subtypes, their callees, and the callers that trigger them. That is the whole
 answer, with file:line anchors, instead of 7,500 files.
+
+The token count covers the whole rendered Markdown (index, headings, fences),
+not just the source, and is an estimate at 3.0 characters per token. On DM
+code that lands at about 0.86 of the budget for the cl100k/o200k tokenizers and
+about 1.08 for the legacy Claude tokenizer. Set `ORACLE_CHARS_PER_TOKEN` (for
+example `2.7`) when the reader's tokenizer is denser; `evals/measure_tokens.py`
+measures it. A first block bigger than the whole budget is cut to its leading
+lines with a `// ... N more lines cut` note.
 
 Seeds come from a hybrid retriever (path search + underscore-joined search +
 FTS, optionally fused with vector neighbours), then the bundle expands along

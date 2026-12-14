@@ -279,8 +279,18 @@ projectile"* → `/obj/projectile/proc/on_hit`.
 4. Dedupe by `path@file:line`.
 5. Stop when the estimated token budget is exhausted; count drops.
 
-`estimate_tokens` uses ~3.6 characters per token, which is conservative for
-dense code.
+`estimate_tokens` divides by `CHARS_PER_TOKEN` (3.0, overridable with
+`ORACLE_CHARS_PER_TOKEN`) and rounds up. A block's cost is its rendered text:
+index line, heading, location line, signature, fences and extras, not just the
+source span, plus a fixed cost for the bundle header. Because each piece rounds
+up, `bundle.tokens` is never below the estimate of `render()`, so a packed
+bundle never renders past its budget. The one block that is always kept (the
+first) is cut to its leading lines when it alone exceeds the budget.
+
+Measured on 177 tgstation bundles (`evals/measure_tokens.py`): DM code renders
+at about 3.4 characters per token with cl100k_base and o200k_base and about 2.7
+with the legacy Claude tokenizer. The exact tokenizer of current Claude models
+is not public, so 3.0 is a compromise; see R13 in [RISKS.md](RISKS.md).
 
 `source_span` takes an optional line cache. A bundle usually pulls several
 symbols from the same file (a type and its procs), and without it every symbol
