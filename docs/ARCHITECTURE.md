@@ -209,18 +209,25 @@ are uppercase-only, so a lowercase "and" in "attack and defend" is prose and
 the query becomes `"attack" OR "defend"`; treating it as an operator would
 require the literal token "and" to be present.
 
-Scoring (lower is better):
+Scoring (lower is better). Each weight is a `RANK_*` constant in `query.py`:
 
 ```
--300  name == query                       (single token)
--300  name == joined                      (single token only)
--25·m² tokens present as path segments
--30   name is one of the query tokens     (when not an exact match)
--80   kind == proc
--20   kind == type
--20…  FTS rank bonus, only when no path token matched
-+0.05·len(path)
+-300          name == query (single token), or name == joined    RANK_EXACT_NAME
+-25·m²        m tokens present as path segments                   RANK_PATH_TOKEN
+-80           kind == proc                                        RANK_PROC
+  0           kind == type
++20           kind is var or verb                                 RANK_OTHER_KIND
+-(60 - 2·p)   FTS rank bonus at FTS position p, floored at 0,     RANK_FTS_TOP,
+              only when no path token matched                     RANK_FTS_STEP
+  0           name is one of the query tokens                     RANK_NAME_TOKEN
+  0           per character of path                               RANK_LENGTH
 ```
+
+`RANK_NAME_TOKEN` (was 30) and `RANK_LENGTH` (was 0.05) are 0, and
+`RANK_FTS_TOP` went from 40 to 60, after a sweep on the three doc eval sets
+(`evals/ss13_docs*.json`). About 25 settings were tried on those same sets, so
+the measured gain is optimistic. The zero weights stay as constants so a later
+sweep can try them again.
 
 Path tokens are split on `/` and `_`, so `damages` does not match `damage`.
 The FTS bonus is reserved for candidates that path search could not justify —
