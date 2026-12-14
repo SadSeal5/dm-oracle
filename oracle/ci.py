@@ -628,6 +628,42 @@ def removed_impact(
     return affected
 
 
+def type_var_changes(conn: sqlite3.Connection, diffs: list[FileDiff]) -> set[str]:
+    """Types whose own `var` declarations were touched by a changed hunk.
+
+    A type's span covers its member procs, so a hunk inside a proc also falls
+    inside the type. Only a hunk on one of the type's direct var lines can
+    change what its member procs read, so only those types should pull in
+    their members (see `expand`).
+    """
+    touched: set[str] = set()
+    for file_diff in diffs:
+        if file_diff.deleted or not file_diff.hunks:
+            continue
+        rows = conn.execute(
+            """
+            SELECT s.kind, s.path, s.parent, s.start_line, s.end_line
+            FROM symbols s JOIN files f ON f.id = s.file_id
+            WHERE f.path = ? AND s.kind IN ('type', 'var')
+            """,
+            (file_diff.path,),
+        ).fetchall()
+        var_spans: dict[str, list[tuple[int, int]]] = {}
+        types: list[str] = []
+        for row in rows:
+            if row["kind"] == "type":
+                types.append(row["path"])
+            elif row["parent"]:
+                var_spans.setdefault(row["parent"], []).append((row["start_line"], row["end_line"]))
+        for hunk in file_diff.hunks:
+            lo, hi = hunk.new_range
+            for type_path in types:
+                for start, end in var_spans.get(type_path, ()):
+                    if not (end < lo or start > hi):
+                        touched.add(type_path)
+    return touched
+
+
 def _member_procs(conn: sqlite3.Connection, type_path: str, limit: int = 200) -> list[str]:
     rows = conn.execute(
         "SELECT path FROM symbols WHERE parent = ? AND kind = 'proc' ORDER BY start_line LIMIT ?",
@@ -643,12 +679,16 @@ def expand(
     limit: int = 400,
     test_prefix: str | None = None,
     include_synthetic: bool = True,
+    var_changed_types: set[str] | None = None,
 ) -> dict[str, Affected]:
     """Transitive reverse dependencies of the changed symbols.
 
     A changed type pulls in its member procs first: a var default on
     ``/obj/item`` is read by every proc defined on that type, and those procs'
-    callers are the ones that actually break.
+    callers are the ones that actually break. When *var_changed_types* is
+    given, only types in that set pull in their members, so an edit to a
+    comment or a blank line inside a type does not mark every member as
+    affected. ``None`` keeps the previous behaviour.
 
     Symbols under *test_prefix* are skipped: unit tests are the verification
     step, reported separately, not part of the blast radius.
@@ -656,7 +696,9 @@ def expand(
     roots: dict[str, set[str]] = {}
     for seed in seeds:
         roots.setdefault(seed.path, set()).add(seed.path)
-        if seed.kind == "type":
+        if seed.kind == "type" and (
+            var_changed_types is None or seed.path in var_changed_types
+        ):
             for member in _member_procs(conn, seed.path):
                 roots.setdefault(member, set()).add(seed.path)
 
@@ -842,6 +884,7 @@ def analyze_diff(
             limit=limit,
             test_prefix=test_prefix,
             include_synthetic=include_synthetic,
+            var_changed_types=type_var_changes(conn, diffs),
         )
         if depth > 0
         else {}
