@@ -195,6 +195,13 @@ def index(
         "--no-preprocess",
         help="Turn the preprocessor off again: every #if branch is indexed.",
     ),
+    jobs: Optional[int] = typer.Option(
+        None,
+        "--jobs",
+        "-j",
+        min=1,
+        help="Parser processes. Default: one per CPU, up to 8. 1 parses in one process.",
+    ),
 ) -> None:
     """Parse every .dm file and (re)build the index."""
     paths = _paths(ctx)
@@ -214,7 +221,7 @@ def index(
     elif no_preprocess:
         mode = None
     try:
-        report = run_index(paths, force=force, quiet=quiet, defines=mode)
+        report = run_index(paths, force=force, quiet=quiet, defines=mode, jobs=jobs)
     except store.SchemaMismatch as exc:
         console.print(
             f"[red]{exc}[/] — the index format changed; rebuild it with "
