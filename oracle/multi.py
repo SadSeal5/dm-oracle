@@ -13,6 +13,7 @@ would be called from in the target tree.
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +32,10 @@ class SymbolRecord:
     file: str
     start_line: int
     end_line: int
+    # How many declarations share this path. A proc can be declared more than
+    # once (one per `#if` branch, or in several files); the record then covers
+    # all of them, not one arbitrary declaration.
+    declarations: int = 1
 
 
 @dataclass(frozen=True)
@@ -120,7 +125,14 @@ class PortReport:
 
 
 def load_records(conn: sqlite3.Connection, kinds: tuple[str, ...] = DEFAULT_KINDS) -> dict[str, SymbolRecord]:
-    """Map canonical path → first declaration, for the requested kinds."""
+    """Map canonical path → record, for the requested kinds.
+
+    A path with one declaration keeps that declaration's signature and body
+    hash. A path with several (see ``SymbolRecord.declarations``) gets a body
+    hash over all of them and a signature set, so two forks that differ in any
+    declaration compare as different, and the comparison does not depend on
+    which row happened to be first.
+    """
     placeholders = ",".join("?" for _ in kinds)
     rows = conn.execute(
         f"""
@@ -132,19 +144,28 @@ def load_records(conn: sqlite3.Connection, kinds: tuple[str, ...] = DEFAULT_KIND
         """,
         list(kinds),
     )
-    records: dict[str, SymbolRecord] = {}
+    grouped: dict[str, list] = {}
     for row in rows:
-        records.setdefault(
-            row["path"],
-            SymbolRecord(
-                path=row["path"],
-                kind=row["kind"],
-                signature=row["signature"],
-                body_hash=row["body_hash"],
-                file=row["file"],
-                start_line=int(row["start_line"]),
-                end_line=int(row["end_line"]),
-            ),
+        grouped.setdefault(row["path"], []).append(row)
+    records: dict[str, SymbolRecord] = {}
+    for path, group in grouped.items():
+        first = group[0]
+        if len(group) == 1:
+            signature, body_hash = first["signature"], first["body_hash"]
+        else:
+            signatures = sorted({row["signature"] or "" for row in group})
+            body_hashes = sorted(row["body_hash"] or "" for row in group)
+            signature = " | ".join(signatures)
+            body_hash = hashlib.sha1("\n".join(body_hashes).encode("utf-8")).hexdigest()
+        records[path] = SymbolRecord(
+            path=path,
+            kind=first["kind"],
+            signature=signature,
+            body_hash=body_hash,
+            file=first["file"],
+            start_line=int(first["start_line"]),
+            end_line=int(first["end_line"]),
+            declarations=len(group),
         )
     return records
 
