@@ -392,10 +392,17 @@ def suspend_path_trigram(conn: sqlite3.Connection) -> None:
 
 
 def resume_path_trigram(conn: sqlite3.Connection) -> None:
-    """Recreate the path-trigram triggers and rebuild symbols_path_tri from symbols."""
+    """Refill symbols_path_tri from symbols and recreate its triggers.
+
+    The fill reads symbols in rowid order on purpose. FTS5's own 'rebuild'
+    reads the content table with a plain SELECT, which SQLite answers from the
+    covering path index, so rows arrive in path order; out-of-order rowids made
+    the build about four times slower (6.9 s against 1.8 s on tgstation).
+    """
+    conn.execute("INSERT INTO symbols_path_tri(symbols_path_tri) VALUES ('delete-all')")
+    conn.execute("INSERT INTO symbols_path_tri(rowid, path) SELECT id, path FROM symbols ORDER BY id")
     for statement in PATH_TRIGRAM_TRIGGERS:
         conn.execute(statement)
-    conn.execute("INSERT INTO symbols_path_tri(symbols_path_tri) VALUES ('rebuild')")
 
 
 def reset(conn: sqlite3.Connection) -> None:
