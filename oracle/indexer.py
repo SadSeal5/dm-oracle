@@ -409,6 +409,9 @@ def ensure_fresh(paths: RepoPaths, quiet: bool = True) -> IndexReport | None:
         raise store.SchemaMismatch(previous, store.SCHEMA_VERSION)
     try:
         needs_resolve = store.get_meta(conn, "needs_resolve") == "1"
+        # Re-parse with the same build defines the index was built with, or an
+        # `#ifndef` branch the build excluded would come back on refresh.
+        defines = _stored_defines(conn)
         existing = _existing_files(conn)
         changed: list[tuple[Path, str, object, str, bytes]] = []
         fingerprint_updates: list[tuple[float, int, str, str]] = []
@@ -476,7 +479,7 @@ def ensure_fresh(paths: RepoPaths, quiet: bool = True) -> IndexReport | None:
                         # our walk and the lock; keep its rows.
                         continue
                     _index_one(
-                        conn, paths, path, rel, stat, digest, row, report, data=data
+                        conn, paths, path, rel, stat, digest, row, report, data=data, defines=defines
                     )
                 for rel in removed:
                     row = conn.execute(
