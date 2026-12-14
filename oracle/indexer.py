@@ -389,7 +389,13 @@ def run_index(
             disable=quiet,
         )
 
+        # A full build starts from empty tables (a forced rebuild, or a new index).
+        full_build = force or conn.execute("SELECT 1 FROM files LIMIT 1").fetchone() is None
+
         with progress, store.transaction(conn):
+            if full_build:
+                # Skip per-symbol trigram writes; the index is rebuilt once below.
+                store.suspend_path_trigram(conn)
             task = progress.add_task("files", total=len(files))
             for path in files:
                 rel = path.relative_to(paths.root).as_posix()
@@ -446,6 +452,8 @@ def run_index(
                 store.set_meta(conn, "embeddings_dirty", "1")
 
         _dedupe(conn)
+        if full_build:
+            store.resume_path_trigram(conn)
         conn.commit()
         # `report.symbols`/`report.calls` counted rows written this run, before
         # dedupe collapsed repeated type declarations. Report index totals instead.
