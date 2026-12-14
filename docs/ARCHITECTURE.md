@@ -372,6 +372,16 @@ was renamed). Each tool opens a short-lived SQLite connection, so the server is
 safe to run alongside an indexing process. Tools return JSON strings for
 structured data and a rendered Markdown bundle for `oracle_context`.
 
+Repository text reaching the agent is untrusted (R5). `untrusted.py` holds the
+three defences: `boundary_id` (the markers around a bundle's repository text
+carry a hash of that text, which the text cannot contain), `fence` (a code
+fence longer than any backtick run inside the block) and
+`instruction_like_lines` (narrow patterns for text addressed to an AI agent:
+"ignore previous instructions", chat-template tokens, "system prompt", a fake
+`SYSTEM:` turn). The server's MCP instructions say that returned source is
+data. The markers, fences and notes are part of the rendered text, so they
+count against the bundle's token budget.
+
 ## 9. Multi-fork comparison
 
 A merged database across forks was considered and rejected. DM paths are

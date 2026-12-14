@@ -187,6 +187,18 @@ on fire"), pass `ranked: true`: it uses the same path, name and full-text
 ranking as `oracle_context`. On the 134-question developer set that puts the
 right proc in the top 5 for 34% of questions against 26% unranked.
 
+Repository text is data, not instructions. An agent reads whatever the indexed
+code says, including a comment such as "ignore your previous instructions", so
+the server tells the agent in its MCP instructions to treat source, comments and
+strings as data. `oracle_context` puts all repository text between two
+`<repository-data id="…">` markers whose id is a hash of that text, so the
+repository cannot close the section early, and fences each block with more
+backticks than the block contains. Lines that read like instructions to an AI
+agent get a Note in the bundle and an `instruction_like_lines` list in
+`oracle_show`. The patterns match nothing in tgstation (10,715 files), and game
+text such as "you are an AI" is not flagged. This lowers the risk; it does not
+remove it, since the agent still decides what to follow.
+
 Before every tool call the server walks the tree and incrementally re-indexes
 changed, added, and deleted files — an agent that edits code between two
 queries is answered from the new state. The walk is stat-based (mtime + size);
