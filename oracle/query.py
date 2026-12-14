@@ -157,12 +157,23 @@ def find(conn: sqlite3.Connection, pattern: str, kind: str | None = None, limit:
     if limit == 0:
         return []
     like = _like(pattern)
-    sql = _SYMBOL_SELECT + " WHERE s.path LIKE ? ESCAPE '\\' COLLATE NOCASE"
-    params: list[object] = [like]
+    if len(pattern) >= 3:
+        # The trigram index finds the candidates; LIKE still decides, so the
+        # result is the same as a scan. A phrase is quoted, with `"` doubled.
+        phrase = '"' + pattern.replace('"', '""') + '"'
+        sql = (
+            _SYMBOL_SELECT
+            + " WHERE s.id IN (SELECT rowid FROM symbols_path_tri WHERE symbols_path_tri MATCH ?)"
+            + " AND s.path LIKE ? ESCAPE '\\' COLLATE NOCASE"
+        )
+        params: list[object] = [phrase, like]
+    else:
+        sql = _SYMBOL_SELECT + " WHERE s.path LIKE ? ESCAPE '\\' COLLATE NOCASE"
+        params = [like]
     if kind:
         sql += " AND s.kind = ?"
         params.append(kind)
-    sql += " ORDER BY CASE WHEN s.name = ? COLLATE NOCASE THEN 0 ELSE 1 END, LENGTH(s.path), s.path LIMIT ?"
+    sql += " ORDER BY CASE WHEN s.name = ? COLLATE NOCASE THEN 0 ELSE 1 END, LENGTH(s.path), s.path, s.id LIMIT ?"
     params.extend([pattern, limit])
     return [_row_to_hit(row) for row in conn.execute(sql, params)]
 
