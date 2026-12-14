@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Iterator, Mapping, Sequence
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # `..()` invokes the parent implementation of the current proc, while `.()`
 # is self-recursion. One definition shared by the resolver, `query.overrides`,
@@ -201,6 +201,23 @@ CREATE TABLE IF NOT EXISTS embeddings (
 
 CREATE INDEX IF NOT EXISTS idx_embeddings_model ON embeddings(model);
 
+-- Substring search over paths. A trigram index answers `LIKE '%text%'` for
+-- patterns of three or more characters without scanning every symbol. It is
+-- an external-content index over symbols.path, kept in step by the triggers
+-- below, so every insert and delete path maintains it.
+CREATE VIRTUAL TABLE IF NOT EXISTS symbols_path_tri USING fts5(
+    path, content='symbols', content_rowid='id', tokenize='trigram'
+);
+
+CREATE TRIGGER IF NOT EXISTS symbols_path_tri_ai AFTER INSERT ON symbols BEGIN
+    INSERT INTO symbols_path_tri(rowid, path) VALUES (new.id, new.path);
+END;
+
+CREATE TRIGGER IF NOT EXISTS symbols_path_tri_ad AFTER DELETE ON symbols BEGIN
+    INSERT INTO symbols_path_tri(symbols_path_tri, rowid, path)
+    VALUES ('delete', old.id, old.path);
+END;
+
 CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts USING fts5(
     path,
     name,
@@ -355,6 +372,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
 def reset(conn: sqlite3.Connection) -> None:
     """Drop every table so a rebuild starts from a clean slate."""
     tables = [
+        "symbols_path_tri",
         "symbols_fts",
         "embeddings",
         "calls",
