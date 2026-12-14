@@ -703,53 +703,71 @@ def _walk(
             _walk(child, source, current_type, out, proc_paths, lines, depth + 1, in_proc)
 
 
+# The characters that can change what `_blank_block_comments` keeps: a quote
+# opens a string, `/` may start a comment. Inside a string only a backslash
+# or the closing quote matter. Everything between them is copied in one slice.
+_COMMENT_SPECIAL = re.compile(r"[\"'/]")
+_STRING_SPECIAL = {'"': re.compile(r'[\\"]'), "'": re.compile(r"[\\']")}
+
+
 def _blank_block_comments(text: str) -> list[str]:
     """Return *text* as lines with block comments and line comments removed.
 
     Line numbering is preserved so a recovered define keeps its real line.
     Quotes are tracked so `/*` or `//` inside a string literal stays intact,
     and `//` stops line scanning so `//***` banners cannot start block comments
-    and trailing comments do not pollute `#define` values.
+    and trailing comments do not pollute `#define` values. A string does not
+    continue onto the next line; a block comment does.
     """
     out: list[str] = []
     in_block = False
     for line in text.splitlines():
         pieces: list[str] = []
         index = 0
+        size = len(line)
         quote: str | None = None
-        while index < len(line):
-            char = line[index]
+        while index < size:
             if in_block:
                 end = line.find("*/", index)
                 if end == -1:
-                    index = len(line)
-                else:
-                    in_block = False
-                    index = end + 2
+                    break
+                in_block = False
+                index = end + 2
                 continue
             if quote is not None:
-                pieces.append(char)
-                if char == "\\" and index + 1 < len(line):
-                    pieces.append(line[index + 1])
-                    index += 2
-                    continue
-                if char == quote:
+                match = _STRING_SPECIAL[quote].search(line, index)
+                if match is None:
+                    pieces.append(line[index:])
+                    break
+                stop = match.start()
+                if line[stop] == "\\":
+                    # The backslash and the character it escapes are copied.
+                    pieces.append(line[index:stop + 2])
+                    index = stop + 2
+                else:
+                    pieces.append(line[index:stop + 1])
                     quote = None
-                index += 1
+                    index = stop + 1
                 continue
-            if char in {'"', "'"}:
+            match = _COMMENT_SPECIAL.search(line, index)
+            if match is None:
+                pieces.append(line[index:])
+                break
+            stop = match.start()
+            pieces.append(line[index:stop])
+            char = line[stop]
+            if char != "/":
                 quote = char
                 pieces.append(char)
-                index += 1
-                continue
-            if line.startswith("//", index):
+                index = stop + 1
+            elif line.startswith("//", stop):
                 break
-            if line.startswith("/*", index):
+            elif line.startswith("/*", stop):
                 in_block = True
-                index += 2
-                continue
-            pieces.append(char)
-            index += 1
+                index = stop + 2
+            else:
+                pieces.append(char)
+                index = stop + 1
         out.append("".join(pieces))
     return out
 
