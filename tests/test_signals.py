@@ -198,7 +198,7 @@ def test_resolve_all_is_idempotent_for_synthetic_edges(tmp_path) -> None:
         count = conn.execute(
             "SELECT COUNT(*) FROM calls WHERE synthetic = 1"
         ).fetchone()[0]
-        once = conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0]
+        _once = conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0]
         assert count == 1  # one emission, one handler
     finally:
         conn.close()
