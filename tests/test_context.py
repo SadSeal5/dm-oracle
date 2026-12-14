@@ -181,13 +181,73 @@ def test_parent_implementation_is_an_extra_when_not_packed(tmp_path: Path) -> No
 def test_extras_respect_the_token_budget(tmp_path: Path) -> None:
     roomy = _enriched_bundle(tmp_path, budget=100_000)
     assert any(block.extras for block in roomy.blocks)
+    first = roomy.header_tokens + roomy.blocks[0].tokens
 
-    # Blocks pack against a reduced cap so extras have a reserved slice:
-    # however tight the budget, the rendered bundle never exceeds it.
-    source_only = sum(context.estimate_tokens(block.source) for block in roomy.blocks)
-    tight = _enriched_bundle(tmp_path, budget=max(int(source_only), 64))
-    assert tight.tokens <= tight.budget
+    # The count covers what render() emits, not only the source spans: for
+    # every budget the first block fits, the rendered bundle stays within it,
+    # extras included.
+    for budget in range(first, roomy.tokens + 40, 7):
+        bundle = _enriched_bundle(tmp_path, budget=budget)
+        assert bundle.tokens <= budget, budget
+        assert context.estimate_tokens(bundle.render()) <= bundle.tokens, budget
 
-    # And the extras never push past a bundle that is already at the cap.
-    starved = _enriched_bundle(tmp_path, budget=max(int(source_only * 1.06), 64))
-    assert starved.tokens <= starved.budget
+
+def test_bundle_count_matches_the_rendered_text(tmp_path: Path) -> None:
+    bundle = _enriched_bundle(tmp_path, budget=100_000)
+    rendered = bundle.render()
+
+    estimate = context.estimate_tokens(rendered)
+    assert estimate <= bundle.tokens
+    # Rounding each piece up overcounts by at most a token or two a block.
+    assert bundle.tokens - estimate <= 2 * len(bundle.blocks) + 4
+
+
+def test_rendered_overhead_is_counted_against_the_budget(tmp_path: Path) -> None:
+    # Before the fix, packing counted only source spans: a bundle with many
+    # small blocks rendered at well over its budget.
+    paths, root = _indexed(tmp_path)
+    conn = store.connect(paths.db_path)
+    try:
+        for budget in (40, 60, 80, 120, 200):
+            bundle = context.build_query_context(conn, root, "explode", budget=budget)
+            if len(bundle.blocks) > 1:
+                assert context.estimate_tokens(bundle.render()) <= budget, budget
+    finally:
+        conn.close()
+
+
+def test_chars_per_token_can_be_overridden(monkeypatch) -> None:
+    text = "x" * 300
+    assert context.estimate_tokens(text) == 100
+
+    monkeypatch.setenv("ORACLE_CHARS_PER_TOKEN", "2.5")
+    assert context.estimate_tokens(text) == 120
+
+    # Junk and out-of-range values fall back to the default.
+    for bad in ("abc", "0", "-3", "100", "nan"):
+        monkeypatch.setenv("ORACLE_CHARS_PER_TOKEN", bad)
+        assert context.estimate_tokens(text) == 100, bad
+
+
+def test_an_oversized_first_block_is_cut_to_the_budget(tmp_path: Path) -> None:
+    body = "".join(f"\tvar/v{i} = {i}\n" for i in range(400))
+    (tmp_path / "code").mkdir()
+    (tmp_path / "code" / "big.dm").write_text(
+        "/obj/big/proc/huge()\n" + body + "\treturn\n", encoding="utf-8"
+    )
+    paths = RepoPaths.discover(tmp_path)
+    run_index(paths, quiet=True)
+    conn = store.connect(paths.db_path)
+    try:
+        bundle = context.build_symbol_context(conn, paths.root, "/obj/big/proc/huge", budget=300)
+    finally:
+        conn.close()
+
+    assert len(bundle.blocks) == 1
+    source = bundle.blocks[0].source
+    assert source.startswith("/obj/big/proc/huge()")
+    assert "more lines cut to fit the token budget" in source
+    assert bundle.tokens <= 300
+    assert context.estimate_tokens(bundle.render()) <= 300
+    # It keeps as much as fits, not just the first line.
+    assert source.count("\n") > 20

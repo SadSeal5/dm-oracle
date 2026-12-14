@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import functools
+import math
+import os
 import re
 import sqlite3
 from dataclasses import dataclass, field
@@ -24,9 +26,44 @@ _DEFINE_WORD_RE = ALL_CAPS_WORD_RE
 EXTRA_RESERVE = 0.15
 
 
+# Characters per token for the budget estimate. Measured on 177 rendered
+# bundles from tgstation (see docs/RISKS.md, R13): cl100k_base and o200k_base
+# give a median of about 3.4 characters per token on DM code, the legacy Claude
+# tokenizer about 2.7. 3.0 keeps a bundle within about 10% of its budget for
+# the denser tokenizer while not throwing away a quarter of the context for
+# everyone else. Set ORACLE_CHARS_PER_TOKEN to pack for another tokenizer.
+CHARS_PER_TOKEN = 3.0
+_CHARS_PER_TOKEN_RANGE = (1.5, 8.0)
+
+
+def chars_per_token() -> float:
+    """``CHARS_PER_TOKEN``, or ``ORACLE_CHARS_PER_TOKEN`` when it is valid."""
+    raw = os.environ.get("ORACLE_CHARS_PER_TOKEN", "").strip()
+    if raw:
+        try:
+            value = float(raw)
+        except ValueError:
+            return CHARS_PER_TOKEN
+        low, high = _CHARS_PER_TOKEN_RANGE
+        if low <= value <= high:
+            return value
+    return CHARS_PER_TOKEN
+
+
 def estimate_tokens(text: str) -> int:
-    """Cheap token estimate. Code is denser than prose; ~3.6 chars/token."""
-    return max(1, int(len(text) / 3.6))
+    """Token estimate for ``text``, rounded up.
+
+    Rounding up makes the estimate additive in the safe direction: the sum of
+    the estimates of a text's pieces is never below the estimate of the whole,
+    so a bundle packed piece by piece never renders past its count.
+    """
+    return max(1, math.ceil(len(text) / chars_per_token()))
+
+
+# Index numbers are rendered at their real width, but packing costs a block
+# before its final number is known: count three digits, which covers any
+# bundle the budget bounds allow.
+_COST_NUMBER = 999
 
 
 @functools.lru_cache(maxsize=4096)
@@ -44,12 +81,31 @@ class ContextBlock:
     # "#define X 1"), ("Vars of /type used here", "var/force = 10"), ...
     extras: list[tuple[str, str]] = field(default_factory=list)
 
+    def index_line(self, number: int) -> str:
+        """This block's line in the bundle's index."""
+        return f"{number}. `{self.symbol.path}` — {self.symbol.location} ({self.reason})\n"
+
+    def section(self, number: int) -> str:
+        """This block as rendered in the bundle body: heading, source, extras."""
+        parts = [
+            f"## {number}. {self.symbol.path}\n",
+            "\n",
+            f"`{self.symbol.file}:{self.symbol.start_line}` · {self.reason}\n",
+        ]
+        if self.symbol.signature:
+            parts.append(f"\n```dm\n{self.symbol.signature}\n```\n")
+        parts.append(f"\n```dm\n{self.source.rstrip()}\n```\n")
+        for title, text in self.extras:
+            parts.append(f"\n**{title}**\n\n```dm\n{text.rstrip()}\n```\n")
+        parts.append("\n")
+        return "".join(parts)
+
     @property
     def tokens(self) -> int:
-        cost = estimate_tokens(self.source)
-        for _title, text in self.extras:
-            cost += estimate_tokens(text)
-        return cost
+        """What this block adds to the rendered bundle, index line included."""
+        return estimate_tokens(self.index_line(_COST_NUMBER)) + estimate_tokens(
+            self.section(_COST_NUMBER)
+        )
 
 
 @dataclass
@@ -59,44 +115,39 @@ class ContextBundle:
     dropped: int = 0
     budget: int = 0
 
+    def header(self, blocks: int, tokens: int, dropped: int) -> str:
+        return (
+            f"# Context bundle: {self.query}\n"
+            "\n"
+            f"_{blocks} symbols, ~{tokens:,} tokens "
+            f"(budget {self.budget:,}), {dropped} dropped_\n"
+            "\n"
+            "## Index\n"
+        )
+
+    @property
+    def header_tokens(self) -> int:
+        # The real counts are only known once packing ends; cost the header
+        # with counts at least as wide as any it will show. The shown token
+        # count stays within the budget unless one oversized first block was
+        # kept, and then the five-digit floor covers it.
+        return estimate_tokens(
+            self.header(_COST_NUMBER, max(self.budget, 99_999), 99_999) + "\n"
+        )
+
     @property
     def tokens(self) -> int:
-        return sum(block.tokens for block in self.blocks)
+        """Estimated tokens of ``render()``; never below its real estimate."""
+        if not self.blocks:
+            return 0
+        return self.header_tokens + sum(block.tokens for block in self.blocks)
 
     def render(self) -> str:
-        lines: list[str] = []
-        lines.append(f"# Context bundle: {self.query}")
-        lines.append("")
-        lines.append(
-            f"_{len(self.blocks)} symbols, ~{self.tokens:,} tokens "
-            f"(budget {self.budget:,}), {self.dropped} dropped_"
-        )
-        lines.append("")
-        lines.append("## Index")
-        for i, block in enumerate(self.blocks, 1):
-            lines.append(f"{i}. `{block.symbol.path}` — {block.symbol.location} ({block.reason})")
-        lines.append("")
-
-        for i, block in enumerate(self.blocks, 1):
-            lines.append(f"## {i}. {block.symbol.path}")
-            lines.append("")
-            lines.append(f"`{block.symbol.file}:{block.symbol.start_line}` · {block.reason}")
-            if block.symbol.signature:
-                lines.append("")
-                lines.append(f"```dm\n{block.symbol.signature}\n```")
-            lines.append("")
-            lines.append("```dm")
-            lines.append(block.source.rstrip())
-            lines.append("```")
-            for title, text in block.extras:
-                lines.append("")
-                lines.append(f"**{title}**")
-                lines.append("")
-                lines.append("```dm")
-                lines.append(text.rstrip())
-                lines.append("```")
-            lines.append("")
-        return "\n".join(lines)
+        parts = [self.header(len(self.blocks), self.tokens, self.dropped)]
+        parts.extend(block.index_line(i) for i, block in enumerate(self.blocks, 1))
+        parts.append("\n")
+        parts.extend(block.section(i) for i, block in enumerate(self.blocks, 1))
+        return "".join(parts)
 
 
 def _add(
@@ -117,13 +168,53 @@ def _add(
     source = query.source_span(root, hit, cache)
     if not source:
         return False
-    cost = estimate_tokens(source)
-    if bundle.tokens + cost > max_tokens and bundle.blocks:
-        bundle.dropped += 1
-        return False
+    block = ContextBlock(title=hit.path, symbol=hit, source=source, reason=reason)
+    # The cost is the block as rendered, not just its source: headings,
+    # fences, the location line and the index entry add up to half again a
+    # small proc's size.
+    if bundle.blocks:
+        if bundle.tokens + block.tokens > max_tokens:
+            bundle.dropped += 1
+            return False
+    elif bundle.header_tokens + block.tokens > bundle.budget:
+        # The first block is never dropped, so a budget too small for it
+        # gets its head instead of a bundle past the budget.
+        _truncate_to_fit(bundle, block)
     seen.add(key)
-    bundle.blocks.append(ContextBlock(title=hit.path, symbol=hit, source=source, reason=reason))
+    bundle.blocks.append(block)
     return True
+
+
+TRUNCATED_NOTE = "// ... {cut} more lines cut to fit the token budget"
+
+
+def _truncate_to_fit(bundle: ContextBundle, block: ContextBlock) -> None:
+    """Cut ``block.source`` to the most leading lines that fit the budget.
+
+    At least one line is kept: a budget below the bundle's fixed cost (header,
+    heading, fences) still gets the declaration line rather than nothing.
+    """
+    lines = block.source.rstrip().split("\n")
+    full = block.source
+
+    def fits(keep: int) -> bool:
+        cut = len(lines) - keep
+        block.source = "\n".join(lines[:keep]) + (
+            "\n" + TRUNCATED_NOTE.format(cut=cut) if cut else ""
+        )
+        return bundle.header_tokens + block.tokens <= bundle.budget
+
+    low, high = 1, len(lines)
+    if fits(high):
+        block.source = full
+        return
+    while low < high:
+        mid = (low + high + 1) // 2
+        if fits(mid):
+            low = mid
+        else:
+            high = mid - 1
+    fits(low)
 
 
 def _referenced_defines(conn: sqlite3.Connection, source: str, limit: int = 8) -> list[tuple[str, str]]:
@@ -268,10 +359,10 @@ def _pack_extra(
     """Append an extra to a block if it still fits the budget."""
     if not text.strip():
         return False
-    cost = estimate_tokens(text)
-    if bundle.tokens + cost > bundle.budget:
-        return False
     block.extras.append((title, text))
+    if bundle.tokens > bundle.budget:
+        block.extras.pop()
+        return False
     return True
 
 
