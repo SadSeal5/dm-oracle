@@ -639,6 +639,10 @@ def type_var_names(conn: sqlite3.Connection, diffs: list[FileDiff]) -> dict[str,
     change what its procs read, so only those types should pull in their
     members (see `expand`). The names tell `expand` which subtype procs can
     read the changed default.
+
+    Vars are matched by their own line span, not through the type row of the
+    same file: a type declared in several files keeps one row (the winner of
+    dedupe), and a var in another declaration would otherwise be invisible.
     """
     touched: dict[str, set[str]] = {}
     for file_diff in diffs:
@@ -646,27 +650,17 @@ def type_var_names(conn: sqlite3.Connection, diffs: list[FileDiff]) -> dict[str,
             continue
         rows = conn.execute(
             """
-            SELECT s.kind, s.name, s.path, s.parent, s.start_line, s.end_line
+            SELECT s.name, s.parent, s.start_line, s.end_line
             FROM symbols s JOIN files f ON f.id = s.file_id
-            WHERE f.path = ? AND s.kind IN ('type', 'var')
+            WHERE f.path = ? AND s.kind = 'var' AND s.parent IS NOT NULL
             """,
             (file_diff.path,),
         ).fetchall()
-        var_rows: dict[str, list[tuple[int, int, str]]] = {}
-        types: list[str] = []
-        for row in rows:
-            if row["kind"] == "type":
-                types.append(row["path"])
-            elif row["parent"]:
-                var_rows.setdefault(row["parent"], []).append(
-                    (row["start_line"], row["end_line"], row["name"])
-                )
         for hunk in file_diff.hunks:
             lo, hi = hunk.new_range
-            for type_path in types:
-                for start_line, end_line, name in var_rows.get(type_path, ()):
-                    if not (end_line < lo or start_line > hi):
-                        touched.setdefault(type_path, set()).add(name)
+            for row in rows:
+                if not (row["end_line"] < lo or row["start_line"] > hi):
+                    touched.setdefault(row["parent"], set()).add(row["name"])
     return touched
 
 
@@ -763,29 +757,40 @@ def expand(
             else {type_path: set() for type_path in var_changed_types}
         )
     roots: dict[str, set[str]] = {}
+
+    def seed_type(type_path: str) -> None:
+        members, members_cut = _member_procs(conn, type_path)
+        if members_cut and notes is not None:
+            notes.append(
+                f"{type_path} has more than {MEMBER_LIMIT} member procs; "
+                "the callers of the rest were not expanded"
+            )
+        for member in members:
+            roots.setdefault(member, set()).add(type_path)
+        names = var_map.get(type_path) if var_map else None
+        if names:
+            readers, readers_cut = _descendant_var_readers(conn, type_path, names, MEMBER_LIMIT)
+            if readers_cut and notes is not None:
+                notes.append(
+                    f"more than {MEMBER_LIMIT} subtype procs read the vars of "
+                    f"{type_path}; the rest were not expanded"
+                )
+            for reader in readers:
+                roots.setdefault(reader, set()).add(type_path)
+
+    seeded_types: set[str] = set()
     for seed in seeds:
         roots.setdefault(seed.path, set()).add(seed.path)
         if seed.kind == "type" and (var_map is None or seed.path in var_map):
-            members, members_cut = _member_procs(conn, seed.path)
-            if members_cut and notes is not None:
-                notes.append(
-                    f"{seed.path} has more than {MEMBER_LIMIT} member procs; "
-                    "the callers of the rest were not expanded"
-                )
-            for member in members:
-                roots.setdefault(member, set()).add(seed.path)
-            names = var_map.get(seed.path) if var_map else None
-            if names:
-                readers, readers_cut = _descendant_var_readers(
-                    conn, seed.path, names, MEMBER_LIMIT
-                )
-                if readers_cut and notes is not None:
-                    notes.append(
-                        f"more than {MEMBER_LIMIT} subtype procs read the vars of "
-                        f"{seed.path}; the rest were not expanded"
-                    )
-                for reader in readers:
-                    roots.setdefault(reader, set()).add(seed.path)
+            seeded_types.add(seed.path)
+            seed_type(seed.path)
+    # A var changed in a declaration that is not the kept row leaves no type
+    # seed, so the type's members must be seeded from the var map instead.
+    if var_map:
+        for type_path in sorted(var_map):
+            if type_path not in seeded_types:
+                roots.setdefault(type_path, set()).add(type_path)
+                seed_type(type_path)
 
     seen = set(roots)
     affected: dict[str, Affected] = {}
