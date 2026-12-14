@@ -217,17 +217,20 @@ Scoring (lower is better). Each weight is a `RANK_*` constant in `query.py`:
 -80           kind == proc                                        RANK_PROC
   0           kind == type
 +20           kind is var or verb                                 RANK_OTHER_KIND
+-30           name is one of the query tokens (not exact)         RANK_NAME_TOKEN
 -(60 - 2·p)   FTS rank bonus at FTS position p, floored at 0,     RANK_FTS_TOP,
               only when no path token matched                     RANK_FTS_STEP
-  0           name is one of the query tokens                     RANK_NAME_TOKEN
   0           per character of path                               RANK_LENGTH
 ```
 
-`RANK_NAME_TOKEN` (was 30) and `RANK_LENGTH` (was 0.05) are 0, and
-`RANK_FTS_TOP` went from 40 to 60, after a sweep on the three doc eval sets
-(`evals/ss13_docs*.json`). About 25 settings were tried on those same sets, so
-the measured gain is optimistic. The zero weights stay as constants so a later
-sweep can try them again.
+`RANK_LENGTH` (was 0.05) is 0 and `RANK_FTS_TOP` went from 40 to 60, after a
+sweep on the hand-written set (`evals/ss13.json`) and the three doc eval sets
+(`evals/ss13_docs*.json`). About 33 settings were tried on those same sets, so
+the measured gain is optimistic. Setting `RANK_NAME_TOKEN` to 0 helped the doc
+sets but cost the hand-written set MRR (0.608 to 0.565), so it stays at 30:
+doc-derived queries are the symbol's own doc text, which favours full-text
+matches over name matches. `RANK_LENGTH` stays as a constant so a later sweep
+can try it again.
 
 Path tokens are split on `/` and `_`, so `damages` does not match `damage`.
 The FTS bonus is reserved for candidates that path search could not justify —

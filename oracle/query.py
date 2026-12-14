@@ -262,7 +262,7 @@ def search_text(conn: sqlite3.Connection, query: str, limit: int = 20) -> list[t
 # named so the eval sets can be swept without touching the scorer.
 RANK_EXACT_NAME = 300.0  # name equals the query (or the joined tokens)
 RANK_PATH_TOKEN = 25.0  # per matched path segment, squared
-RANK_NAME_TOKEN = 0.0  # name is one of the query tokens
+RANK_NAME_TOKEN = 30.0  # name is one of the query tokens
 RANK_PROC = 80.0  # procs rank above other kinds
 RANK_OTHER_KIND = 20.0  # vars and verbs rank below types
 RANK_FTS_TOP = 60.0  # best full-text position bonus
