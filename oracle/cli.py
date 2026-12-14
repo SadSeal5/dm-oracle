@@ -820,6 +820,19 @@ def eval_command(
         console.print(f"[red]invalid eval file {file}: {exc}[/]")
         raise typer.Exit(2)
 
+    gone = eval_mod.missing_expected(conn, questions)
+    if gone:
+        # Printed before the table so a stale gold set is visible at a glance.
+        sink = Console(stderr=True) if as_json else console
+        sink.print(
+            f"[yellow]{len(gone)} expected symbol(s) are not in this index, so those "
+            "questions cannot be answered:[/]"
+        )
+        for query_text, path in gone[:20]:
+            sink.print(f"  [dim]{escape(path)}[/]  (for {escape(query_text)!r})")
+        if len(gone) > 20:
+            sink.print(f"  [dim]... and {len(gone) - 20} more[/]")
+
     if (semantic or compare) and not embed_mod.has_embeddings(conn):
         # `--json` must stay parseable; the warning goes to stderr there.
         sink = Console(stderr=True) if as_json else console
