@@ -212,8 +212,16 @@ def _fts_query(text: str) -> str:
 BM25_WEIGHTS: tuple[float, float, float, float, float] = (4.0, 10.0, 3.0, 8.0, 3.0)
 
 
-def search_text(conn: sqlite3.Connection, query: str, limit: int = 20) -> list[tuple[SymbolHit, str]]:
-    """FTS5 search over path/name/signature/doc/body. Returns hit + snippet."""
+def search_text(
+    conn: sqlite3.Connection, query: str, limit: int = 20, promote: bool = True
+) -> list[tuple[SymbolHit, str]]:
+    """FTS5 search over path/name/signature/doc/body. Returns hit + snippet.
+
+    With *promote* (the default, for people reading the list), hits whose name
+    is a query word, then procs and types, move ahead of the bm25 order.
+    ``promote=False`` keeps pure bm25 order, which is what `hybrid_search`
+    needs for its full-text position bonus.
+    """
     limit = _clamp(limit)
     if limit == 0 or not query.strip():
         return []
@@ -249,12 +257,13 @@ def search_text(conn: sqlite3.Connection, query: str, limit: int = 20) -> list[t
     results = [(_row_to_hit(row), row["snip"]) for row in rows]
 
     # Exact name matches are almost always what the user meant.
-    results.sort(
-        key=lambda item: (
-            0 if item[0].name.lower() in tokens else 1,
-            0 if item[0].kind in ("proc", "type") else 1,
+    if promote:
+        results.sort(
+            key=lambda item: (
+                0 if item[0].name.lower() in tokens else 1,
+                0 if item[0].kind in ("proc", "type") else 1,
+            )
         )
-    )
     return results[:limit]
 
 
@@ -310,7 +319,10 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
     for token in tokens:
         if len(token) >= 3:
             find_once(token)
-    for position, (hit, _snippet) in enumerate(search_text(conn, stripped, limit=pool)):
+    # Positions come from pure bm25 order. The promoted order moved any hit
+    # whose name is a query word ("mob", "item") ahead of the best text match,
+    # and over a pool this size that pushed the real match far down.
+    for position, (hit, _snippet) in enumerate(search_text(conn, stripped, limit=pool, promote=False)):
         fts_positions.setdefault(hit.path, position)
         push([hit])
 
