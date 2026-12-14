@@ -416,3 +416,18 @@ def test_a_multiline_define_joins_its_continuations(tmp_path: Path) -> None:
     assert set(values) == {"FLAGS", "AFTER"}
     assert "ONE" in values["FLAGS"] and "TWO" in values["FLAGS"]
     assert values["AFTER"] == "1"
+
+
+def test_chain_level_span_is_not_taken_from_a_subtype_proc(tmp_path: Path) -> None:
+    # `/obj/item` is a chain level whose node also spans `/obj/item/sword/proc/hit`.
+    # Its span must stay on its own declaration, or dedupe keeps the subtype's
+    # span and the `var` lines fall outside the type.
+    source = "/obj/item\n\tvar/force = 1\n\n/obj/item/sword/proc/hit()\n\treturn\n"
+    path = tmp_path / "chain.dm"
+    path.write_bytes(source.encode())
+    parsed = parse_file(path, tmp_path)
+    item = [s for s in parsed.symbols if s.kind == "type" and s.path == "/obj/item"]
+    assert item, "expected the /obj/item type symbols"
+    own = max(item, key=lambda s: s.end_byte - s.start_byte)
+    assert (own.start_line, own.end_line) == (1, 2)
+    assert source.encode()[own.start_byte : own.end_byte].decode().endswith("var/force = 1")

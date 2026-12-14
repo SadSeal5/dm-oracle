@@ -505,6 +505,17 @@ def _walk(
             )
 
             if not prefix and not is_root_segment:
+                own_end = _type_own_end(child)
+                if own_end is None:
+                    # A chain level: its node also spans the subtype or proc it
+                    # leads to. Dedupe keeps the largest span, so that span
+                    # would win over the real declaration. End the span where
+                    # the next segment begins instead, so it covers only the
+                    # path up to this level.
+                    span_end_byte, span_end_line = _chain_segment_end(child, source)
+                else:
+                    span_end_byte = own_end.end_byte
+                    span_end_line = own_end.end_point[0] + 1
                 symbol = ParsedSymbol(
                     kind="type",
                     path=path,
@@ -512,9 +523,9 @@ def _walk(
                     parent=current_type,
                     signature=None,
                     start_line=child.start_point[0] + 1,
-                    end_line=child.end_point[0] + 1,
+                    end_line=span_end_line,
                     start_byte=start,
-                    end_byte=child.end_byte,
+                    end_byte=span_end_byte,
                     doc=_doc_comment(source, child.start_point[0] + 1, lines),
                     body=body_text,
                     node=child,
@@ -776,6 +787,40 @@ def _scan_defines(text: str) -> list[tuple[str, str | None, int]]:
         defines.append((name, value, line_number))
         index += 1
     return defines
+
+
+def _type_own_end(node: Node) -> Node | None:
+    """The node that ends this type's own declaration, or None for a chain level.
+
+    A type declared as a block ends at its last direct var member, or at the
+    node itself when it has none. A chain level (the `/obj/item` in
+    `/obj/item/sword/proc/hit`) has a subtype or proc as a child, and its node
+    spans that child. It owns only its path segment, so it returns None.
+    """
+    named = _named_children(node)
+    members = [gc for gc in named if gc.type in VAR_NODES | ASSIGN_NODES]
+    if members:
+        return max(members, key=lambda gc: gc.end_byte)
+    if any(gc.type == "subtype_definition" or gc.type in PROC_NODES | VERB_NODES for gc in named):
+        return None
+    return node
+
+
+def _chain_segment_end(node: Node, source: bytes) -> tuple[int, int]:
+    """End byte and line of a chain level's own path segment.
+
+    The segment ends where the earliest nested subtype or proc starts (the
+    `/` before it belongs to that child, so the declaration start helper gives
+    the cut point). Only called for a level that `_type_own_end` returned None
+    for, which always has such a child.
+    """
+    nested = [
+        gc
+        for gc in _named_children(node)
+        if gc.type == "subtype_definition" or gc.type in PROC_NODES | VERB_NODES
+    ]
+    anchor = min(nested, key=lambda gc: gc.start_byte)
+    return _declaration_start(anchor, source), anchor.start_point[0] + 1
 
 
 def _type_body_text(node: Node, source: bytes) -> str:

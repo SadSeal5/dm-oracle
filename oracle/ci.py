@@ -91,6 +91,8 @@ class CIReport:
     removed: list[RemovedSymbol] = field(default_factory=list)
     affected: dict[str, Affected] = field(default_factory=dict)
     tests: list[TestSuggestion] = field(default_factory=list)
+    # Limits that cut the analysis short. Reported, never silent.
+    notes: list[str] = field(default_factory=list)
 
     def ordered_affected(self) -> list[Affected]:
         return sorted(
@@ -102,6 +104,7 @@ class CIReport:
         return {
             "base_rev": self.base_rev,
             "stale_files": list(self.stale_files),
+            "notes": list(self.notes),
             "files": [
                 {"path": item.path, "added": item.added, "deleted": item.deleted}
                 for item in self.diffs
@@ -628,48 +631,102 @@ def removed_impact(
     return affected
 
 
-def type_var_changes(conn: sqlite3.Connection, diffs: list[FileDiff]) -> set[str]:
-    """Types whose own `var` declarations were touched by a changed hunk.
+def type_var_names(conn: sqlite3.Connection, diffs: list[FileDiff]) -> dict[str, set[str]]:
+    """Types whose own `var` lines were touched, with the names of those vars.
 
     A type's span covers its member procs, so a hunk inside a proc also falls
     inside the type. Only a hunk on one of the type's direct var lines can
-    change what its member procs read, so only those types should pull in
-    their members (see `expand`).
+    change what its procs read, so only those types should pull in their
+    members (see `expand`). The names tell `expand` which subtype procs can
+    read the changed default.
     """
-    touched: set[str] = set()
+    touched: dict[str, set[str]] = {}
     for file_diff in diffs:
         if file_diff.deleted or not file_diff.hunks:
             continue
         rows = conn.execute(
             """
-            SELECT s.kind, s.path, s.parent, s.start_line, s.end_line
+            SELECT s.kind, s.name, s.path, s.parent, s.start_line, s.end_line
             FROM symbols s JOIN files f ON f.id = s.file_id
             WHERE f.path = ? AND s.kind IN ('type', 'var')
             """,
             (file_diff.path,),
         ).fetchall()
-        var_spans: dict[str, list[tuple[int, int]]] = {}
+        var_rows: dict[str, list[tuple[int, int, str]]] = {}
         types: list[str] = []
         for row in rows:
             if row["kind"] == "type":
                 types.append(row["path"])
             elif row["parent"]:
-                var_spans.setdefault(row["parent"], []).append((row["start_line"], row["end_line"]))
+                var_rows.setdefault(row["parent"], []).append(
+                    (row["start_line"], row["end_line"], row["name"])
+                )
         for hunk in file_diff.hunks:
             lo, hi = hunk.new_range
             for type_path in types:
-                for start, end in var_spans.get(type_path, ()):
-                    if not (end < lo or start > hi):
-                        touched.add(type_path)
+                for start_line, end_line, name in var_rows.get(type_path, ()):
+                    if not (end_line < lo or start_line > hi):
+                        touched.setdefault(type_path, set()).add(name)
     return touched
 
 
-def _member_procs(conn: sqlite3.Connection, type_path: str, limit: int = 200) -> list[str]:
+def type_var_changes(conn: sqlite3.Connection, diffs: list[FileDiff]) -> set[str]:
+    """The types from `type_var_names` (kept for callers that need only the set)."""
+    return set(type_var_names(conn, diffs))
+
+
+def _descendant_var_readers(
+    conn: sqlite3.Connection,
+    type_path: str,
+    var_names: set[str],
+    limit: int,
+) -> tuple[list[str], bool]:
+    """Procs on subtypes of *type_path* whose body mentions one of *var_names*.
+
+    A proc on ``/obj/item/sword`` reads ``force`` off ``/obj/item`` just as well
+    as the procs declared on ``/obj/item``. FTS is used to find candidates, so
+    the match is token-based: ``old_value`` also matches a body that says
+    ``old value``. That over-approximates, which is the safe direction for a
+    gate. Returns the paths and whether *limit* cut the list short.
+    """
+    family = query.type_family(conn, type_path)
+    family.discard(type_path)
+    names = sorted(name for name in var_names if re.fullmatch(r"[A-Za-z_]\w*", name))
+    if not family or not names:
+        return [], False
+    match = " OR ".join(f'"{name}"' for name in names)
+    placeholders = ",".join("?" for _ in family)
+    rows = conn.execute(
+        f"""
+        SELECT s.path
+        FROM symbols_fts
+        JOIN symbols s ON s.id = symbols_fts.rowid
+        WHERE symbols_fts MATCH ? AND s.kind = 'proc' AND s.parent IN ({placeholders})
+        ORDER BY s.path
+        LIMIT ?
+        """,
+        (match, *sorted(family), limit + 1),
+    ).fetchall()
+    paths = [row["path"] for row in rows]
+    return paths[:limit], len(paths) > limit
+
+
+MEMBER_LIMIT = 1000
+
+
+def _member_procs(
+    conn: sqlite3.Connection,
+    type_path: str,
+    limit: int | None = None,
+) -> tuple[list[str], bool]:
+    """Direct member procs of *type_path*, and whether the limit cut the list short."""
+    limit = MEMBER_LIMIT if limit is None else limit
     rows = conn.execute(
         "SELECT path FROM symbols WHERE parent = ? AND kind = 'proc' ORDER BY start_line LIMIT ?",
-        (type_path, limit),
+        (type_path, limit + 1),
     ).fetchall()
-    return [row["path"] for row in rows]
+    paths = [row["path"] for row in rows]
+    return paths[:limit], len(paths) > limit
 
 
 def expand(
@@ -679,7 +736,8 @@ def expand(
     limit: int = 400,
     test_prefix: str | None = None,
     include_synthetic: bool = True,
-    var_changed_types: set[str] | None = None,
+    var_changed_types: "set[str] | dict[str, set[str]] | None" = None,
+    notes: list[str] | None = None,
 ) -> dict[str, Affected]:
     """Transitive reverse dependencies of the changed symbols.
 
@@ -690,17 +748,44 @@ def expand(
     comment or a blank line inside a type does not mark every member as
     affected. ``None`` keeps the previous behaviour.
 
+    Given a dict (type -> changed var names), the procs on subtypes that
+    mention those names are seeded too, because they read the same default.
+    Any limit that cuts a list short is appended to *notes*.
+
     Symbols under *test_prefix* are skipped: unit tests are the verification
     step, reported separately, not part of the blast radius.
     """
+    var_map: dict[str, set[str]] | None = None
+    if var_changed_types is not None:
+        var_map = (
+            var_changed_types
+            if isinstance(var_changed_types, dict)
+            else {type_path: set() for type_path in var_changed_types}
+        )
     roots: dict[str, set[str]] = {}
     for seed in seeds:
         roots.setdefault(seed.path, set()).add(seed.path)
-        if seed.kind == "type" and (
-            var_changed_types is None or seed.path in var_changed_types
-        ):
-            for member in _member_procs(conn, seed.path):
+        if seed.kind == "type" and (var_map is None or seed.path in var_map):
+            members, members_cut = _member_procs(conn, seed.path)
+            if members_cut and notes is not None:
+                notes.append(
+                    f"{seed.path} has more than {MEMBER_LIMIT} member procs; "
+                    "the callers of the rest were not expanded"
+                )
+            for member in members:
                 roots.setdefault(member, set()).add(seed.path)
+            names = var_map.get(seed.path) if var_map else None
+            if names:
+                readers, readers_cut = _descendant_var_readers(
+                    conn, seed.path, names, MEMBER_LIMIT
+                )
+                if readers_cut and notes is not None:
+                    notes.append(
+                        f"more than {MEMBER_LIMIT} subtype procs read the vars of "
+                        f"{seed.path}; the rest were not expanded"
+                    )
+                for reader in readers:
+                    roots.setdefault(reader, set()).add(seed.path)
 
     seen = set(roots)
     affected: dict[str, Affected] = {}
@@ -876,6 +961,7 @@ def analyze_diff(
 
     changed = changed_symbols(conn, diffs, include_vars=include_vars)
     removed = removed_symbols(conn, diffs, old_sources=old_sources)
+    notes: list[str] = []
     affected = (
         expand(
             conn,
@@ -884,7 +970,8 @@ def analyze_diff(
             limit=limit,
             test_prefix=test_prefix,
             include_synthetic=include_synthetic,
-            var_changed_types=type_var_changes(conn, diffs),
+            var_changed_types=type_var_names(conn, diffs),
+            notes=notes,
         )
         if depth > 0
         else {}
@@ -918,4 +1005,5 @@ def analyze_diff(
         removed=removed,
         affected=affected,
         tests=tests,
+        notes=notes,
     )
