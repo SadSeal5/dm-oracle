@@ -429,7 +429,7 @@ def test_changed_symbols_suppresses_enclosing_type_when_hunk_hits_child(
 
 def test_ci_expand_include_synthetic_and_chunk_limit_break(conn: sqlite3.Connection) -> None:
     fid = store.insert_file(conn, "code/ci.dm", 1000, "sha", 0.0)
-    seed_id = add_symbol(conn, fid, "proc", "/proc/seed")
+    _seed_id = add_symbol(conn, fid, "proc", "/proc/seed")
     real_caller = add_symbol(conn, fid, "proc", "/proc/real_caller")
     syn_caller = add_symbol(conn, fid, "proc", "/proc/syn_caller")
     store.insert_calls(
@@ -452,7 +452,7 @@ def test_ci_expand_include_synthetic_and_chunk_limit_break(conn: sqlite3.Connect
     assert type_id > 0
     big_seeds: list[query.SymbolHit] = []
     for idx in range(450):
-        mid = add_symbol(conn, fid, "proc", f"/obj/many/proc/m_{idx}", parent="/obj/many")
+        _mid = add_symbol(conn, fid, "proc", f"/obj/many/proc/m_{idx}", parent="/obj/many")
         top = add_symbol(conn, fid, "proc", f"/proc/top_{idx}")
         store.insert_calls(
             conn,

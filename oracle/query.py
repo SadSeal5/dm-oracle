@@ -449,23 +449,81 @@ def overrides(conn: sqlite3.Connection, proc_path: str, limit: int = 500) -> lis
     return out
 
 
-def callers(conn: sqlite3.Connection, callee_path: str, limit: int = 200) -> list[CallEdge]:
+_ANCESTOR_LIMIT = 64
+
+
+def _ancestor_types(conn: sqlite3.Connection, owner: str) -> list[str]:
+    """Types *owner* inherits from, nearest first. A short walk, one indexed lookup per level."""
+    out: list[str] = []
+    node = owner
+    while len(out) < _ANCESTOR_LIMIT:
+        row = conn.execute("SELECT parent FROM inherits WHERE child = ? LIMIT 1", (node,)).fetchone()
+        parent = row[0] if row else store.BUILTIN_PARENTS.get(node)
+        if not parent or parent == node or parent in out:
+            break
+        out.append(parent)
+        node = parent
+    return out
+
+
+def dispatch_base_paths(conn: sqlite3.Connection, proc_path: str) -> list[str]:
+    """Same-named procs declared on the ancestors of *proc_path*'s owner.
+
+    A call written against a base type (`/obj/item/proc/attack_self`) reaches
+    an override (`/obj/item/sword/proc/attack_self`) at runtime, but the call
+    edge records only the base. Those base paths are how a caller of an
+    override is found.
+    """
+    marker = "/proc/" if "/proc/" in proc_path else ("/verb/" if "/verb/" in proc_path else None)
+    if marker is None:
+        return []
+    owner, name = proc_path.split(marker, 1)[0], proc_path.rsplit(marker, 1)[1]
+    name = name.split("(", 1)[0].strip()
+    ancestors = _ancestor_types(conn, owner or "/")
+    if not name or not ancestors:
+        return []
+    placeholders = ",".join("?" for _ in ancestors)
+    rows = conn.execute(
+        f"SELECT path FROM symbols WHERE kind IN ('proc', 'verb') AND name = ? COLLATE NOCASE "
+        f"AND parent IN ({placeholders})",
+        (name, *ancestors),
+    ).fetchall()
+    return [row[0] for row in rows if row[0] != proc_path]
+
+
+def callers(
+    conn: sqlite3.Connection,
+    callee_path: str,
+    limit: int = 200,
+    dispatch: bool = True,
+) -> list[CallEdge]:
+    """Call edges whose target is *callee_path*.
+
+    With *dispatch* (the default), calls recorded against a base proc of the same
+    name are included too, because they can dispatch to *callee_path* when it is
+    an override. This is conservative: some of those calls may reach a sibling
+    override instead. Missing a caller is worse than listing one extra.
+    """
     limit = _clamp(limit)
     if limit == 0 or not callee_path:
         return []
+    targets = [callee_path]
+    if dispatch:
+        targets += dispatch_base_paths(conn, callee_path)
+    placeholders = ",".join("?" for _ in targets)
     rows = conn.execute(
-        """
+        f"""
         SELECT cs.path AS caller_path, COALESCE(cf.path, f.path) AS caller_file, cs.start_line AS caller_line,
                c.callee_raw, c.callee_path, c.resolution, c.line, c.kind, c.synthetic
         FROM calls c
         LEFT JOIN symbols cs ON cs.id = c.caller_symbol_id
         LEFT JOIN files cf ON cf.id = cs.file_id
         LEFT JOIN files f ON f.id = c.file_id
-        WHERE c.callee_path = ?
+        WHERE c.callee_path IN ({placeholders})
         ORDER BY COALESCE(cf.path, f.path), c.line
         LIMIT ?
         """,
-        (callee_path, limit),
+        (*targets, limit),
     ).fetchall()
     return [
         CallEdge(

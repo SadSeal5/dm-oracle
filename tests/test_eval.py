@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from oracle import store
 from oracle.eval import load_questions
 
 
@@ -69,3 +70,29 @@ def test_doc_derived_gold_set_loads() -> None:
     questions = load_questions(root / "evals" / "ss13_docs.json")
     assert len(questions) >= 50
     assert all(q.mode == "text" and len(q.expect) == 1 for q in questions)
+
+
+def test_context_recall_counts_expected_symbols_in_the_bundle(tmp_path: Path) -> None:
+    from oracle import eval as eval_mod
+    from oracle.config import RepoPaths
+    from oracle.indexer import run_index
+
+    (tmp_path / "a.dm").write_text(
+        "/obj/item/proc/attack_self()\n\treturn 0\n\n/obj/item/proc/other()\n\treturn 1\n",
+        encoding="utf-8",
+    )
+    paths = RepoPaths.discover(tmp_path)
+    run_index(paths, quiet=True)
+    conn = store.connect(paths.db_path)
+    try:
+        questions = [
+            eval_mod.Question(query="attack_self", expect=["/obj/item/proc/attack_self"], mode="symbol"),
+            eval_mod.Question(query="attack_self", expect=["/nope/proc/missing"], mode="symbol"),
+        ]
+        report = eval_mod.run_context_eval(conn, tmp_path, questions, budget=6000)
+        assert report.expected == 2
+        assert report.found == 1
+        assert report.recall == 0.5
+        assert report.results[1].missed == ["/nope/proc/missing"]
+    finally:
+        conn.close()
