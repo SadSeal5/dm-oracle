@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from oracle import context, store
@@ -251,3 +252,27 @@ def test_an_oversized_first_block_is_cut_to_the_budget(tmp_path: Path) -> None:
     assert context.estimate_tokens(bundle.render()) <= 300
     # It keeps as much as fits, not just the first line.
     assert source.count("\n") > 20
+
+
+def test_each_block_states_its_facts_once(tmp_path: Path) -> None:
+    bundle = _query_bundle(tmp_path, 24_000)
+    rendered = bundle.render()
+    first = bundle.blocks[0]
+
+    # Location once (in the heading), no separate signature fence: the
+    # signature is the source's own first line.
+    assert rendered.count(first.symbol.location) == 1
+    assert f"## 1. {first.symbol.path} · `{first.symbol.location}`" in rendered
+    assert rendered.count("```dm\n") == len(bundle.blocks) + sum(
+        len(block.extras) for block in bundle.blocks
+    )
+
+
+def test_neighbours_point_at_their_block_by_number(tmp_path: Path) -> None:
+    bundle = _enriched_bundle(tmp_path)
+    neighbours = [block for block in bundle.blocks if block.reason != "target"]
+    assert any(block.reason == "callee of #1" for block in neighbours)
+    assert all(
+        re.fullmatch(r"(callee|caller) of #1|field of /[\w/]+", block.reason)
+        for block in neighbours
+    ), [block.reason for block in neighbours]

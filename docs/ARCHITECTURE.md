@@ -279,6 +279,15 @@ projectile"* → `/obj/projectile/proc/on_hit`.
 4. Dedupe by `path@file:line`.
 5. Stop when the estimated token budget is exhausted; count drops.
 
+A block states each fact once: the index line gives the path and why the block
+is there (`search hit`, `callee of #3`), the heading gives the path and
+`file:line`, and the source's first line is the signature. Neighbours name their
+seed by block number rather than by path. Before this, a block also carried a
+separate signature fence and location line, and each neighbour repeated its
+seed's path: render overhead averaged 134 estimated tokens a block, more than
+the median block's source (116). It is now 70, so a 6,000-token bundle for
+"supermatter delaminate" holds 15 symbols instead of 11.
+
 `estimate_tokens` divides by `CHARS_PER_TOKEN` (3.0, overridable with
 `ORACLE_CHARS_PER_TOKEN`) and rounds up. A block's cost is its rendered text:
 index line, heading, location line, signature, fences and extras, not just the

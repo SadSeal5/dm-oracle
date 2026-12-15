@@ -83,15 +83,15 @@ class ContextBlock:
 
     def index_line(self, number: int) -> str:
         """This block's line in the bundle's index."""
-        return f"{number}. `{self.symbol.path}` — {self.symbol.location} ({self.reason})\n"
+        return f"{number}. `{self.symbol.path}` ({self.reason})\n"
 
     def section(self, number: int) -> str:
         """This block as rendered in the bundle body: heading, source, extras."""
-        parts = [
-            f"## {number}. {self.symbol.path}\n",
-            "\n",
-            f"`{self.symbol.file}:{self.symbol.start_line}` · {self.reason}\n",
-        ]
+        # Each fact appears once: the location in the heading, the reason in
+        # the index, the signature in the source's own first line. A
+        # separate signature fence and location line cost about 40 tokens a
+        # block, a fifth of a small proc.
+        parts = [f"## {number}. {self.symbol.path} · `{self.symbol.location}`\n"]
         flagged = [
             line
             for line, _excerpt in untrusted.instruction_like_lines(
@@ -100,8 +100,6 @@ class ContextBlock:
         ]
         if flagged:
             parts.append(f"\n{_flag_note('Line' if len(flagged) == 1 else 'Lines', flagged)}\n")
-        if self.symbol.signature:
-            parts.append(f"\n{untrusted.fence(self.symbol.signature)}\n")
         parts.append(f"\n{untrusted.fence(self.source.rstrip())}\n")
         for title, text in self.extras:
             parts.append(f"\n**{title}**\n")
@@ -451,7 +449,10 @@ def build_query_context(
         _add(bundle, root, hit, "search hit", seen, pack_cap, cache)
 
     if expand:
-        for block in list(bundle.blocks):
+        # Reasons point at the seed's block number, not its path: the path is
+        # already in the index once, and repeating it on every neighbour's
+        # line costs more than the neighbour's heading.
+        for number, block in enumerate(list(bundle.blocks), 1):
             hit = block.symbol
             if hit.kind not in ("proc", "verb"):
                 continue
@@ -460,13 +461,13 @@ def build_query_context(
                     continue
                 targets = query.get_symbol(conn, edge.callee_path)
                 if targets:
-                    _add(bundle, root, targets[0], f"callee of {hit.path}", seen, pack_cap, cache)
+                    _add(bundle, root, targets[0], f"callee of #{number}", seen, pack_cap, cache)
             for edge in sorted(query.callers(conn, hit.path, limit=10), key=lambda edge: edge.synthetic):
                 if not edge.caller_path:
                     continue
                 targets = query.get_symbol(conn, edge.caller_path)
                 if targets:
-                    _add(bundle, root, targets[0], f"caller of {hit.path}", seen, pack_cap, cache)
+                    _add(bundle, root, targets[0], f"caller of #{number}", seen, pack_cap, cache)
 
     _enrich_blocks(conn, root, bundle, cache)
     return bundle
@@ -491,6 +492,8 @@ def build_symbol_context(
 
     root_hit = hits[0]
     _add(bundle, root, root_hit, "target", seen, pack_cap, cache)
+    # Neighbours name the target by its block number once it is block 1.
+    target_ref = "#1" if bundle.blocks else root_hit.path
 
     # For a type, its fields are its own members; for a proc, they live on the
     # owner type.
@@ -498,19 +501,20 @@ def build_symbol_context(
     if owner:
         for member in query.members(conn, owner, limit=40):
             if member.kind == "var":
-                _add(bundle, root, member, f"field of {owner}", seen, pack_cap, cache)
+                ref = target_ref if owner == root_hit.path else owner
+                _add(bundle, root, member, f"field of {ref}", seen, pack_cap, cache)
 
     if depth >= 1:
         for edge in sorted(query.callees(conn, root_hit.id, limit=30), key=lambda edge: edge.synthetic):
             if edge.callee_path:
                 targets = query.get_symbol(conn, edge.callee_path)
                 if targets:
-                    _add(bundle, root, targets[0], f"callee of {root_hit.path}", seen, pack_cap, cache)
+                    _add(bundle, root, targets[0], f"callee of {target_ref}", seen, pack_cap, cache)
         for edge in sorted(query.callers(conn, root_hit.path, limit=15), key=lambda edge: edge.synthetic):
             if edge.caller_path:
                 targets = query.get_symbol(conn, edge.caller_path)
                 if targets:
-                    _add(bundle, root, targets[0], f"caller of {root_hit.path}", seen, pack_cap, cache)
+                    _add(bundle, root, targets[0], f"caller of {target_ref}", seen, pack_cap, cache)
 
     _enrich_blocks(conn, root, bundle, cache)
     return bundle
