@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import store
+from .parser import MACRO_BODY_FLAG
 
 
 @dataclass
@@ -293,7 +294,7 @@ RANK_EXACT_NAME = 300.0  # name equals the query (or the joined tokens)
 RANK_PATH_TOKEN = 25.0  # per matched path segment, squared
 RANK_NAME_TOKEN = 30.0  # name is one of the query tokens
 RANK_PROC = 80.0  # procs rank above other kinds
-RANK_OTHER_KIND = 20.0  # vars and verbs rank below types
+RANK_OTHER_KIND = 20.0  # vars, verbs and macro-declared procs rank below types
 RANK_FTS_TOP = 80.0  # best full-text position bonus
 RANK_FTS_STEP = 2.0  # bonus lost per full-text position
 RANK_LENGTH = 0.05  # per character of path: shorter (more basic) paths first
@@ -388,7 +389,14 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
         path_bonus = matched * matched * RANK_PATH_TOKEN
         if not exact and name in token_set:
             value -= RANK_NAME_TOKEN
-        if hit.kind == "proc":
+        if hit.flags == MACRO_BODY_FLAG:
+            # A proc declared by a macro (`ADMIN_VERB(...)` bodies) has a
+            # generated name: 278 of them are `__avd_do_verb`, and the
+            # boilerplate words in their paths match questions about other
+            # things. They rank with the other kinds, so a hand-written proc
+            # that matches as well goes first.
+            value += RANK_OTHER_KIND
+        elif hit.kind == "proc":
             value -= RANK_PROC
         elif hit.kind == "type":
             value -= 0

@@ -26,7 +26,7 @@ from rich.progress import (
 from . import store
 from .config import RepoPaths, iter_dm_files
 from .parser import ParsedFile, parse_file, parse_source
-from .resolve import resolve_all
+from .resolve import materialize_macro_procs, resolve_all
 
 console = Console()
 
@@ -534,9 +534,12 @@ def run_index(
         if report.files_indexed or report.files_removed or force:
             store.set_meta(conn, "embeddings_dirty", "1")
         _dedupe(conn)
+        # Before the totals: provisional macro bodies become procs or go away.
+        materialize_macro_procs(conn)
         if full_build:
             # Same transaction as the suspend and the symbol writes: a failed
-            # build rolls the dropped triggers back with the rows.
+            # build rolls the dropped triggers back with the rows. After the
+            # macro procs, so the trigram rebuild covers them.
             store.resume_path_trigram(conn)
         # `report.symbols`/`report.calls` counted rows written this run, before
         # dedupe collapsed repeated type declarations. Report index totals instead.
