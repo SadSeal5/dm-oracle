@@ -97,3 +97,28 @@ def test_indexed_camelcase_proc_is_found_by_its_words(tmp_path: Path) -> None:
         assert fts == ["/turf/proc/ScrapeAway"]
     finally:
         conn.close()
+
+
+def test_stem_brings_word_forms_together() -> None:
+    assert query._stem("picked") == "pick"
+    assert query._stem("mixtures") == "mixture"
+    assert query._stem("burning") == "burn"
+    assert query._stem("stopped") == "stop"
+    assert query._stem("reagents") == "reagent"
+    assert query._stem("entries") == "entry"
+    assert query._stem("gas") == "gas"
+    assert query._stem("class") == "class"
+
+
+def test_doc_comment_words_count_toward_the_path_match(conn: sqlite3.Connection) -> None:
+    # Two path words shared with the question ("holder", "reagents") used to
+    # beat the proc whose doc comment says what was asked. Query words found
+    # only in the doc comment now count, at a discount, next to path words.
+    file_id = store.insert_file(conn, "code/reagents.dm", 10, "abc", 0.0)
+    _add(conn, file_id, "/datum/reagents/proc/trans_to",
+         doc="Transfer some stuff from this holder to a target object")
+    _add(conn, file_id, "/datum/component/ingredients_holder/proc/handle_reagents")
+    conn.commit()
+    hits = query.hybrid_search(conn, "transfer reagents from one holder to another")
+    assert hits[0].path == "/datum/reagents/proc/trans_to"
+

@@ -27,7 +27,7 @@
   {"query": "thrown object hits target impact", "expect": ["/atom/movable/proc/throw_impact"], "mode": "text"},
   {"query": "atom hit by thrown object", "expect": ["/atom/movable/proc/hitby"], "mode": "text"},
   {"query": "apply damage to living mob", "expect": ["/mob/living/proc/apply_damage"], "mode": "text"},
-  {"query": "adjust brute loss on mob", "expect": ["/mob/living/proc/adjustBruteLoss"], "mode": "text"},
+  {"query": "adjust brute loss on mob", "expect": ["/mob/living/proc/adjust_brute_loss"], "mode": "text"},
   {"query": "resuscitate and revive a dead mob", "expect": ["/mob/living/proc/revive"], "mode": "text"},
   {"query": "check if atom has gravity on turf", "expect": ["/atom/proc/has_gravity"], "mode": "text"},
   {"query": "teleport an atom to destination", "expect": ["/proc/do_teleport"], "mode": "text"},
