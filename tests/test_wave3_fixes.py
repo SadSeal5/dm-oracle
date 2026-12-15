@@ -50,8 +50,8 @@ def test_store_adds_wave3_indexes_and_keeps_schema_current(conn: sqlite3.Connect
     assert "idx_symbols_name_nocase" in indexes
 
 
-def test_store_reset_vacuums_memory_and_file_backed_wal_db(tmp_path: Path) -> None:
-    # In-memory DB reset must succeed.
+def test_store_reset_is_transactional_and_a_forced_rebuild_frees_pages(tmp_path: Path) -> None:
+    # In-memory DB reset must succeed, and roll back like any other write.
     mem = sqlite3.connect(":memory:")
     mem.row_factory = sqlite3.Row
     store.init_schema(mem)
@@ -61,33 +61,32 @@ def test_store_reset_vacuums_memory_and_file_backed_wal_db(tmp_path: Path) -> No
     store.reset(mem)
     assert store.schema_version(mem) == store.SCHEMA_VERSION
     assert mem.execute("SELECT COUNT(*) FROM symbols").fetchone()[0] == 0
+    mem.rollback()
+    assert mem.execute("SELECT COUNT(*) FROM symbols").fetchone()[0] == 1
     mem.close()
 
-    # File-backed WAL DB reset reclaims freelist pages and enables INCREMENTAL auto_vacuum.
-    db_path = tmp_path / "oracle.db"
-    file_conn = store.connect(db_path)
+    # A new index starts in INCREMENTAL auto_vacuum; a forced rebuild of a
+    # smaller tree hands the surplus pages back after it commits.
+    big = "".join(f"/proc/p_{idx}()\n\treturn {'x' * 200}\n" for idx in range(500))
+    (tmp_path / "big.dm").write_text(big, encoding="utf-8")
+    paths = RepoPaths.discover(tmp_path)
+    run_index(paths, quiet=True)
+    conn = store.connect(paths.db_path)
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    size_before = paths.db_path.stat().st_size
+    conn.close()
+
+    (tmp_path / "big.dm").write_text("/proc/p_0()\n\treturn\n", encoding="utf-8")
+    run_index(paths, force=True, quiet=True)
+    conn = store.connect(paths.db_path)
     try:
-        store.init_schema(file_conn)
-        fid = store.insert_file(file_conn, "big.dm", 1000, "sha", 0.0)
-        for idx in range(500):
-            sym_id = add_symbol(file_conn, fid, "proc", f"/proc/p_{idx}")
-            store.insert_fts(
-                file_conn, sym_id, f"/proc/p_{idx}", f"p_{idx}", f"p_{idx}()", None, "x" * 200
-            )
-        file_conn.commit()
-        file_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        size_before = db_path.stat().st_size
-
-        store.reset(file_conn)
-        file_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        size_after = db_path.stat().st_size
-
-        assert file_conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2  # INCREMENTAL
-        assert file_conn.execute("PRAGMA freelist_count").fetchone()[0] == 0
-        assert size_after < size_before
-        assert store.schema_version(file_conn) == store.SCHEMA_VERSION
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        assert conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2  # INCREMENTAL
+        assert conn.execute("PRAGMA freelist_count").fetchone()[0] == 0
+        assert paths.db_path.stat().st_size < size_before
+        assert store.schema_version(conn) == store.SCHEMA_VERSION
     finally:
-        file_conn.close()
+        conn.close()
 
 
 # --- 2. query.py: single-query overrides, callers/callees file, FTS, hybrid -
