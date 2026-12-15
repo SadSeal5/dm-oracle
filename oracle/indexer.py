@@ -423,6 +423,16 @@ def run_index(
         if previous is not None and not force:
             raise store.SchemaMismatch(previous, store.SCHEMA_VERSION)
 
+        # One write transaction covers the schema, every file write, dedupe and
+        # call resolution (see ARCHITECTURE "Index consistency"): WAL readers
+        # keep the last complete index until it commits, and a failure rolls
+        # back to that index. BEGIN IMMEDIATE takes the writer lock up front.
+        store.prepare_writer(conn)
+        conn.execute("BEGIN IMMEDIATE")
+    except BaseException:
+        conn.close()
+        raise
+    try:
         stored = _stored_defines(conn)
         if isinstance(defines, str):  # "keep"
             defines = stored
@@ -432,7 +442,7 @@ def run_index(
         if force:
             store.reset(conn)
         else:
-            store.init_schema(conn)
+            store.create_schema(conn)
         store.set_meta(conn, "preprocess_defines", json.dumps(defines) if defines is not None else "off")
 
         existing = _existing_files(conn)
@@ -456,92 +466,96 @@ def run_index(
         if jobs is None:
             jobs = _default_jobs()
 
-        with store.transaction(conn):
-            if full_build:
-                # Skip per-symbol trigram writes; the index is rebuilt once
-                # at the end of this transaction.
-                store.suspend_path_trigram(conn)
+        if full_build:
+            # Skip per-symbol trigram writes; the index is rebuilt once at the
+            # end of this transaction, after dedupe dropped repeated types.
+            store.suspend_path_trigram(conn)
 
-            # Decide what to parse: stat every file, read and hash only those
-            # whose fingerprint changed.
-            todo: list[tuple[Path, str, os.stat_result, str, sqlite3.Row | None, bytes]] = []
-            for path in files:
-                rel = path.relative_to(paths.root).as_posix()
-                seen_paths.add(rel)
-                prev = existing.get(rel)
+        # Decide what to parse: stat every file, read and hash only those
+        # whose fingerprint changed.
+        todo: list[tuple[Path, str, os.stat_result, str, sqlite3.Row | None, bytes]] = []
+        for path in files:
+            rel = path.relative_to(paths.root).as_posix()
+            seen_paths.add(rel)
+            prev = existing.get(rel)
 
-                try:
-                    stat = path.stat()
-                except OSError as exc:
-                    report.files_failed += 1
-                    report.errors.append((rel, f"read error: {exc}"))
-                    continue
+            try:
+                stat = path.stat()
+            except OSError as exc:
+                report.files_failed += 1
+                report.errors.append((rel, f"read error: {exc}"))
+                continue
 
-                # Fast path: the mtime+size fingerprint matches, so the content
-                # cannot have changed since it was indexed — no read, no parse.
-                if prev is not None and not force and _fingerprint_matches(prev, stat):
-                    report.files_skipped += 1
-                    continue
+            # Fast path: the mtime+size fingerprint matches, so the content
+            # cannot have changed since it was indexed — no read, no parse.
+            if prev is not None and not force and _fingerprint_matches(prev, stat):
+                report.files_skipped += 1
+                continue
 
-                try:
-                    data = path.read_bytes()
-                    digest = _sha1(data)
-                except OSError as exc:
-                    report.files_failed += 1
-                    report.errors.append((rel, f"read error: {exc}"))
-                    continue
+            try:
+                data = path.read_bytes()
+                digest = _sha1(data)
+            except OSError as exc:
+                report.files_failed += 1
+                report.errors.append((rel, f"read error: {exc}"))
+                continue
 
-                if prev is not None and not force and prev["sha1"] == digest:
-                    # Touched but not modified (git checkout, branch switch):
-                    # refresh the fingerprint so the fast path hits next time.
-                    conn.execute(
-                        "UPDATE files SET mtime = ?, size = ? WHERE id = ?",
-                        (stat.st_mtime, stat.st_size, int(prev["id"])),
-                    )
-                    report.files_skipped += 1
-                    continue
+            if prev is not None and not force and prev["sha1"] == digest:
+                # Touched but not modified (git checkout, branch switch):
+                # refresh the fingerprint so the fast path hits next time.
+                conn.execute(
+                    "UPDATE files SET mtime = ?, size = ? WHERE id = ?",
+                    (stat.st_mtime, stat.st_size, int(prev["id"])),
+                )
+                report.files_skipped += 1
+                continue
 
-                todo.append((path, rel, stat, digest, prev, data))
+            todo.append((path, rel, stat, digest, prev, data))
 
-            # The parser pool (if any) forks before the progress display starts
-            # its refresh thread.
-            with _parser(len(todo), jobs, defines) as parse, progress:
-                task = progress.add_task("files", total=len(todo))
-                parsed_files = parse((data, rel) for _path, rel, _stat, _digest, _prev, data in todo)
-                for (path, rel, stat, digest, prev, data), parsed in zip(todo, parsed_files):
-                    _index_one(
-                        conn, paths, path, rel, stat, digest, prev, report,
-                        data=data, defines=defines, parsed=parsed,
-                    )
-                    progress.advance(task)
+        # The parser pool (if any) forks before the progress display starts
+        # its refresh thread.
+        with _parser(len(todo), jobs, defines) as parse, progress:
+            task = progress.add_task("files", total=len(todo))
+            parsed_files = parse((data, rel) for _path, rel, _stat, _digest, _prev, data in todo)
+            for (path, rel, stat, digest, prev, data), parsed in zip(todo, parsed_files):
+                _index_one(
+                    conn, paths, path, rel, stat, digest, prev, report,
+                    data=data, defines=defines, parsed=parsed,
+                )
+                progress.advance(task)
 
-            # Drop files that disappeared from disk.
-            for rel, row in existing.items():
-                if rel not in seen_paths:
-                    _forget_file(conn, int(row["id"]), rel, report)
-                    report.files_removed += 1
-            _reindex_declarers(conn, paths, report, defines=defines)
+        # Drop files that disappeared from disk.
+        for rel, row in existing.items():
+            if rel not in seen_paths:
+                _forget_file(conn, int(row["id"]), rel, report)
+                report.files_removed += 1
+        _reindex_declarers(conn, paths, report, defines=defines)
 
-            if report.files_indexed or report.files_removed or force:
-                store.set_meta(conn, "needs_resolve", "1")
-                store.set_meta(conn, "embeddings_dirty", "1")
-            if full_build:
-                # Same transaction as the suspend and the symbol writes: a
-                # failed build rolls the dropped triggers back with the rows.
-                store.resume_path_trigram(conn)
-
+        if report.files_indexed or report.files_removed or force:
+            store.set_meta(conn, "embeddings_dirty", "1")
         _dedupe(conn)
-        conn.commit()
+        if full_build:
+            # Same transaction as the suspend and the symbol writes: a failed
+            # build rolls the dropped triggers back with the rows.
+            store.resume_path_trigram(conn)
         # `report.symbols`/`report.calls` counted rows written this run, before
         # dedupe collapsed repeated type declarations. Report index totals instead.
         totals = store.stats(conn)
         report.symbols = totals["symbols"]
         report.calls = totals["calls"]
-        report.resolutions = resolve_all(conn)
+        report.resolutions = resolve_all(conn, commit=False)
+        # Clears a marker left by an older build that resolved after its commit.
         store.set_meta(conn, "needs_resolve", "0")
         store.set_meta(conn, "indexed_at", str(int(time.time())))
         store.set_meta(conn, "root", str(paths.root))
         conn.commit()
+        if force:
+            # A rebuild of a smaller tree leaves the dropped tables' surplus
+            # pages free; the old reset VACUUMed them away before the build.
+            store.release_free_pages(conn)
+    except BaseException:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -560,12 +574,13 @@ def ensure_fresh(paths: RepoPaths, quiet: bool = True) -> IndexReport | None:
     preserves both mtime and size is invisible to the fingerprint — see
     `_fingerprint_matches`.)
 
-    Durability: a ``needs_resolve`` marker is committed *before* the file
-    writes and cleared only after `resolve_all` commits, so a crash in between
-    is retried on the next call instead of leaving a half-resolved index that
-    the fingerprint fast path would trust forever. Re-indexed files get new
-    symbol ids, so `embeddings_dirty` is set as well and semantic search pauses
-    until `oracle embed` re-runs.
+    Consistency: the file writes, dedupe and call resolution commit as one
+    transaction, so a concurrent reader never sees duplicate type rows or
+    unresolved call edges, and a crash rolls back to the previous index (whose
+    stale fingerprints make the next call retry). A ``needs_resolve`` marker
+    left by an older build that committed before resolving is honoured and
+    cleared. Re-indexed files get new symbol ids, so `embeddings_dirty` is set
+    as well and semantic search pauses until `oracle embed` re-runs.
     """
     if not paths.db_path.exists():
         raise FileNotFoundError(f"no index at {paths.db_path}; run `oracle index` first")
@@ -630,54 +645,52 @@ def ensure_fresh(paths: RepoPaths, quiet: bool = True) -> IndexReport | None:
         # Close any implicit read transaction before acquiring the writer lock.
         conn.commit()
 
-        if fingerprint_updates or changed or removed:
-            # Take the writer lock up front so the re-check below and the write
-            # are atomic against a concurrent ensure_fresh.
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                for mtime, size, rel, digest in fingerprint_updates:
-                    conn.execute(
-                        "UPDATE files SET mtime = ?, size = ? WHERE path = ? AND sha1 = ?",
-                        (mtime, size, rel, digest),
-                    )
-                for path, rel, stat, digest, data in changed:
-                    row = conn.execute(
-                        "SELECT id, sha1 FROM files WHERE path = ?", (rel,)
-                    ).fetchone()
-                    if row is not None and row["sha1"] == digest:
-                        # Another process indexed this exact content between
-                        # our walk and the lock; keep its rows.
-                        continue
-                    _index_one(
-                        conn, paths, path, rel, stat, digest, row, report, data=data, defines=defines
-                    )
-                for rel in removed:
-                    row = conn.execute(
-                        "SELECT id FROM files WHERE path = ?", (rel,)
-                    ).fetchone()
-                    if row is not None:
-                        _forget_file(conn, int(row["id"]), rel, report)
-                        report.files_removed += 1
-                _reindex_declarers(conn, paths, report)
-                if report.files_indexed or report.files_removed:
-                    # Durable markers committed with the file writes: a crash
-                    # before resolve_all completes is retried on the next call.
-                    store.set_meta(conn, "needs_resolve", "1")
-                    store.set_meta(conn, "embeddings_dirty", "1")
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
+        # Take the writer lock up front so the re-check below and the write
+        # are atomic against a concurrent ensure_fresh. File writes, dedupe and
+        # resolution share this one transaction: a reader sees the old index
+        # or the new one, never the rows in between, and a failure rolls back.
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for mtime, size, rel, digest in fingerprint_updates:
+                conn.execute(
+                    "UPDATE files SET mtime = ?, size = ? WHERE path = ? AND sha1 = ?",
+                    (mtime, size, rel, digest),
+                )
+            for path, rel, stat, digest, data in changed:
+                row = conn.execute(
+                    "SELECT id, sha1 FROM files WHERE path = ?", (rel,)
+                ).fetchone()
+                if row is not None and row["sha1"] == digest:
+                    # Another process indexed this exact content between
+                    # our walk and the lock; keep its rows.
+                    continue
+                _index_one(
+                    conn, paths, path, rel, stat, digest, row, report, data=data, defines=defines
+                )
+            for rel in removed:
+                row = conn.execute(
+                    "SELECT id FROM files WHERE path = ?", (rel,)
+                ).fetchone()
+                if row is not None:
+                    _forget_file(conn, int(row["id"]), rel, report)
+                    report.files_removed += 1
+            _reindex_declarers(conn, paths, report)
+            if report.files_indexed or report.files_removed:
+                store.set_meta(conn, "embeddings_dirty", "1")
 
-        _dedupe(conn)
-        totals = store.stats(conn)
-        report.symbols = totals["symbols"]
-        report.calls = totals["calls"]
-        report.files_seen = len(seen) + len(removed)
-        report.resolutions = resolve_all(conn)
-        store.set_meta(conn, "needs_resolve", "0")
-        store.set_meta(conn, "indexed_at", str(int(time.time())))
-        conn.commit()
+            _dedupe(conn)
+            totals = store.stats(conn)
+            report.symbols = totals["symbols"]
+            report.calls = totals["calls"]
+            report.files_seen = len(seen) + len(removed)
+            report.resolutions = resolve_all(conn, commit=False)
+            # Clears a marker left by an older build that resolved after its commit.
+            store.set_meta(conn, "needs_resolve", "0")
+            store.set_meta(conn, "indexed_at", str(int(time.time())))
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
     finally:
         conn.close()
 
