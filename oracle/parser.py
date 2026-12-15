@@ -61,6 +61,12 @@ PROC_SEGMENT = "proc"
 VAR_SEGMENT = "var"
 VERB_SEGMENT = "verb"
 
+# The body of a top-level macro call (`ADMIN_VERB(...)` and its indented
+# lines) is indexed as a provisional proc under this prefix and flag until the
+# resolver knows which proc the macro declares (see `_record_macro_body`).
+MACRO_BODY_PREFIX = "/__macro__/"
+MACRO_BODY_FLAG = "macro"
+
 
 def language() -> Language:
     global _LANGUAGE
@@ -705,6 +711,8 @@ def _walk(
             block = _first_child_of_type(child, {"block"})
             if current_type is None and not in_proc:
                 _record_macro_call(child, block, source, out)
+                if block is not None and block.named_child_count:
+                    _record_macro_body(child, block, source, out, proc_paths, lines)
             if block is not None:
                 # The body behaves like a proc body: bare vars and assignments
                 # there belong to the macro expansion, not to the enclosing
@@ -850,6 +858,63 @@ def _record_macro_call(node: Node, block: Node | None, source: bytes, out: Parse
     out.macro_calls.append(
         (_text(name_node, source), args, node.start_point[0] + 1, ",".join(body_vars))
     )
+
+
+def macro_body_path(name: str, line: int) -> str:
+    """The provisional path of the macro body that starts on *line*."""
+    return f"{MACRO_BODY_PREFIX}{name}/{line}"
+
+
+def _record_macro_body(
+    node: Node,
+    block: Node,
+    source: bytes,
+    out: ParsedFile,
+    proc_paths: dict[int, str],
+    lines: list[str],
+) -> None:
+    """Index the indented body of a top-level macro call as a provisional proc.
+
+    `ADMIN_VERB(game_panel, ...)` expands to a proc header and the indented
+    lines below it are that proc's body, but which proc it is depends on a
+    `#define` that usually lives in another file. The body is recorded here
+    under a provisional path (flag `macro`) so its calls, locals and
+    narrowings have an owner; once the whole index is known, the resolver
+    expands the macro and either renames the symbol to the proc the expansion
+    declares or drops it (`resolve.materialize_macro_procs`).
+    """
+    name_node = _first_child_of_type(node, {"identifier"})
+    if name_node is None or _first_child_of_type(node, {"argument_list"}) is None:
+        return
+    name = _text(name_node, source)
+    line = node.start_point[0] + 1
+    path = macro_body_path(name, line)
+    body_text = _text(block, source)
+    head = source[node.start_byte:block.start_byte].decode("utf-8", "replace")
+    symbol = ParsedSymbol(
+        kind="proc",
+        path=path,
+        name=name,
+        parent=None,
+        # The invocation as written: it carries the verb's name, description
+        # and category, which is what someone searching for it types.
+        signature=re.sub(r"\s+", " ", head).strip()[:240],
+        start_line=line,
+        end_line=block.end_point[0] + 1,
+        start_byte=node.start_byte,
+        end_byte=block.end_byte,
+        flags=MACRO_BODY_FLAG,
+        doc=_doc_comment(source, line, lines),
+        body=body_text,
+        node=node,
+    )
+    symbol.body_hash = hashlib.sha1(body_text.encode("utf-8", "replace")).hexdigest()
+    out.symbols.append(symbol)
+    # Keyed by the block, not the call: a call at byte 0 of the file would
+    # share its start with the root node and claim every call in the file.
+    proc_paths[block.start_byte] = path
+    out.locals.extend(_extract_locals(block, source, path))
+    out.narrowings.extend(_extract_narrowings(block, source, path))
 
 
 def _type_own_end(node: Node) -> Node | None:

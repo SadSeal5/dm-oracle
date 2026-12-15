@@ -26,7 +26,7 @@ from rich.progress import (
 from . import store
 from .config import RepoPaths, iter_dm_files
 from .parser import ParsedFile, parse_file, parse_source
-from .resolve import resolve_all
+from .resolve import materialize_macro_procs, resolve_all
 
 console = Console()
 
@@ -531,6 +531,8 @@ def run_index(
                 store.resume_path_trigram(conn)
 
         _dedupe(conn)
+        # Before the totals: provisional macro bodies become procs or go away.
+        materialize_macro_procs(conn)
         conn.commit()
         # `report.symbols`/`report.calls` counted rows written this run, before
         # dedupe collapsed repeated type declarations. Report index totals instead.

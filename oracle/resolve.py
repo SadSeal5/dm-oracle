@@ -21,7 +21,13 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from . import store
-from .parser import VAR_MODIFIERS, _split_args
+from .parser import (
+    MACRO_BODY_FLAG,
+    MACRO_BODY_PREFIX,
+    VAR_MODIFIERS,
+    _split_args,
+    parse_source,
+)
 
 # DreamMaker engine builtins that look like proc calls.
 # DM identifiers are case-sensitive, so keep exact engine spellings.
@@ -529,7 +535,10 @@ class Resolver:
         return None
 
 
-_MACRO_PARAMS = re.compile(r"^\(\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)?\s*\)\s*(.*)$", re.S)
+# `(a, b) body`; the last parameter may be variadic (`args...` or `...`).
+_MACRO_PARAMS = re.compile(
+    r"^\(\s*((?:[A-Za-z_]\w*\s*,\s*)*(?:[A-Za-z_]\w*(?:\s*\.\.\.)?|\.\.\.))?\s*\)\s*(.*)$", re.S
+)
 _IDENT = re.compile(r"[A-Za-z_]\w*")
 _INVOCATION = re.compile(r"(?<![\w/])([A-Za-z_]\w*)\s*\(")
 _PASTE = re.compile(r"\s*##\s*")
@@ -537,34 +546,44 @@ _VAR_IN_EXPANSION = re.compile(r"(?<![\w])var((?:/\w+)+)")
 _PATH_BEFORE = re.compile(r"((?:/\w+)+)/$")
 _TRAILING_TYPE_PATH = re.compile(r"(?:^|[\s;}])((?:/\w+)+)\s*$")
 _MAX_EXPANSION_DEPTH = 8
+# A proc header with no body: `/type/path/name(` up to the matching paren.
+_PROC_HEADER = re.compile(r"^(?:/\w+)+\s*\(")
 
 
 class _MacroTable:
     """Just enough of the C preprocessor to expand declaration macros.
 
     Function-like ``#define`` bodies are stored as ``(X, Y) body``. Expansion
-    substitutes the parameters, pastes ``##`` and expands nested invocations
-    of other function-like macros, up to a fixed depth. Anything it cannot
-    match (wrong arity, variadic macros) is left as text: the result is only
-    scanned for ``var/`` declarations, so an unexpanded call costs nothing.
+    substitutes the parameters (a variadic last one, ``args...``, takes the
+    remaining arguments), pastes ``##`` and expands nested invocations of
+    other function-like macros, up to a fixed depth. Anything it cannot match
+    (wrong arity) is left as text: the result is only scanned for
+    declarations, so an unexpanded call costs nothing.
     """
 
     def __init__(self, define_rows: list[sqlite3.Row]) -> None:
-        self.functions: dict[str, tuple[list[str], str]] = {}
+        self.functions: dict[str, tuple[list[str], str, bool]] = {}
         for row in define_rows:
             value = row["value"] or ""
             match = _MACRO_PARAMS.match(value)
             if match is None or row["name"] in self.functions:
                 continue
             params = [p.strip() for p in (match.group(1) or "").split(",") if p.strip()]
-            self.functions[row["name"]] = (params, match.group(2))
+            variadic = bool(params) and params[-1].endswith("...")
+            if variadic:
+                params[-1] = params[-1][:-3].strip() or "__VA_ARGS__"
+            self.functions[row["name"]] = (params, match.group(2), variadic)
 
     def expand(self, name: str, args: str, depth: int = 0, active: frozenset[str] = frozenset()) -> str | None:
         macro = self.functions.get(name)
         if macro is None or depth > _MAX_EXPANSION_DEPTH or name in active:
             return None
-        params, body = macro
+        params, body, variadic = macro
         values = _split_args(f"({args})") if args.strip() else []
+        if variadic and len(values) >= len(params) - 1:
+            # The variadic parameter takes the rest, commas included.
+            rest = values[len(params) - 1:]
+            values = values[:len(params) - 1] + [", ".join(v for v in rest if v)]
         if len(values) != len(params):
             return None
         mapping = dict(zip(params, values))
@@ -655,8 +674,192 @@ def _declared_type(signature: str | None, name: str) -> str | None:
     return "/" + "/".join(parts)
 
 
+@dataclass(frozen=True)
+class MacroProc:
+    """The proc that a macro invocation declares, as the parser would index it."""
+
+    kind: str
+    path: str
+    name: str
+    parent: str | None
+    params: tuple[tuple[str, str | None, int], ...]
+
+
+def _trailing_proc_header(expanded: str) -> str | None:
+    """The proc header an expansion ends with, if it ends with one.
+
+    ``ADMIN_VERB(game_panel, ...)`` expands to a type block, a verb with a
+    braced body and finally ``/datum/admin_verb/game_panel/__avd_do_verb(client/user,
+    list/structured_args)`` with no body: the macro's indented lines are that
+    proc's body. Only text after the last top-level ``;`` or ``}`` counts, so
+    a macro that ends in a braced proc or a type path declares nothing here.
+    """
+    depth = 0
+    quote: str | None = None
+    start = 0
+    index = 0
+    while index < len(expanded):
+        char = expanded[index]
+        if quote is not None:
+            if char == "\\":
+                index += 1
+            elif char == quote:
+                quote = None
+        elif char in {'"', "'"}:
+            quote = char
+        elif char in "({[":
+            depth += 1
+        elif char in ")}]":
+            depth = max(0, depth - 1)
+            if char == "}" and depth == 0:
+                start = index + 1
+        elif char == ";" and depth == 0:
+            start = index + 1
+        index += 1
+    tail = expanded[start:].strip()
+    match = _PROC_HEADER.match(tail)
+    if match is None or _matching_paren(tail, match.end() - 1) != len(tail) - 1:
+        return None
+    return tail
+
+
+class MacroProcs:
+    """Which proc a top-level macro invocation with an indented body declares.
+
+    The expansion comes from the indexed ``#define`` bodies; the header it ends
+    with is run through the parser so the path, kind and params are exactly
+    what an ordinary declaration of that proc would get
+    (``/datum/admin_verb/x/__avd_do_verb(client/user)`` becomes
+    ``/datum/admin_verb/x/proc/__avd_do_verb`` with ``user`` a ``/client``).
+    """
+
+    def __init__(self, define_rows: list[sqlite3.Row]) -> None:
+        self.macros = _MacroTable(define_rows)
+        self._cache: dict[tuple[str, str], MacroProc | None] = {}
+
+    @classmethod
+    def from_index(cls, conn: sqlite3.Connection) -> MacroProcs:
+        return cls(conn.execute("SELECT name, value FROM defines ORDER BY id").fetchall())
+
+    def target(self, name: str, args: str) -> MacroProc | None:
+        key = (name, args)
+        if key not in self._cache:
+            self._cache[key] = self._target(name, args)
+        return self._cache[key]
+
+    def _target(self, name: str, args: str) -> MacroProc | None:
+        expanded = self.macros.expand(name, args)
+        header = _trailing_proc_header(expanded) if expanded else None
+        if header is None:
+            return None
+        parsed = parse_source(f"{header}\n\treturn\n".encode("utf-8", "replace"), "<macro>")
+        procs = [s for s in parsed.symbols if s.kind in ("proc", "verb")]
+        if len(procs) != 1 or procs[0].path.startswith(MACRO_BODY_PREFIX):
+            return None
+        proc = procs[0]
+        params = tuple(
+            (pname, ptype, position)
+            for proc_path, pname, ptype, position in parsed.params
+            if proc_path == proc.path
+        )
+        return MacroProc(proc.kind, proc.path, proc.name, proc.parent, params)
+
+
+def materialize_macro_procs(conn: sqlite3.Connection) -> dict[str, int]:
+    """Give each macro body the proc its macro declares, or drop it.
+
+    The parser indexes the indented body of a top-level macro call under a
+    provisional path (``/__macro__/NAME/LINE``, flag ``macro``), so the calls,
+    locals and narrowings inside it already have an owner. Which proc it is
+    depends on ``#define`` bodies from other files, so it is decided here,
+    over the whole index, on every resolve: a changed ``#define`` renames the
+    procs again. A body whose macro does not end in a proc header
+    (``SUBSYSTEM_DEF``, ``GLOBAL_LIST_INIT``, an unknown macro) is dropped and
+    its calls lose their caller, as before.
+    """
+    rows = conn.execute(
+        "SELECT id, file_id, path, kind, start_line, end_line FROM symbols WHERE flags = ?",
+        (MACRO_BODY_FLAG,),
+    ).fetchall()
+    stats = {"macro_procs": 0, "macro_renamed": 0, "macro_dropped": 0}
+    if not rows:
+        return stats
+    invocations: dict[tuple[int, int], tuple[str, str]] = {}
+    for row in conn.execute("SELECT file_id, line, name, args FROM macro_calls ORDER BY id DESC"):
+        invocations[(int(row["file_id"]), int(row["line"]))] = (row["name"], row["args"])
+    procs = MacroProcs.from_index(conn)
+    has_trigram_trigger = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?",
+        (store.PATH_TRIGRAM_TRIGGER_NAMES[0],),
+    ).fetchone() is not None
+
+    for row in rows:
+        symbol_id, file_id, old = int(row["id"]), int(row["file_id"]), row["path"]
+        lines = (int(row["start_line"]), int(row["end_line"]))
+        invocation = invocations.get((file_id, lines[0]))
+        target = procs.target(*invocation) if invocation else None
+        if target is None:
+            _drop_macro_body(conn, symbol_id, file_id, old)
+            stats["macro_dropped"] += 1
+            continue
+        stats["macro_procs"] += 1
+        if target.path == old and target.kind == row["kind"]:
+            continue
+        stats["macro_renamed"] += 1
+        conn.execute(
+            "UPDATE symbols SET kind = ?, path = ?, name = ?, parent = ? WHERE id = ?",
+            (target.kind, target.path, target.name, target.parent, symbol_id),
+        )
+        if has_trigram_trigger:
+            # The trigram index follows inserts and deletes only.
+            conn.execute(
+                "INSERT INTO symbols_path_tri(symbols_path_tri, rowid, path) VALUES ('delete', ?, ?)",
+                (symbol_id, old),
+            )
+            conn.execute(
+                "INSERT INTO symbols_path_tri(rowid, path) VALUES (?, ?)", (symbol_id, target.path)
+            )
+        fts = conn.execute(
+            "SELECT signature, doc, body FROM symbols_fts WHERE rowid = ?", (symbol_id,)
+        ).fetchone()
+        if fts is not None:
+            conn.execute("DELETE FROM symbols_fts WHERE rowid = ?", (symbol_id,))
+            store.insert_fts(
+                conn, symbol_id, target.path, target.name, fts["signature"], fts["doc"], fts["body"]
+            )
+        conn.execute("DELETE FROM params WHERE file_id = ? AND proc_path = ?", (file_id, old))
+        store.insert_params(
+            conn, file_id, [(target.path, pname, ptype, pos) for pname, ptype, pos in target.params]
+        )
+        conn.execute(
+            "UPDATE locals SET proc_path = ? WHERE file_id = ? AND proc_path = ? "
+            "AND line BETWEEN ? AND ?",
+            (target.path, file_id, old, *lines),
+        )
+        conn.execute(
+            "UPDATE narrowings SET proc_path = ? WHERE file_id = ? AND proc_path = ? "
+            "AND start_line BETWEEN ? AND ?",
+            (target.path, file_id, old, *lines),
+        )
+    if stats["macro_renamed"] or stats["macro_dropped"]:
+        store.set_meta(conn, "embeddings_dirty", "1")
+    return stats
+
+
+def _drop_macro_body(conn: sqlite3.Connection, symbol_id: int, file_id: int, path: str) -> None:
+    # Calls and signals cascade with their caller symbol: detach them first,
+    # so the body's calls stay in the graph as they were before it was indexed.
+    conn.execute("UPDATE calls SET caller_symbol_id = NULL WHERE caller_symbol_id = ?", (symbol_id,))
+    conn.execute("UPDATE signals SET caller_symbol_id = NULL WHERE caller_symbol_id = ?", (symbol_id,))
+    for table in ("params", "locals", "narrowings"):
+        conn.execute(f"DELETE FROM {table} WHERE file_id = ? AND proc_path = ?", (file_id, path))
+    conn.execute("DELETE FROM symbols_fts WHERE rowid = ?", (symbol_id,))
+    conn.execute("DELETE FROM symbols WHERE id = ?", (symbol_id,))
+
+
 def resolve_all(conn: sqlite3.Connection) -> dict[str, int]:
     """Resolve every stored call edge. Returns counts by resolution kind."""
+    materialize_macro_procs(conn)
     resolver = Resolver(conn)
     # Synthetic signal edges (emission → handler) are derived from the whole
     # index; drop and rebuild them so repeated passes stay idempotent.

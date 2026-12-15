@@ -187,6 +187,53 @@ indented body, so the typed vars declared there become vars of that type.
 Before this, the 3,000+ `SSfoo.bar()` and `GLOB.x.bar()` calls on tgstation
 were name-only guesses (`virtual`/`ambiguous`).
 
+### Procs declared by macros
+
+tgstation writes its verbs as a macro call followed by an indented body:
+
+```
+ADMIN_VERB(game_panel, R_ADMIN, "Game Panel", "Look at the state of the game.", ADMIN_CATEGORY_GAME)
+	user.holder.Game()
+```
+
+`ADMIN_VERB` expands (through `_ADMIN_VERB`) to a `/datum/admin_verb/game_panel`
+block, a `/client/proc/__avd_game_panel()` verb with a braced body, and finally
+the bodiless header `/datum/admin_verb/game_panel/__avd_do_verb(client/user,
+list/structured_args)`: the indented lines are that proc's body. `GAME_VERB(/mob,
+x, ...)` likewise ends in `/mob/proc/__gvb_x(list/structured_args)`.
+
+The parser cannot know this, because the `#define` usually lives in another
+file. It indexes the body of every top-level macro call that has one as a
+provisional proc, `/__macro__/NAME/LINE` with flag `macro`
+(`parser._record_macro_body`), so the calls, locals and `istype` narrowings
+inside it get an owner. Before any resolution, `materialize_macro_procs`
+expands each invocation with the indexed `#define` bodies (the same expander
+as the globals above, which also takes a variadic last parameter,
+`verb_args...`) and keeps what follows the expansion's last top-level `;` or
+`}`. When that tail is a proc header with no body, it is run through the parser
+so the symbol gets exactly the path, kind, owner and params an ordinary
+declaration of that proc would: `/datum/admin_verb/game_panel/proc/__avd_do_verb`,
+with `user` a `/client`. The symbol keeps the invocation as its signature
+(`ADMIN_VERB(game_panel, R_ADMIN, "Game Panel", …)`) and the comment above the
+call as its doc, so the verb's name and description are searchable. A body
+whose macro ends in anything else (`SUBSYSTEM_DEF`, `GLOBAL_LIST_INIT`, an
+unknown macro) is dropped, and its calls go back to having no caller.
+Nothing about `ADMIN_VERB` or `GAME_VERB` is hard-coded.
+
+This runs over the whole index on every resolve, so editing the `#define`
+renames the procs on the next refresh. `ci` names a removed macro body the
+same way, from the old file's text.
+
+On tgstation 461 bodies become procs (`ADMIN_VERB` 278, `GAME_VERB` 47,
+`GAME_VERB_HIDDEN` 28, `GAME_VERB_DESC` 24, `ADMIN_VERB_ONLY_CONTEXT_MENU` 18,
+`GAME_VERB_SRC` 16, `GAME_VERB_PROC` 13, `GAME_VERB_PROC_DESC` 12, and nine
+more macros with 25 between them). Their 4,116 calls had no caller and now
+have one. Inside those bodies, receivers are typed by the injected params
+(`user`) and by the owner type, so the guessed rows there (`virtual`,
+`ambiguous`, `unresolved`, `file-local`, `unique`) went from 531 to 62. Over
+the whole index they went from 2,258 to 1,786. A full build takes about 1.3 s
+longer.
+
 `..()` in a proc that no ancestor in the code defines is the engine's own proc
 when the name is one (`/datum/New`, `/atom/Click`, `/atom/movable/Move`, …);
 those are `builtin`. The engine set answers `..()` only: a member call
@@ -261,10 +308,16 @@ Scoring (lower is better). Each weight is a `RANK_*` constant in `query.py`:
               not for an exact name)                              RANK_FTS_STEP
 -80           kind == proc                                        RANK_PROC
   0           kind == type
-+20           kind is var or verb                                 RANK_OTHER_KIND
++20           kind is var or verb, or a proc declared by a macro  RANK_OTHER_KIND
 -30           name is one of the query tokens (not exact)         RANK_NAME_TOKEN
 +0.05·len     per character of path                               RANK_LENGTH
 ```
+
+A proc declared by a macro (§4, flag `macro`) ranks with the other kinds. Its
+name is generated (278 tgstation procs are named `__avd_do_verb`), and the
+boilerplate words in its path matched questions about other things: ranked as
+a proc, `/mob/dead/observer/proc/__gvb_do_not_resuscitate` came ahead of
+`/mob/living/proc/revive` for "resuscitate and revive a dead mob".
 
 `RANK_FTS_TOP` went from 40 to 80 over two changes, measured on the
 hand-written sets (`evals/ss13.json`, `evals/ss13_dev.json`) and the three doc
@@ -446,6 +499,10 @@ Incremental runs keep the triggers, so edits and deletes stay in step.
 Schema v10 adds `macro_calls`: top-level macro invocations (`name`, argument
 text, line, typed vars of the indented body). The resolver expands them with
 the indexed `#define` bodies to find the globals they declare (§4).
+
+Schema v11 changes no table. The parser now indexes macro bodies as provisional
+procs (§4). A v10 index has none, and a refresh would add them only for the
+files it re-parses, so a v10 index is rebuilt.
 
 `run_index` first decides which files to parse (stat, then read and hash only
 what changed). With 64 or more to parse, it parses them in a fork-based
@@ -644,11 +701,17 @@ file.
 * Locals without an explicit type (`var/x = f()`) are not inferred, and a
   receiver chain through a proc call (`owner.get_bloodtype()?.foo()`) stops at
   the call.
-* Call sites inside macro bodies that are not procs (`ADMIN_VERB(...)`,
-  `GAME_VERB(...)` blocks) have no caller symbol, so their params and locals
-  are unknown. After the receiver-typing fixes this is the largest remaining
-  cause of guessed edges on tgstation: about half of the 1,031 `unresolved`,
-  391 `ambiguous` and 708 `virtual` rows.
+* Call sites in the body of a top-level macro that declares no proc have
+  no caller symbol. On tgstation these are mostly the initializers of
+  `GLOBAL_LIST_INIT(...)` (2,036 calls, 54 of them guessed) and the bodies of
+  `SUBSYSTEM_DEF`/`DEFINE_BITFIELD`. `GLOBAL_LIST_INIT` does declare a proc
+  (`InitGlobalX`), but the macro puts its argument inside that proc's braced
+  body, and only a bodiless trailing header is matched. Inside `ADMIN_VERB` and
+  `GAME_VERB` bodies (§4), locals declared by in-body macros
+  (`VERB_ARG_TYPED(target, ..., /mob)`) are not typed.
+* Macro-declared procs have no `/datum/admin_verb/x` type symbol and no
+  symbol for the braced verb of the expansion (`/client/proc/__avd_x`). The
+  owner's ancestors still come from its path.
 * A `var` block (`var` on its own line, names indented below) yields only its
   first var.
 * `new mat.sheet_type(loc)` with a type held in a var is recorded as an

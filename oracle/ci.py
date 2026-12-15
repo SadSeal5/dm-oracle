@@ -28,7 +28,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import query, store
-from .parser import parse_source
+from .parser import MACRO_BODY_FLAG, ParsedFile, ParsedSymbol, parse_source
+from .resolve import MacroProcs
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _DIFF_GIT = re.compile(r"^diff --git a/(.+?) b/(.+)$")
@@ -618,6 +619,7 @@ def removed_symbols(
     removed: list[RemovedSymbol] = []
     seen: set[str] = set()
     sources = old_sources or {}
+    macro_procs: MacroProcs | None = None
 
     for file_diff in diffs:
         text = sources.get(file_diff.path)
@@ -631,7 +633,9 @@ def removed_symbols(
         # Parse the old side with the same build defines the index used, or the
         # two sides would disagree about which branches exist.
         parsed = parse_source(text.encode("utf-8"), old_path, _index_defines(conn))
-        for symbol in parsed.symbols:
+        if any(symbol.flags == MACRO_BODY_FLAG for symbol in parsed.symbols):
+            macro_procs = macro_procs or MacroProcs.from_index(conn)
+        for symbol in _materialized(parsed, macro_procs):
             if symbol.kind not in _REMOVED_KINDS or symbol.path in seen:
                 continue
             seen.add(symbol.path)
@@ -663,6 +667,26 @@ def removed_symbols(
             conn, symbol, family=families.get(owner, set())
         )
     return removed
+
+
+def _materialized(parsed: ParsedFile, macro_procs: MacroProcs | None) -> list[ParsedSymbol]:
+    """The parsed symbols, with each macro body named as the index names it.
+
+    A removed `ADMIN_VERB(...)` body is the proc its macro declares; a body
+    whose macro declares none is not a symbol (see `materialize_macro_procs`).
+    """
+    invocations = {line: (name, args) for name, args, line, _vars in parsed.macro_calls}
+    symbols: list[ParsedSymbol] = []
+    for symbol in parsed.symbols:
+        if symbol.flags != MACRO_BODY_FLAG:
+            symbols.append(symbol)
+            continue
+        invocation = invocations.get(symbol.start_line)
+        target = macro_procs.target(*invocation) if macro_procs and invocation else None
+        if target is not None:
+            symbol.kind, symbol.path, symbol.name = target.kind, target.path, target.name
+            symbols.append(symbol)
+    return symbols
 
 
 def removed_impact(
