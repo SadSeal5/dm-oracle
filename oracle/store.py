@@ -551,7 +551,10 @@ def release_free_pages(conn: sqlite3.Connection) -> None:
     """
     try:
         if conn.execute("PRAGMA freelist_count").fetchone()[0]:
-            conn.execute("PRAGMA incremental_vacuum").fetchall()
+            # executescript steps the pragma to completion. With execute(),
+            # older SQLite (3.45, as bundled with Python 3.11 on CI) frees
+            # only one page per statement.
+            conn.executescript("PRAGMA incremental_vacuum;")
             conn.commit()
     except sqlite3.OperationalError:
         conn.rollback()
