@@ -403,6 +403,88 @@ def _pack_extra(
     return True
 
 
+# A base proc is packed when at least this many seed blocks override it: one
+# override is a hit like any other, several overrides of one proc mean the
+# query is about that proc, and its base definition states the contract they
+# all fill in.
+BASE_MIN_SHARED = 2
+# ...unless the name has more definitions than this. Such a base is a
+# framework hook (Initialize, Destroy, examine, attack_hand: hundreds to
+# thousands of definitions in tgstation) that two unrelated seeds share by
+# accident; its body says nothing about the query and costs 500+ tokens.
+BASE_MAX_DEFINITIONS = 50
+
+
+def _base_definition(conn: sqlite3.Connection, hit: query.SymbolHit) -> query.SymbolHit | None:
+    """The topmost ancestor's definition of an overridden proc, if any.
+
+    For ``/turf/open/floor/light/proc/break_tile`` that is
+    ``/turf/proc/break_tile``: the definition that states the contract every
+    override fills in. ``None`` when ``hit`` is not a proc or is itself the
+    base.
+    """
+    if hit.kind not in ("proc", "verb") or not hit.parent:
+        return None
+    ancestors = _owner_chain(conn, hit.parent)[1:]
+    if not ancestors:
+        return None
+    # One exact lookup for the whole chain: query.get_symbol falls back to a
+    # suffix LIKE scan for each path it does not find, and most ancestors
+    # define nothing of that name.
+    candidates = [f"{ancestor}/{hit.kind}/{hit.name}" for ancestor in ancestors]
+    placeholders = ",".join("?" for _ in candidates)
+    rows = conn.execute(
+        query._SYMBOL_SELECT
+        + f" WHERE s.path IN ({placeholders}) ORDER BY f.path, s.start_line",
+        candidates,
+    ).fetchall()
+    defined: dict[str, query.SymbolHit] = {}
+    for row in rows:
+        defined.setdefault(row["path"], query._row_to_hit(row))
+    for path in reversed(candidates):  # topmost first
+        if path in defined:
+            return defined[path]
+    return None
+
+
+def _definition_count(conn: sqlite3.Connection, name: str) -> int:
+    row = conn.execute(
+        "SELECT COUNT(*) FROM symbols WHERE name = ? AND kind IN ('proc', 'verb')",
+        (name,),
+    ).fetchone()
+    return int(row[0])
+
+
+def _pack_bases(
+    conn: sqlite3.Connection,
+    root: Path,
+    bundle: ContextBundle,
+    seen: set[str],
+    max_tokens: int,
+    cache: dict[str, list[str]],
+) -> None:
+    """Pack the base definition of a proc that several seeds override.
+
+    A query like "break a floor tile" seeds half a dozen ``break_tile``
+    overrides; the base ``/turf/proc/break_tile`` is what a developer needs
+    and is not a callee or caller of any of them unless one calls ``..()``.
+    """
+    packed = {block.symbol.path for block in bundle.blocks}
+    by_base: dict[str, tuple[query.SymbolHit, list[int]]] = {}
+    for number, block in enumerate(list(bundle.blocks), 1):
+        base = _base_definition(conn, block.symbol)
+        if base is None or base.path in packed:
+            continue
+        by_base.setdefault(base.path, (base, []))[1].append(number)
+    for base, numbers in by_base.values():
+        if len(numbers) < BASE_MIN_SHARED:
+            continue
+        if _definition_count(conn, base.name) > BASE_MAX_DEFINITIONS:
+            continue
+        reason = "base of " + ", ".join(f"#{number}" for number in numbers)
+        _add(bundle, root, base, reason, seen, max_tokens, cache)
+
+
 def build_query_context(
     conn: sqlite3.Connection,
     root: Path,
@@ -449,6 +531,9 @@ def build_query_context(
         _add(bundle, root, hit, "search hit", seen, pack_cap, cache)
 
     if expand:
+        # Bases first: a base shared by several seeds outranks any one
+        # seed's neighbours, and its own callers are worth expanding too.
+        _pack_bases(conn, root, bundle, seen, pack_cap, cache)
         # Reasons point at the seed's block number, not its path: the path is
         # already in the index once, and repeating it on every neighbour's
         # line costs more than the neighbour's heading.

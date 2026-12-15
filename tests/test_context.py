@@ -276,3 +276,94 @@ def test_neighbours_point_at_their_block_by_number(tmp_path: Path) -> None:
         re.fullmatch(r"(callee|caller) of #1|field of /[\w/]+", block.reason)
         for block in neighbours
     ), [block.reason for block in neighbours]
+
+
+BASE_SOURCE = (
+    "/turf\n"
+    "\tvar/broken = FALSE\n"
+    "\n"
+    "/turf/proc/break_tile()\n"
+    "\tbroken = TRUE\n"
+    "\n"
+    "/turf/open/floor/light/break_tile()\n"
+    "\t// Shatter the glass panel and kill the bulb.\n"
+    "\tbroken = TRUE\n"
+    "\tset_light(0)\n"
+    "\n"
+    "/turf/proc/set_light(level)\n"
+    "\treturn level\n"
+)
+
+CARPET_OVERRIDE = (
+    "\n"
+    "/turf/open/floor/carpet/break_tile()\n"
+    "\t// Shatter the carpet into scraps.\n"
+    "\tbroken = TRUE\n"
+    "\ticon_state = \"carpet-broken\"\n"
+)
+
+
+def _base_bundles(
+    tmp_path: Path, budgets: list[int], overrides: int = 2, **kwargs
+) -> list[context.ContextBundle]:
+    # The query matches the overrides' comments, not the base: only the
+    # overrides are search hits.
+    source = BASE_SOURCE + (CARPET_OVERRIDE if overrides == 2 else "")
+    (tmp_path / "code").mkdir(exist_ok=True)
+    (tmp_path / "code" / "floor.dm").write_text(source, encoding="utf-8")
+    paths = RepoPaths.discover(tmp_path)
+    run_index(paths, quiet=True)
+    conn = store.connect(paths.db_path)
+    try:
+        return [
+            context.build_query_context(conn, paths.root, "shatter", budget=budget, **kwargs)
+            for budget in budgets
+        ]
+    finally:
+        conn.close()
+
+
+def test_a_proc_two_seeds_override_brings_its_base(tmp_path: Path) -> None:
+    (bundle,) = _base_bundles(tmp_path, [24_000])
+    reasons = [(block.symbol.path, block.reason) for block in bundle.blocks]
+
+    seeds = [path for path, reason in reasons if reason == "search hit"]
+    assert sorted(seeds) == [
+        "/turf/open/floor/carpet/proc/break_tile",
+        "/turf/open/floor/light/proc/break_tile",
+    ]
+    # Right after the seeds, ahead of their callees, naming both overrides.
+    assert reasons[2] == ("/turf/proc/break_tile", "base of #1, #2")
+    assert "/turf/proc/set_light" in [path for path, _ in reasons[3:]]
+
+
+def test_one_override_does_not_bring_its_base(tmp_path: Path) -> None:
+    (bundle,) = _base_bundles(tmp_path, [24_000], overrides=1)
+    packed = [block.symbol.path for block in bundle.blocks]
+
+    assert "/turf/open/floor/light/proc/break_tile" in packed
+    assert "/turf/proc/break_tile" not in packed
+
+
+def test_a_framework_hook_base_is_not_packed(tmp_path: Path, monkeypatch) -> None:
+    # break_tile has three definitions here; a cap below that makes it a hook.
+    monkeypatch.setattr(context, "BASE_MAX_DEFINITIONS", 2)
+    (bundle,) = _base_bundles(tmp_path, [24_000])
+
+    assert "/turf/proc/break_tile" not in [block.symbol.path for block in bundle.blocks]
+
+
+def test_no_expand_packs_no_base(tmp_path: Path) -> None:
+    (bundle,) = _base_bundles(tmp_path, [24_000], expand=False)
+
+    assert all(block.reason == "search hit" for block in bundle.blocks)
+
+
+def test_base_blocks_respect_the_token_budget(tmp_path: Path) -> None:
+    (roomy,) = _base_bundles(tmp_path, [100_000])
+    assert any(block.reason.startswith("base of") for block in roomy.blocks)
+    first = roomy.header_tokens + roomy.blocks[0].tokens
+
+    budgets = list(range(first, roomy.tokens + 40, 5))
+    for budget, bundle in zip(budgets, _base_bundles(tmp_path, budgets)):
+        assert context.estimate_tokens(bundle.render()) <= bundle.tokens <= budget, budget

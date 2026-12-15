@@ -1233,7 +1233,7 @@ def context(
     text: str = typer.Argument(..., help="Natural-language or symbol query."),
     budget: int = typer.Option(24_000, "--budget", "-b", min=0, help="Approximate token budget."),
     seeds: int = typer.Option(6, "--seeds", min=0, help="Number of search hits to start from."),
-    no_expand: bool = typer.Option(False, "--no-expand", help="Do not follow call edges."),
+    no_expand: bool = typer.Option(False, "--no-expand", help="Do not follow call edges or pack shared base procs."),
     semantic: bool = typer.Option(False, "--semantic", "-s", help="Use vector search for seeds."),
     out: Path | None = typer.Option(None, "--out", "-o", help="Write the bundle to a file."),
 ) -> None:
