@@ -655,8 +655,12 @@ def _declared_type(signature: str | None, name: str) -> str | None:
     return "/" + "/".join(parts)
 
 
-def resolve_all(conn: sqlite3.Connection) -> dict[str, int]:
-    """Resolve every stored call edge. Returns counts by resolution kind."""
+def resolve_all(conn: sqlite3.Connection, commit: bool = True) -> dict[str, int]:
+    """Resolve every stored call edge. Returns counts by resolution kind.
+
+    The indexer passes ``commit=False`` so resolution lands in the same
+    transaction as the file writes it resolves.
+    """
     resolver = Resolver(conn)
     # Synthetic signal edges (emission → handler) are derived from the whole
     # index; drop and rebuild them so repeated passes stay idempotent.
@@ -686,7 +690,8 @@ def resolve_all(conn: sqlite3.Connection) -> dict[str, int]:
     conn.executemany("UPDATE calls SET callee_path = ?, resolution = ? WHERE id = ?", updates)
     linked = _link_signal_emissions(conn, resolver)
     counts["signal"] = counts.get("signal", 0) + linked
-    conn.commit()
+    if commit:
+        conn.commit()
     return dict(counts)
 
 

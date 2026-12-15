@@ -388,17 +388,15 @@ def test_multi_signal_list_and_global_proc_ref_deduplication(tmp_path: Path) -> 
 # --- 3. Indexer durability & concurrency --------------------------------------
 
 
-def test_run_index_commits_needs_resolve_before_resolve_all(
+def test_run_index_rolls_back_a_crash_in_resolve_all(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _write(
-        tmp_path,
-        "code/a.dm",
-        "/proc/helper()\n\treturn\n/mob/proc/go()\n\thelper()\n",
-    )
+    _write(tmp_path, "code/a.dm", "/proc/helper()\n\treturn\n")
     paths = RepoPaths.discover(tmp_path)
+    run_index(paths, quiet=True)
+    _write(tmp_path, "code/b.dm", "/mob/proc/go()\n\thelper()\n")
 
-    def boom(_conn):
+    def boom(_conn, **_kwargs):
         raise RuntimeError("simulated crash before resolve_all")
 
     monkeypatch.setattr(indexer, "resolve_all", boom)
@@ -407,8 +405,9 @@ def test_run_index_commits_needs_resolve_before_resolve_all(
 
     conn = store.connect(paths.db_path)
     try:
-        assert store.get_meta(conn, "needs_resolve") == "1"
-        assert store.get_meta(conn, "embeddings_dirty") == "1"
+        # Nothing of the failed run is visible: no marker, no unresolved edge.
+        assert store.get_meta(conn, "needs_resolve", "0") == "0"
+        assert conn.execute("SELECT COUNT(*) FROM files WHERE path = 'code/b.dm'").fetchone()[0] == 0
     finally:
         conn.close()
 
@@ -418,6 +417,7 @@ def test_run_index_commits_needs_resolve_before_resolve_all(
     conn = store.connect(paths.db_path)
     try:
         assert store.get_meta(conn, "needs_resolve") == "0"
+        assert store.get_meta(conn, "embeddings_dirty") == "1"
         row = conn.execute(
             "SELECT callee_path, resolution FROM calls WHERE callee_raw = 'helper'"
         ).fetchone()

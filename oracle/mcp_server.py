@@ -140,7 +140,9 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
                 f"rebuild it with `oracle -r {root} index --force`"
             )
         try:
-            store.ensure_complete(conn)
+            # One snapshot per tool call: a refresh that commits mid-call
+            # cannot mix two index generations into one answer.
+            store.begin_read(conn)
         except store.IndexIncomplete:
             conn.close()
             raise

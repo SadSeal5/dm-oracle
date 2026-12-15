@@ -35,7 +35,12 @@ def _paths(ctx: typer.Context) -> RepoPaths:
     return ctx.obj["paths"]
 
 
-def _conn(ctx: typer.Context):
+def _conn(ctx: typer.Context, snapshot: bool = True):
+    """Open the index for a command; *snapshot* pins one read snapshot.
+
+    Read commands get one consistent view even if `oracle index` commits
+    while they run. `embed` writes, so it opts out.
+    """
     paths = _paths(ctx)
     if not paths.db_path.exists():
         console.print(f"[red]no index at {paths.db_path}[/] — run [bold]oracle index[/] first")
@@ -55,7 +60,10 @@ def _conn(ctx: typer.Context):
         conn.close()
         raise typer.Exit(2)
     try:
-        store.ensure_complete(conn)
+        if snapshot:
+            store.begin_read(conn)
+        else:
+            store.ensure_complete(conn)
     except store.IndexIncomplete as exc:
         conn.close()
         console.print(f"[red]{exc}[/]")
@@ -93,7 +101,7 @@ def _other_conn(
         conn.close()
         raise store.SchemaMismatch(found, store.SCHEMA_VERSION)
     try:
-        store.ensure_complete(conn)
+        store.begin_read(conn)
     except store.IndexIncomplete:
         conn.close()
         raise
@@ -303,7 +311,7 @@ def embed(
     quiet: bool = typer.Option(False, "--quiet", "-q"),
 ) -> None:
     """Build local embeddings for semantic search."""
-    conn = _conn(ctx)
+    conn = _conn(ctx, snapshot=False)
     store.init_schema(conn)
     count = _semantic(
         embed_mod.build_embeddings,
