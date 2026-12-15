@@ -275,13 +275,31 @@ projectile"* → `/obj/projectile/proc/on_hit`.
 1. Seed from `find` (symbol-like query), `hybrid_search` (natural language), or
    `hybrid_semantic_search` with `--semantic`.
 2. Add each seed's source span.
-3. Expand one hop: callees first, then callers (capped).
-4. Dedupe by `path@file:line`.
-5. Stop when the estimated token budget is exhausted; count drops.
+3. Add shared base procs: for each seed proc, its topmost ancestor definition
+   (`/turf/proc/break_tile` for `/turf/open/floor/light/proc/break_tile`).
+   A base that at least `BASE_MIN_SHARED` (2) seed blocks override is packed,
+   as `base of #1, #2`, unless its name has more than `BASE_MAX_DEFINITIONS`
+   (50) proc definitions in the index.
+4. Expand one hop from seeds and bases: callees first, then callers (capped).
+5. Dedupe by `path@file:line`.
+6. Stop when the estimated token budget is exhausted; count drops.
+
+Step 3 exists because a query about one behaviour often matches several
+overrides and not the base, and the base is neither a callee nor a caller of
+an override unless the override calls `..()`. Measured on tgstation (context
+recall, 6k / 12k budget): ss13 0.702 / 0.830 → 0.702 / 0.851, ss13_dev
+0.596 / 0.676 → 0.603 / 0.684, the three doc-derived sets unchanged at 12k
+and 6k. One shared override is not enough: packing the base of every override
+(threshold 1) lost a question on a doc set. The definition cap keeps out
+framework hooks that two unrelated seeds share by accident: without it,
+`/atom/proc/Initialize` (4,338 definitions, 705 tokens) took the place of an
+expected caller on a doc set. A cap of 100 measured the same as 50.
+Taking the nearest ancestor definition instead of the topmost lost the
+`break_tile` gain: the nearest is often an intermediate override.
 
 A block states each fact once: the index line gives the path and why the block
-is there (`search hit`, `callee of #3`), the heading gives the path and
-`file:line`, and the source's first line is the signature. Neighbours name their
+is there (`search hit`, `base of #1, #2`, `callee of #3`), the heading gives
+the path and `file:line`, and the source's first line is the signature. Neighbours name their
 seed by block number rather than by path. Before this, a block also carried a
 separate signature fence and location line, and each neighbour repeated its
 seed's path: render overhead averaged 134 estimated tokens a block, more than
@@ -307,6 +325,9 @@ re-reads and re-splits the whole file: a 46-block bundle touched 27 files but
 did 46 reads before the cache.
 
 `build_symbol_context` adds the owner type's vars, then callees and callers.
+It packs no base proc: with one target there is no "several overrides" signal,
+and an override that calls `..()` already gets its parent as a callee or as a
+parent-implementation extra.
 
 ## 7. Storage
 

@@ -383,7 +383,12 @@ lines with a `// ... N more lines cut` note.
 
 Seeds come from a hybrid retriever (path search + underscore-joined search +
 FTS, optionally fused with vector neighbours), then the bundle expands along
-call edges (callees and callers), dedupes and stops at the budget.
+call edges (callees and callers), dedupes and stops at the budget. When two or
+more seeds override the same proc (`"break a floor tile"` seeds eight
+`break_tile` overrides), the base definition (`/turf/proc/break_tile`) is
+packed right after the seeds, marked `base of #1, #2, ...`, unless the name is
+a framework hook with more than 50 definitions (`Initialize`, `Destroy`,
+`examine`). `--no-expand` skips both.
 
 Packed procs are also *enriched* with the supporting facts a body silently
 depends on, each within the same token budget:
