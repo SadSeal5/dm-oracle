@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Iterator, Mapping, Sequence
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # `..()` invokes the parent implementation of the current proc, while `.()`
 # is self-recursion. One definition shared by the resolver, `query.overrides`,
@@ -181,6 +181,17 @@ CREATE TABLE IF NOT EXISTS narrowings (
 
 CREATE INDEX IF NOT EXISTS idx_narrowings_proc ON narrowings(proc_path);
 CREATE INDEX IF NOT EXISTS idx_narrowings_file ON narrowings(file_id);
+
+CREATE TABLE IF NOT EXISTS macro_calls (
+    id        INTEGER PRIMARY KEY,
+    file_id   INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    name      TEXT NOT NULL,
+    args      TEXT NOT NULL,
+    line      INTEGER NOT NULL,
+    body_vars TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_macro_calls_file ON macro_calls(file_id);
 
 CREATE TABLE IF NOT EXISTS params (
     id        INTEGER PRIMARY KEY,
@@ -419,6 +430,7 @@ def reset(conn: sqlite3.Connection) -> None:
         "locals",
         "signals",
         "narrowings",
+        "macro_calls",
         "symbols",
         "files",
         "meta",
@@ -636,6 +648,15 @@ def insert_params(conn: sqlite3.Connection, file_id: int, rows: Iterable[tuple[s
     conn.executemany(
         "INSERT INTO params(file_id, proc_path, name, type, position) VALUES(?, ?, ?, ?, ?)",
         [(file_id, proc_path, name, type_, position) for proc_path, name, type_, position in rows],
+    )
+
+
+def insert_macro_calls(
+    conn: sqlite3.Connection, file_id: int, rows: Iterable[tuple[str, str, int, str]]
+) -> None:
+    conn.executemany(
+        "INSERT INTO macro_calls(file_id, name, args, line, body_vars) VALUES(?, ?, ?, ?, ?)",
+        [(file_id, name, args, line, body_vars) for name, args, line, body_vars in rows],
     )
 
 

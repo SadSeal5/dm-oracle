@@ -37,6 +37,20 @@ CALL_NODES = {"call_expression"}
 NEW_NODES = {"new_expression"}
 
 MEMBER_NODES = PROC_NODES | VAR_NODES | VERB_NODES | ASSIGN_NODES
+# Words between `var/` and the type path that are not part of the type:
+# `var/static/list/x` is a `/list`. `private`/`protected` come from the
+# SpacemanDMM access macros below.
+VAR_MODIFIERS = frozenset(
+    {"static", "const", "tmp", "global", "final", "atomic", "private", "protected"}
+)
+# SpacemanDMM's access-control macros: `VAR_FINAL/mob/living/owner` declares a
+# var, but the grammar cannot know that and parses it as a type path, so the
+# var vanished and a bogus `/datum/x/VAR_FINAL/mob/living/owner` type took its
+# place (766 such types on tgstation). Before parsing, each is rewritten to the
+# lower-case form, which is the same length (`VAR_FINAL` -> `var/final`), so
+# every byte offset and line number still matches the file on disk.
+_VAR_ACCESS_MACRO = re.compile(rb"(?m)^([ \t]*)VAR_(FINAL|PRIVATE|PROTECTED)(?=/)")
+
 
 # `#define NAME value` and `#define NAME(params) value`. The name is a C-style
 # identifier; the parameter list cannot contain parentheses.
@@ -120,6 +134,12 @@ class ParsedFile:
     inherits: list[tuple[str, str, int]] = field(default_factory=list)
     signals: list[ParsedSignal] = field(default_factory=list)
     narrowings: list[tuple[str, str, str, int, int]] = field(default_factory=list)
+    # Top-level macro invocations: (name, argument text, line, body vars).
+    # `SUBSYSTEM_DEF(tgui)` and `GLOBAL_DATUM_INIT(x, /type, ...)` declare
+    # globals only once expanded with defines from other files, so the
+    # resolver expands them; body vars are `name:/type` pairs, comma-joined,
+    # for the typed `var/` lines of the macro's indented body.
+    macro_calls: list[tuple[str, str, int, str]] = field(default_factory=list)
     error: str | None = None
     # Parser-internal: type paths already declared in this file, so an
     # implicit re-declaration (a prefix-form proc on the same type) does not
@@ -683,6 +703,8 @@ def _walk(
             # macro call is lost — `code/__DEFINES/food.dm` lost 261 of its
             # 285 lines to one `DEFINE_BITFIELD(...)` call.
             block = _first_child_of_type(child, {"block"})
+            if current_type is None and not in_proc:
+                _record_macro_call(child, block, source, out)
             if block is not None:
                 # The body behaves like a proc body: bare vars and assignments
                 # there belong to the macro expansion, not to the enclosing
@@ -809,6 +831,27 @@ def _scan_defines(text: str) -> list[tuple[str, str | None, int]]:
     return defines
 
 
+def _record_macro_call(node: Node, block: Node | None, source: bytes, out: ParsedFile) -> None:
+    name_node = _first_child_of_type(node, {"identifier"})
+    args_node = _first_child_of_type(node, {"argument_list"})
+    if name_node is None or args_node is None:
+        return
+    args = _text(args_node, source).strip()
+    if args.startswith("(") and args.endswith(")"):
+        args = args[1:-1]
+    body_vars: list[str] = []
+    for member in _named_children(block) if block is not None else ():
+        if member.type != "var_definition":
+            continue
+        var_name = _var_name(member, source)
+        declared = _type_from_var_type(member, source, var_name) if var_name else None
+        if var_name and declared:
+            body_vars.append(f"{var_name}:{declared}")
+    out.macro_calls.append(
+        (_text(name_node, source), args, node.start_point[0] + 1, ",".join(body_vars))
+    )
+
+
 def _type_own_end(node: Node) -> Node | None:
     """The node that ends this type's own declaration, or None for a chain level.
 
@@ -918,13 +961,21 @@ def _type_from_var_type(node: Node, source: bytes, name: str) -> str | None:
     assign = _find_descendant(var_type, ASSIGN_NODES)
     end = assign.start_byte if assign is not None else var_type.end_byte
     text = source[var_type.start_byte:end].decode("utf-8", "replace").strip().rstrip("/")
-    if not text or text == name:
+    if assign is None:
+        # Without an assignment node the name is still part of the text. With
+        # one, the name lives inside it: `var/obj/item/item = x` slices to
+        # `obj/item`, whose last segment must not be cut as if it were the
+        # name, or the local is typed as `/obj`.
+        if text == name:
+            return None
+        if text.endswith("/" + name):
+            text = text[: -(len(name) + 1)]
+    parts = [part for part in text.split("/") if part]
+    while parts and parts[0] in VAR_MODIFIERS:
+        parts.pop(0)
+    if not parts:
         return None
-    if text.endswith("/" + name):
-        text = text[: -(len(name) + 1)]
-    if not text:
-        return None
-    return "/" + text.lstrip("/")
+    return "/" + "/".join(parts)
 
 
 def _extract_locals(body: Node, source: bytes, proc_path: str) -> list[tuple[str, str, str | None, int]]:
@@ -1409,6 +1460,9 @@ def parse_source(
 
         text_in = source.decode("utf-8", "surrogateescape")
         source = blank_inactive(text_in, defines).encode("utf-8", "surrogateescape")
+        parsed.source = source
+    if b"VAR_" in source:
+        source = _VAR_ACCESS_MACRO.sub(lambda m: m.group(1) + b"var/" + m.group(2).lower(), source)
         parsed.source = source
     try:
         tree = make_parser().parse(source)

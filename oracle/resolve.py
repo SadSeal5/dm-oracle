@@ -21,6 +21,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from . import store
+from .parser import VAR_MODIFIERS, _split_args
 
 # DreamMaker engine builtins that look like proc calls.
 # DM identifiers are case-sensitive, so keep exact engine spellings.
@@ -111,6 +112,23 @@ BUILTIN_TYPE_PROCS: dict[str, frozenset[str]] = {
     "/mutable_appearance": frozenset({"Del", "New"}),
 }
 
+# Engine procs every datum/atom/mob has even when the code base never defines
+# them: `..()` in `/datum/foo/New()` calls the engine's `New`. Used only for
+# `..()`; a member call `loc.Enter(x)` on an `/atom` must still reach the
+# `/turf/proc/Enter` override through name lookup, so these do not stop the
+# receiver walk the way `BUILTIN_TYPE_PROCS` does.
+ENGINE_PARENT_PROCS: dict[str, frozenset[str]] = {
+    "/datum": frozenset({"Del", "New", "Read", "Topic", "Write"}),
+    "/atom": frozenset({
+        "Click", "Cross", "Crossed", "DblClick", "Enter", "Entered", "Exit",
+        "Exited", "MouseDown", "MouseDrag", "MouseDrop", "MouseEntered",
+        "MouseExited", "MouseMove", "MouseUp", "MouseWheel", "Stat",
+        "Uncross", "Uncrossed",
+    }),
+    "/atom/movable": frozenset({"Bump", "Move"}),
+    "/mob": frozenset({"Login", "Logout"}),
+}
+
 # Builtin vars with a known static type, used for receiver inference.
 BUILTIN_VAR_TYPES = {
     "client": "/client",
@@ -132,7 +150,7 @@ BUILTIN_VAR_TYPES = {
 _PARENT_CALL = store.PARENT_CALLS
 _VAR_DECL_RE = re.compile(r"^\s*var\s*/([A-Za-z0-9_/]+)")
 # ``var/static/list/things``: the modifier is not part of the type path.
-_VAR_MODIFIERS = {"static", "const", "tmp", "global", "final", "atomic"}
+_VAR_MODIFIERS = VAR_MODIFIERS
 
 
 @dataclass
@@ -157,6 +175,9 @@ class Resolver:
         self.params: dict[str, dict[str, str]] = defaultdict(dict)
         self.locals: dict[str, dict[str, str]] = defaultdict(dict)
         self.defines: set[str] = set()
+        # Global vars by name (`var/global/datum/foo/x` at file scope, or one
+        # declared by a macro such as `SUBSYSTEM_DEF(tgui)` -> `SStgui`).
+        self.global_vars: dict[str, str] = {}
         # istype narrowings: proc -> var -> [(type, start_line, end_line)]
         self.narrowings: dict[str, dict[str, list[tuple[str, int, int]]]] = defaultdict(
             lambda: defaultdict(list)
@@ -195,9 +216,9 @@ class Resolver:
             if parent:
                 self.var_types[parent][row["name"]] = declared
 
-        self.defines = {
-            row["name"] for row in self.conn.execute("SELECT name FROM defines")
-        }
+        define_rows = self.conn.execute("SELECT name, value FROM defines ORDER BY id").fetchall()
+        self.defines = {row["name"] for row in define_rows}
+        self._load_macro_globals(define_rows)
 
         for row in self.conn.execute("SELECT proc_path, name, type FROM params"):
             if row["type"]:
@@ -213,6 +234,47 @@ class Resolver:
             self.narrowings[row["proc_path"]][row["name"]].append(
                 (row["type"], int(row["start_line"]), int(row["end_line"]))
             )
+
+    def _load_macro_globals(self, define_rows: list[sqlite3.Row]) -> None:
+        """Declare the vars that top-level macro invocations expand to.
+
+        tgstation declares its globals through macros: ``SUBSYSTEM_DEF(tgui)``
+        becomes ``var/global/datum/controller/subsystem/tgui/SStgui`` and
+        ``GLOBAL_DATUM_INIT(x, /datum/y, ...)`` becomes
+        ``/datum/controller/global_vars/var/global/datum/y/x`` (the ``GLOB``
+        datum). Without them every ``SSfoo.bar()`` and ``GLOB.x.bar()`` was a
+        name-only guess. The expansion uses the indexed ``#define`` bodies, so
+        nothing about these macros is hard-coded. A macro whose expansion ends
+        in a type path (``SUBSYSTEM_DEF`` ends in
+        ``/datum/controller/subsystem/tgui``) owns its indented body, so the
+        typed vars declared there become vars of that type.
+        """
+        try:
+            macro_rows = self.conn.execute(
+                "SELECT name, args, body_vars FROM macro_calls ORDER BY id"
+            ).fetchall()
+        except sqlite3.OperationalError:  # an index without the table
+            return
+        if not macro_rows:
+            return
+        macros = _MacroTable(define_rows)
+        for row in macro_rows:
+            expanded = macros.expand(row["name"], row["args"])
+            if not expanded:
+                continue
+            for owner, name, declared in _expanded_var_decls(expanded):
+                if owner is None:
+                    self.global_vars.setdefault(name, declared)
+                else:
+                    self.var_types[owner].setdefault(name, declared)
+            body_vars = row["body_vars"] or ""
+            tail = _TRAILING_TYPE_PATH.search(expanded)
+            if body_vars and tail:
+                owner = tail.group(1)
+                for pair in body_vars.split(","):
+                    name, _, declared = pair.partition(":")
+                    if name and declared:
+                        self.var_types[owner].setdefault(name, declared)
 
     def ancestors(self, type_path: str | None) -> list[str]:
         """Return the type and its ancestors, nearest first."""
@@ -232,12 +294,12 @@ class Resolver:
                 return candidate
         return None
 
-    def _var_type(self, type_path: str | None, name: str) -> str | None:
+    def _var_type(self, type_path: str | None, name: str, builtin: bool = True) -> str | None:
         for ancestor in self.ancestors(type_path):
             declared = self.var_types.get(ancestor, {}).get(name)
             if declared:
                 return declared
-        return BUILTIN_VAR_TYPES.get(name)
+        return BUILTIN_VAR_TYPES.get(name) if builtin else None
 
     def _narrowed_type(self, caller_path: str | None, name: str, line: int) -> str | None:
         """The ``istype``-narrowed type of *name* at *line*, if any.
@@ -269,7 +331,11 @@ class Resolver:
         owner = caller.parent if caller else None
 
         head = parts[0]
-        if head == "src":
+        if head == "global" and len(parts) > 1:
+            # `global.x` names the global var even when a type var shadows it.
+            parts = parts[1:]
+            current = self.global_vars.get(parts[0])
+        elif head == "src":
             current = owner
         elif head == "usr":
             current = "/mob"
@@ -284,7 +350,11 @@ class Resolver:
             if not current:
                 current = self.locals.get(caller_path or "", {}).get(head)
             if not current:
-                current = self._var_type(owner, head)
+                current = self._var_type(owner, head, builtin=False)
+            if not current:
+                current = self.global_vars.get(head)
+            if not current:
+                current = BUILTIN_VAR_TYPES.get(head)
 
         for part in parts[1:]:
             if not current:
@@ -314,10 +384,18 @@ class Resolver:
                 prefer = "verb" if "/verb/" in caller_path else "proc"
                 # DM dispatches `..()` to the nearest ancestor that actually
                 # defines the proc/verb, not necessarily the direct parent.
-                for ancestor in self.ancestors(info.parent)[1:]:
+                chain = self.ancestors(info.parent)
+                for ancestor in chain[1:]:
                     candidate = self._lookup_member(ancestor, info.name, prefer=prefer)
                     if candidate:
                         return candidate, "inherited"
+                # No code defines it further up: `..()` in `/datum/x/New()`
+                # runs the engine's own `New`.
+                for ancestor in chain:
+                    if info.name in BUILTIN_TYPE_PROCS.get(
+                        ancestor, ()
+                    ) or info.name in ENGINE_PARENT_PROCS.get(ancestor, ()):
+                        return None, "builtin"
             return None, "unresolved"
 
         # Member call: receiver.name(...) or receiver?.name(...)
@@ -449,6 +527,112 @@ class Resolver:
             if ancestor in common:
                 return self._lookup_member(ancestor, name)
         return None
+
+
+_MACRO_PARAMS = re.compile(r"^\(\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)?\s*\)\s*(.*)$", re.S)
+_IDENT = re.compile(r"[A-Za-z_]\w*")
+_INVOCATION = re.compile(r"(?<![\w/])([A-Za-z_]\w*)\s*\(")
+_PASTE = re.compile(r"\s*##\s*")
+_VAR_IN_EXPANSION = re.compile(r"(?<![\w])var((?:/\w+)+)")
+_PATH_BEFORE = re.compile(r"((?:/\w+)+)/$")
+_TRAILING_TYPE_PATH = re.compile(r"(?:^|[\s;}])((?:/\w+)+)\s*$")
+_MAX_EXPANSION_DEPTH = 8
+
+
+class _MacroTable:
+    """Just enough of the C preprocessor to expand declaration macros.
+
+    Function-like ``#define`` bodies are stored as ``(X, Y) body``. Expansion
+    substitutes the parameters, pastes ``##`` and expands nested invocations
+    of other function-like macros, up to a fixed depth. Anything it cannot
+    match (wrong arity, variadic macros) is left as text: the result is only
+    scanned for ``var/`` declarations, so an unexpanded call costs nothing.
+    """
+
+    def __init__(self, define_rows: list[sqlite3.Row]) -> None:
+        self.functions: dict[str, tuple[list[str], str]] = {}
+        for row in define_rows:
+            value = row["value"] or ""
+            match = _MACRO_PARAMS.match(value)
+            if match is None or row["name"] in self.functions:
+                continue
+            params = [p.strip() for p in (match.group(1) or "").split(",") if p.strip()]
+            self.functions[row["name"]] = (params, match.group(2))
+
+    def expand(self, name: str, args: str, depth: int = 0, active: frozenset[str] = frozenset()) -> str | None:
+        macro = self.functions.get(name)
+        if macro is None or depth > _MAX_EXPANSION_DEPTH or name in active:
+            return None
+        params, body = macro
+        values = _split_args(f"({args})") if args.strip() else []
+        if len(values) != len(params):
+            return None
+        mapping = dict(zip(params, values))
+        text = _IDENT.sub(lambda m: mapping.get(m.group(0), m.group(0)), body)
+        text = _PASTE.sub("", text)
+        return self._expand_nested(text, depth + 1, active | {name})
+
+    def _expand_nested(self, text: str, depth: int, active: frozenset[str]) -> str:
+        out: list[str] = []
+        pos = 0
+        for match in _INVOCATION.finditer(text):
+            if match.start() < pos or match.group(1) not in self.functions:
+                continue
+            close = _matching_paren(text, match.end() - 1)
+            if close is None:
+                continue
+            expanded = self.expand(match.group(1), text[match.end():close], depth, active)
+            if expanded is None:
+                continue
+            out.append(text[pos:match.start()])
+            out.append(expanded)
+            pos = close + 1
+        out.append(text[pos:])
+        return "".join(out)
+
+
+def _matching_paren(text: str, open_index: int) -> int | None:
+    depth = 0
+    quote: str | None = None
+    index = open_index
+    while index < len(text):
+        char = text[index]
+        if quote is not None:
+            if char == "\\":
+                index += 1
+            elif char == quote:
+                quote = None
+        elif char in {'"', "'"}:
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return None
+
+
+def _expanded_var_decls(text: str) -> list[tuple[str | None, str, str]]:
+    """``(owner, name, type)`` for each typed ``var/`` in an expansion.
+
+    ``owner`` is the type path written before ``/var/`` (``None`` for a bare
+    ``var/global/...``, a global var). Untyped declarations are skipped.
+    """
+    decls: list[tuple[str | None, str, str]] = []
+    for match in _VAR_IN_EXPANSION.finditer(text):
+        segments = [part for part in match.group(1).split("/") if part]
+        if not segments:
+            continue
+        name = segments[-1]
+        declared = _declared_type("var/" + "/".join(segments), name)
+        if not declared:
+            continue
+        before = _PATH_BEFORE.search(text, 0, match.start())
+        owner = before.group(1) if before else None
+        decls.append((owner, name, declared))
+    return decls
 
 
 def _declared_type(signature: str | None, name: str) -> str | None:
