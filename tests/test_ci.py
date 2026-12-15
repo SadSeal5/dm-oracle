@@ -134,7 +134,7 @@ def test_suggest_tests_reports_the_test_datum(conn: sqlite3.Connection) -> None:
 
     suggestions = ci.suggest_tests(conn, {"/proc/leaf"}, ["code/foo.dm"])
     assert [item.path for item in suggestions] == ["/datum/unit_test/leaf_check"]
-    assert suggestions[0].reason == "calls an affected proc"
+    assert suggestions[0].reason == "calls affected /proc/leaf (depth 1)"
 
 
 def test_suggest_tests_falls_back_to_file_mentions(conn: sqlite3.Connection) -> None:

@@ -828,10 +828,114 @@ def _ancestor_scope(
     return scope
 
 
+class _LazyResolver:
+    """One `resolve.Resolver`, built on first use (it loads the whole index)."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+        self._resolver = None
+
+    def get(self):
+        if self._resolver is None:
+            from .resolve import Resolver
+
+            self._resolver = Resolver(self.conn)
+        return self._resolver
+
+
+# `H.foo`, `H?.foo`, `user.mind.foo`: a chain of plain names ending in a
+# member access. A chain that starts after a call, an index or a `:` cannot be
+# typed, so the character before it must not continue an expression.
+_RECEIVER = r"(?<![\w.\]):])((?:[A-Za-z_]\w*\??\.)*[A-Za-z_]\w*)\??\."
+
+
+def _member_read_pattern(names: set[str]) -> re.Pattern[str]:
+    alternatives = "|".join(re.escape(name) for name in sorted(names))
+    # A following `(` makes it a proc call of the same name, not a var read;
+    # a plain `=` makes it a write, which does not see the default (`+=` and
+    # `==` still read it).
+    return re.compile(_RECEIVER + r"(" + alternatives + r")\b(?!\s*\()(?!\s*=(?!=))")
+
+
+def _typed_member_readers(
+    conn: sqlite3.Connection,
+    resolver,
+    type_path: str,
+    var_names: set[str],
+    ancestor_scope: dict[str, set[str]],
+    exclude: set[str],
+) -> set[str]:
+    """Procs anywhere that read ``x.name`` where ``x`` is typed so it can be a *type_path*.
+
+    `var_seed_procs` finds the procs whose ``src`` can be the changed type;
+    this finds the rest: ``H.foo`` where ``H`` is a typed local, argument,
+    ``istype`` narrowing or typed var chain (``user.mind.foo``), typed by the
+    same receiver inference the call resolver uses.
+
+    A receiver of type ``U`` can hold a *type_path* object when ``U`` is the
+    type or a subtype that does not set the var again itself (an override on
+    the way down hides the changed default from every ``U``), or an ancestor
+    within *ancestor_scope* for that name. An untyped receiver, a ``:``
+    access or a chain through a call is skipped: a seed there would be a
+    guess, and a wrong seed fails a ``--fail-on-affected`` gate.
+    """
+    names = {name for name in var_names if _IDENT.fullmatch(name)}
+    if not names:
+        return set()
+    declared: dict[str, set[str]] = {}
+    for name in names:
+        rows = conn.execute(
+            "SELECT DISTINCT parent FROM symbols WHERE kind = 'var' AND name = ?", (name,)
+        ).fetchall()
+        declared[name] = {row["parent"] for row in rows if row["parent"]}
+
+    reachable: dict[tuple[str, str], bool] = {}
+
+    def can_hold(receiver_type: str, name: str) -> bool:
+        key = (receiver_type, name)
+        if key not in reachable:
+            chain = resolver.ancestors(receiver_type)
+            if type_path in chain:
+                below = chain[: chain.index(type_path)]
+                ok = not any(ancestor in declared[name] for ancestor in below)
+            else:
+                ok = name in ancestor_scope.get(receiver_type, ())
+            reachable[key] = ok
+        return reachable[key]
+
+    pattern = _member_read_pattern(names)
+    match = "body : (" + " OR ".join(f'"{name}"' for name in sorted(names)) + ")"
+    kinds = ",".join("?" for _ in _READER_KINDS)
+    rows = conn.execute(
+        f"""
+        SELECT s.path, s.start_line, symbols_fts.body AS body
+        FROM symbols_fts
+        JOIN symbols s ON s.id = symbols_fts.rowid
+        WHERE symbols_fts MATCH ? AND s.kind IN ({kinds})
+        """,
+        (match, *_READER_KINDS),
+    ).fetchall()
+    found: set[str] = set()
+    for row in rows:
+        path = row["path"]
+        if path in exclude or path in found:
+            continue
+        body = row["body"] or ""
+        for hit in pattern.finditer(body):
+            # The stored body starts on the proc's header line.
+            line = int(row["start_line"]) + body.count("\n", 0, hit.start())
+            receiver_type = resolver._infer_receiver(hit.group(1), path, line)
+            if receiver_type and can_hold(receiver_type, hit.group(2)):
+                found.add(path)
+                break
+    return found
+
+
 def var_seed_procs(
     conn: sqlite3.Connection,
     type_path: str,
     var_names: set[str],
+    resolver: "_LazyResolver | None" = None,
 ) -> list[str]:
     """Every proc whose behaviour a changed default of *var_names* on *type_path* can change.
 
@@ -839,14 +943,21 @@ def var_seed_procs(
     with ``src`` of this type: its own procs, its subtypes' procs (which
     inherit the default unless they override it), and, for a var that
     overrides an inherited one, the procs of the ancestors that declare it.
+    With a *resolver*, also the procs elsewhere that read the var through a
+    typed reference (``H.foo``; see `_typed_member_readers`).
     """
     family = query.type_family(conn, type_path)
     readers = set(_var_readers(conn, family, var_names))
+    scope = _ancestor_scope(conn, type_path, var_names)
     by_names: dict[frozenset[str], set[str]] = {}
-    for ancestor, names in _ancestor_scope(conn, type_path, var_names).items():
+    for ancestor, names in scope.items():
         by_names.setdefault(frozenset(names), set()).add(ancestor)
     for names, ancestors in by_names.items():
         readers.update(_var_readers(conn, ancestors, set(names)))
+    if resolver is not None:
+        readers |= _typed_member_readers(
+            conn, resolver.get(), type_path, var_names, scope, readers
+        )
     return sorted(readers)
 
 
@@ -878,6 +989,8 @@ def expand(
     var_changed_types: "set[str] | dict[str, set[str]] | None" = None,
     notes: list[str] | None = None,
     seed_limit: Limit | None = None,
+    seeded: set[str] | None = None,
+    resolver: "_LazyResolver | None" = None,
 ) -> dict[str, Affected]:
     """Transitive reverse dependencies of the changed symbols.
 
@@ -896,7 +1009,15 @@ def expand(
 
     Symbols under *test_prefix* are skipped: unit tests are the verification
     step, reported separately, not part of the blast radius.
+
+    *seeded*, when given, receives the starting points of the walk: the
+    changed symbols and the procs a var change seeds. They are not in the
+    result (which holds their callers), but a test that calls one of them
+    directly is the most relevant test there is (see `suggest_tests`).
+    *resolver* types the receivers of ``x.var`` reads; one is built on first
+    use when not given.
     """
+    lazy = resolver or _LazyResolver(conn)
     var_map: dict[str, set[str]] | None = None
     if var_changed_types is not None:
         var_map = (
@@ -909,7 +1030,7 @@ def expand(
     def seed_type(type_path: str) -> None:
         names = var_map.get(type_path) if var_map else None
         if names:
-            procs = var_seed_procs(conn, type_path, names)
+            procs = var_seed_procs(conn, type_path, names, lazy)
             total = len(procs)
             kept = procs[:MEMBER_LIMIT]
             what = f"procs read the changed vars of {type_path}"
@@ -940,6 +1061,8 @@ def expand(
                 roots.setdefault(type_path, set()).add(type_path)
                 seed_type(type_path)
 
+    if seeded is not None:
+        seeded.update(roots)
     seen = set(roots)
     affected: dict[str, Affected] = {}
     frontier = set(roots)
@@ -1018,47 +1141,215 @@ def _fill_symbols(conn: sqlite3.Connection, affected: dict[str, Affected]) -> No
             del affected[path]
 
 
+def _test_datum(path: str) -> str:
+    """``/datum/unit_test/foo/proc/Run`` (or ``/var/x``) -> ``/datum/unit_test/foo``."""
+    for marker in ("/proc/", "/verb/", "/var/"):
+        if marker in path:
+            return path.split(marker, 1)[0]
+    return path
+
+
+_CREATING_PROCS = ("New", "Initialize")
+# A type path as the first argument of a call (`allocate(/obj/item/foo, ...)`,
+# `AddComponent(/datum/component/x)`) or after `new`. A path in a later
+# argument is usually a check (`istype(thing, /obj/item)`), not a creation.
+_CREATED_LITERAL = re.compile(r"(?:\w\(\s*|\bnew\s+)(/[A-Za-z_][\w/]*)")
+
+
+def _created_targets(seed_paths: set[str]) -> dict[str, str]:
+    """Types whose creation runs a changed ``New``/``Initialize``: type -> that proc.
+
+    A changed var default is deliberately not here: nearly every test creates
+    a human, so "creates a type whose var changed" would suggest them all.
+    The procs that read the var are seeds, and their tests are found by call.
+    """
+    targets: dict[str, str] = {}
+    for path in sorted(seed_paths):
+        if "/proc/" not in path:
+            continue
+        owner, name = path.rsplit("/proc/", 1)
+        if name in _CREATING_PROCS and owner:
+            targets.setdefault(owner, path)
+    return targets
+
+
+def _tests_creating(
+    conn: sqlite3.Connection,
+    ancestors,
+    targets: dict[str, str],
+    escaped_prefix: str,
+) -> list[tuple[str, str, str]]:
+    """(test proc, created type, changed proc) for test procs that create a subtype of a target."""
+    rows = conn.execute(
+        """
+        SELECT s.path, symbols_fts.body AS body
+        FROM symbols s JOIN symbols_fts ON symbols_fts.rowid = s.id
+        WHERE s.kind IN ('proc', 'verb') AND s.path LIKE ? ESCAPE '\\'
+        """,
+        (f"{escaped_prefix}%",),
+    ).fetchall()
+    found: list[tuple[str, str, str]] = []
+    for row in rows:
+        for literal in sorted(set(_CREATED_LITERAL.findall(row["body"] or ""))):
+            literal = literal.rstrip("/")
+            target = next((t for t in ancestors(literal) if t in targets), None)
+            if target is not None:
+                found.append((row["path"], literal, targets[target]))
+                break
+    return found
+
+
 def suggest_tests(
     conn: sqlite3.Connection,
-    affected_paths: set[str],
+    affected_paths: "set[str] | dict[str, int]",
     changed_files: list[str],
     test_prefix: str = "/datum/unit_test",
     limit: int = 10,
     removed_paths: set[str] | None = None,
+    seed_paths: set[str] | None = None,
+    resolver: "_LazyResolver | None" = None,
+    changed_paths: set[str] | None = None,
 ) -> list[TestSuggestion]:
-    """Unit tests that call an affected proc, or mention a changed file.
+    """Unit tests that call a changed or affected proc, or mention a changed file.
 
     Suggestions are reported at the test datum level (``/datum/unit_test/foo``)
     rather than the proc that happens to make the call, because that is the
     unit the test runner knows about.
 
+    *seed_paths* are the changed procs themselves (and, for a var change, the
+    procs that read the var; *changed_paths*, when given, tells the two apart
+    in the reasons). They are not in the affected list — `expand`
+    reports only their callers — so without them a test that calls the
+    changed proc directly would be missed. *affected_paths* may map each path
+    to its depth. A call written against a base proc can dispatch to a changed
+    override, so the base paths are matched too, as `expand` does — except
+    when the call's receiver is typed and that type cannot hold the override
+    (``baton.attack_self()`` does not reach a bible's ``attack_self``). A
+    test proc that is itself a seed (changed, or reading a changed var) is
+    suggested directly.
+
+    Tests are ranked by how close the proc they call is to the change: a
+    direct call of a changed proc first, then depth 1, 2, …; a call that only
+    may dispatch to the target sorts after an exact one at the same depth,
+    and a creation after both. File mentions come last.
+
     *removed_paths* are symbols the diff deleted. Their call edges are already
     unresolved, so they are matched by raw name instead of by resolved path.
     """
-    suggestions: dict[str, TestSuggestion] = {}
+    # test datum -> (rank, reason)
+    best: dict[str, tuple[tuple[int, int, int], str]] = {}
 
-    def add(path: str, reason: str) -> None:
-        test_path = path.split("/proc/", 1)[0] if "/proc/" in path else path
-        suggestions.setdefault(test_path, TestSuggestion(path=test_path, reason=reason))
+    def add(path: str, rank: tuple[int, int, int], reason: str) -> None:
+        test_path = _test_datum(path)
+        current = best.get(test_path)
+        if current is None or rank < current[0]:
+            best[test_path] = (rank, reason)
 
-    paths = list(affected_paths)
+    # A seed type is not matched by call: its var change already seeded the
+    # procs that read it, and a header-only edit has nothing for a test to run.
+    depths: dict[str, int] = {
+        path: 0 for path in seed_paths or () if "/proc/" in path or "/verb/" in path
+    }
+    if isinstance(affected_paths, dict):
+        for path, depth in affected_paths.items():
+            depths.setdefault(path, depth)
+    else:
+        for path in affected_paths:
+            depths.setdefault(path, 1)
+
+    lazy = resolver or _LazyResolver(conn)
+    parents = store.parent_map(conn)
+    ancestor_cache: dict[str, list[str]] = {}
+
+    def ancestors(type_path: str) -> list[str]:
+        """*type_path* and its ancestors, nearest first."""
+        if type_path not in ancestor_cache:
+            ancestor_cache[type_path] = store.walk_ancestors(type_path, parents)
+        return ancestor_cache[type_path]
+
+    def may_dispatch(raw: str, caller: str, line: int, target: str) -> bool:
+        if "." not in raw:
+            return True
+        receiver_type = lazy.get()._infer_receiver(raw.rsplit(".", 1)[0], caller, line)
+        if not receiver_type:
+            return True
+        owner = _owner_of(target)
+        return receiver_type in ancestors(owner) or owner in ancestors(receiver_type)
+
+    # Targets by proc name, for the calls that name a base proc: a call of
+    # `/obj/item/proc/attack_self` may dispatch to any target override on a
+    # subtype of `/obj/item` (what `query.dispatch_base_paths` finds, turned
+    # around so the few test calls are walked instead of every target).
+    by_name: dict[str, list[tuple[int, str, str]]] = {}
+    for path, depth in depths.items():
+        for marker in ("/proc/", "/verb/"):
+            if marker in path:
+                owner, name = path.rsplit(marker, 1)
+                by_name.setdefault(name.lower(), []).append((depth, path, owner or "/"))
+                break
+
+    def seed_word(path: str) -> str:
+        if changed_paths is None or path in changed_paths:
+            return f"changed {path}"
+        return f"{path}, which reads a changed var"
+
+    for path in sorted(seed_paths or ()):
+        if path.startswith(test_prefix) and "/proc/" in path:
+            if changed_paths is None or path in changed_paths:
+                add(path, (0, 0, 0), "is changed by this diff")
+            else:
+                add(path, (0, 0, 0), "reads a changed var")
+
     escaped_prefix = _escape_like(test_prefix)
-    for start in range(0, len(paths), 400):
-        chunk = paths[start : start + 400]
-        placeholders = ",".join("?" for _ in chunk)
-        rows = conn.execute(
-            f"""
-            SELECT DISTINCT cs.path AS path
-            FROM calls c JOIN symbols cs ON cs.id = c.caller_symbol_id
-            WHERE c.callee_path IN ({placeholders}) AND cs.path LIKE ? ESCAPE '\\'
-            ORDER BY cs.path
-            LIMIT ?
-            """,
-            [*chunk, f"{escaped_prefix}%", limit * 4],
-        ).fetchall()
-        for row in rows:
-            add(row["path"], "calls an affected proc")
+    rows = conn.execute(
+        """
+        SELECT cs.path AS path, c.callee_path AS callee, c.callee_raw AS raw, c.line AS line
+        FROM calls c JOIN symbols cs ON cs.id = c.caller_symbol_id
+        WHERE c.callee_path IS NOT NULL AND cs.path LIKE ? ESCAPE '\\'
+        ORDER BY c.id
+        """,
+        (f"{escaped_prefix}%",),
+    ).fetchall()
+    for row in rows:
+        callee = row["callee"]
+        options: list[tuple[int, int, str]] = []
+        if callee in depths:
+            options.append((depths[callee], 0, callee))
+        for marker in ("/proc/", "/verb/"):
+            if marker in callee:
+                base_owner, name = callee.rsplit(marker, 1)
+                if not base_owner:
+                    break  # a global proc is not inherited by any type
+                for depth, target, owner in by_name.get(name.lower(), ()):
+                    if target != callee and base_owner in ancestors(owner)[1:]:
+                        options.append((depth, 1, target))
+                break
+        options.sort()
+        reached = next(
+            (
+                option
+                for option in options
+                if not option[1] or may_dispatch(row["raw"], row["path"], row["line"], option[2])
+            ),
+            None,
+        )
+        if reached is None:
+            continue
+        depth, dispatch, target = reached
+        if depth == 0:
+            what = f"calls {seed_word(target)}"
+        else:
+            what = f"calls affected {target} (depth {depth})"
+        if dispatch:
+            what += f" via {callee}"
+        add(row["path"], (depth, dispatch, 0), what)
 
+    created = _created_targets(seed_paths or set())
+    if created:
+        for path, literal, proc in _tests_creating(conn, ancestors, created, escaped_prefix):
+            add(path, (0, 2, 0), f"creates {literal}, which runs {seed_word(proc)}")
+
+    removed_rank = (0, 0, 0)
     for removed in sorted(removed_paths or ()):
         name = removed.rsplit("/", 1)[-1]
         rows = conn.execute(
@@ -1067,14 +1358,13 @@ def suggest_tests(
             FROM calls c JOIN symbols cs ON cs.id = c.caller_symbol_id
             WHERE (c.callee_raw = ? OR c.callee_raw LIKE ? ESCAPE '\\' OR c.callee_raw = ?)
               AND cs.path LIKE ? ESCAPE '\\'
-            ORDER BY cs.path
-            LIMIT ?
             """,
-            (name, f"%.{_escape_like(name)}", removed, f"{escaped_prefix}%", limit * 4),
+            (name, f"%.{_escape_like(name)}", removed, f"{escaped_prefix}%"),
         ).fetchall()
         for row in rows:
-            add(row["path"], f"calls {removed}, which this diff removes")
+            add(row["path"], removed_rank, f"calls {removed}, which this diff removes")
 
+    mention_rank = (1 << 30, 0, 0)
     for file_path in changed_files:
         stem = Path(file_path).stem
         if len(stem) < 4:
@@ -1083,9 +1373,12 @@ def suggest_tests(
         for hit, _snippet in query.search_text(conn, stem.replace("_", " "), limit=30):
             if not hit.path.startswith(test_prefix):
                 continue
-            add(hit.path, f"mentions {stem}")
+            add(hit.path, mention_rank, f"mentions {stem}")
 
-    return list(suggestions.values())[:limit]
+    ordered = sorted(best.items(), key=lambda item: (item[1][0], item[0]))
+    return [
+        TestSuggestion(path=path, reason=reason) for path, (_rank, reason) in ordered[:limit]
+    ]
 
 
 # How far the analysis looks past a report limit, so it can say how much the
@@ -1152,20 +1445,23 @@ def analyze_diff(
     removed = removed[:REMOVED_LIMIT]
 
     scan_limit = max(limit, AFFECTED_SCAN_LIMIT)
-    affected = (
-        expand(
-            conn,
-            changed,
-            max_depth=depth,
-            limit=scan_limit,
-            test_prefix=test_prefix,
-            include_synthetic=include_synthetic,
-            var_changed_types=type_var_names(conn, diffs),
-            notes=notes,
-            seed_limit=limits["seeds"],
-        )
-        if depth > 0
-        else {}
+    # The walk runs even at `--depth 0`: with no expansion it still finds the
+    # seeds (a var change seeds its readers), which is what tests are matched
+    # against first.
+    seeds: set[str] = set()
+    resolver = _LazyResolver(conn)
+    affected = expand(
+        conn,
+        changed,
+        max_depth=max(depth, 0),
+        limit=scan_limit,
+        test_prefix=test_prefix,
+        include_synthetic=include_synthetic,
+        var_changed_types=type_var_names(conn, diffs),
+        notes=notes,
+        seed_limit=limits["seeds"],
+        seeded=seeds,
+        resolver=resolver,
     )
     # `expand` stops adding at the scan limit, so the count is a lower bound.
     affected_exact = len(affected) < scan_limit
@@ -1187,11 +1483,14 @@ def analyze_diff(
     # shown, so a cut affected list does not also hide the tests to run.
     tests = suggest_tests(
         conn,
-        set(affected),
+        {path: entry.depth for path, entry in affected.items()},
         [item.path for item in diffs],
         test_prefix=test_prefix,
         limit=max(test_limit, TEST_SCAN_LIMIT),
         removed_paths={symbol.path for symbol in removed},
+        seed_paths=seeds,
+        resolver=resolver,
+        changed_paths={hit.path for hit in changed},
     )
     limits["tests"].add(
         min(len(tests), test_limit),
