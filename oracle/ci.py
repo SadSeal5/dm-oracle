@@ -27,7 +27,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import query
+from . import query, store
 from .parser import parse_source
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -67,6 +67,10 @@ class RemovedSymbol:
     file: str
     line: int
     callers: list[query.CallEdge] = field(default_factory=list)
+    # How many call sites matched, which can exceed len(callers); not exact
+    # when the scan of candidate rows itself hit its ceiling.
+    callers_total: int = 0
+    callers_total_exact: bool = True
 
 
 @dataclass
@@ -83,6 +87,38 @@ class TestSuggestion:
 
 
 @dataclass
+class Limit:
+    """How much of one list a report shows, out of how much the analysis found.
+
+    ``total_exact`` is false when the count itself stopped at a scan ceiling,
+    so the real number is at least ``total``.
+    """
+
+    limit: int
+    shown: int = 0
+    total: int = 0
+    total_exact: bool = True
+
+    @property
+    def truncated(self) -> bool:
+        return self.total > self.shown or not self.total_exact
+
+    def add(self, shown: int, total: int, exact: bool = True) -> None:
+        self.shown += shown
+        self.total += total
+        self.total_exact = self.total_exact and exact
+
+    def to_dict(self) -> dict:
+        return {
+            "truncated": self.truncated,
+            "shown": self.shown,
+            "total": self.total,
+            "total_exact": self.total_exact,
+            "limit": self.limit,
+        }
+
+
+@dataclass
 class CIReport:
     base_rev: str | None = None
     stale_files: list[str] = field(default_factory=list)
@@ -93,6 +129,18 @@ class CIReport:
     tests: list[TestSuggestion] = field(default_factory=list)
     # Limits that cut the analysis short. Reported, never silent.
     notes: list[str] = field(default_factory=list)
+    # Per list: how much is shown out of how much was found.
+    limits: dict[str, Limit] = field(default_factory=dict)
+
+    @property
+    def truncated(self) -> bool:
+        return any(item.truncated for item in self.limits.values())
+
+    @property
+    def affected_total(self) -> int:
+        """Affected symbols found, including the ones the limit left out."""
+        item = self.limits.get("affected")
+        return max(len(self.affected), item.total if item else 0)
 
     def ordered_affected(self) -> list[Affected]:
         return sorted(
@@ -105,6 +153,8 @@ class CIReport:
             "base_rev": self.base_rev,
             "stale_files": list(self.stale_files),
             "notes": list(self.notes),
+            "truncated": self.truncated,
+            "limits": {name: item.to_dict() for name, item in self.limits.items()},
             "files": [
                 {"path": item.path, "added": item.added, "deleted": item.deleted}
                 for item in self.diffs
@@ -124,6 +174,11 @@ class CIReport:
                     "kind": symbol.kind,
                     "file": symbol.file,
                     "line": symbol.line,
+                    "callers_total": max(symbol.callers_total, len(symbol.callers)),
+                    "callers_truncated": (
+                        symbol.callers_total > len(symbol.callers)
+                        or not symbol.callers_total_exact
+                    ),
                     "callers": [
                         {
                             "caller": edge.caller_path,
@@ -471,6 +526,9 @@ def _owner_of(path: str) -> str:
     return path
 
 
+CALLER_SCAN_LIMIT = 2000
+
+
 def _callers_by_name(
     conn: sqlite3.Connection,
     symbol: RemovedSymbol,
@@ -496,9 +554,9 @@ def _callers_by_name(
         LEFT JOIN files cf ON cf.id = cs.file_id
         WHERE c.callee_raw = ? OR c.callee_raw LIKE ? ESCAPE '\\' OR c.callee_raw = ?
         ORDER BY c.id
-        LIMIT 2000
+        LIMIT ?
         """,
-        (name, f"%.{_escape_like(name)}", symbol.path),
+        (name, f"%.{_escape_like(name)}", symbol.path, CALLER_SCAN_LIMIT),
     ).fetchall()
 
     # A type is instantiated from anywhere, so its family says nothing about
@@ -508,8 +566,13 @@ def _callers_by_name(
         family = query.type_family(conn, owner) if owner != "/" else set()
 
     edges: list[query.CallEdge] = []
+    total = 0
     for row in rows:
         if family and not (row["caller_parent"] in family or row["caller_path"] == owner):
+            continue
+        # Keep counting past the limit, so the report can say how many it left out.
+        total += 1
+        if len(edges) >= limit:
             continue
         edges.append(
             query.CallEdge(
@@ -522,8 +585,8 @@ def _callers_by_name(
                 line=int(row["line"]),
             )
         )
-        if len(edges) >= limit:
-            break
+    symbol.callers_total = total
+    symbol.callers_total_exact = len(rows) < CALLER_SCAN_LIMIT
     return edges
 
 
@@ -669,40 +732,122 @@ def type_var_changes(conn: sqlite3.Connection, diffs: list[FileDiff]) -> set[str
     return set(type_var_names(conn, diffs))
 
 
-def _descendant_var_readers(
+_IDENT = re.compile(r"[A-Za-z_]\w*")
+_READER_KINDS = ("proc", "verb")
+
+
+def _word_pattern(names: set[str]) -> re.Pattern[str]:
+    """One word-bounded pattern for every name, as `context._referenced_vars` matches."""
+    return re.compile(r"\b(?:" + "|".join(re.escape(name) for name in sorted(names)) + r")\b")
+
+
+def _var_readers(
+    conn: sqlite3.Connection,
+    type_paths: set[str],
+    var_names: set[str],
+) -> list[str]:
+    """Procs on *type_paths* whose body mentions one of *var_names* as a word.
+
+    FTS narrows the candidates (it splits on ``_``, so ``old_value`` also finds
+    a body that says ``old value``); the stored body is then checked with a
+    word-bounded match, so ``cooldown`` does not match ``cooldown_time``. A
+    comment or string that names the var still counts: that over-approximates,
+    which is the safe direction for a gate.
+
+    The FTS body is cut at the indexer's ``MAX_FTS_BODY``; a proc longer than
+    that may mention the var past the cut, so it is kept without checking.
+    """
+    from .indexer import MAX_FTS_BODY
+
+    names = {name for name in var_names if _IDENT.fullmatch(name)}
+    if not type_paths or not names:
+        return []
+    pattern = _word_pattern(names)
+    match = "body : (" + " OR ".join(f'"{name}"' for name in sorted(names)) + ")"
+    kinds = ",".join("?" for _ in _READER_KINDS)
+    found: set[str] = set()
+    paths = sorted(type_paths)
+    for start in range(0, len(paths), 400):
+        chunk = paths[start : start + 400]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT s.path, symbols_fts.body AS body
+            FROM symbols_fts
+            JOIN symbols s ON s.id = symbols_fts.rowid
+            WHERE symbols_fts MATCH ? AND s.kind IN ({kinds})
+              AND s.parent IN ({placeholders})
+            """,
+            (match, *_READER_KINDS, *chunk),
+        ).fetchall()
+        for row in rows:
+            if pattern.search(row["body"] or ""):
+                found.add(row["path"])
+        rows = conn.execute(
+            f"""
+            SELECT path FROM symbols
+            WHERE kind IN ({kinds}) AND parent IN ({placeholders})
+              AND end_byte - start_byte > ?
+            """,
+            (*_READER_KINDS, *chunk, MAX_FTS_BODY),
+        ).fetchall()
+        found.update(row["path"] for row in rows)
+    return sorted(found)
+
+
+def _ancestor_scope(
     conn: sqlite3.Connection,
     type_path: str,
     var_names: set[str],
-    limit: int,
-) -> tuple[list[str], bool]:
-    """Procs on subtypes of *type_path* whose body mentions one of *var_names*.
+) -> dict[str, set[str]]:
+    """Ancestors of *type_path* whose procs can read each of *var_names* off it.
 
-    A proc on ``/obj/item/sword`` reads ``force`` off ``/obj/item`` just as well
-    as the procs declared on ``/obj/item``. FTS is used to find candidates, so
-    the match is token-based: ``old_value`` also matches a body that says
-    ``old value``. That over-approximates, which is the safe direction for a
-    gate. Returns the paths and whether *limit* cut the list short.
+    A line like ``force = 20`` on ``/obj/item/hammer`` overrides a default that
+    ``/obj/item`` declares, and ``/obj/item/proc/attack`` reads it whenever it
+    runs on a hammer. So the ancestors up to (and including) the farthest one
+    that declares the var are in scope. A var the type declares fresh, or a
+    built-in var no ancestor declares, has no ancestor readers.
+    """
+    chain = store.inheritance_chain(conn, type_path)[1:]
+    if not chain:
+        return {}
+    scope: dict[str, set[str]] = {}
+    placeholders = ",".join("?" for _ in chain)
+    for name in sorted(var_names):
+        rows = conn.execute(
+            f"SELECT DISTINCT parent FROM symbols "
+            f"WHERE kind = 'var' AND name = ? AND parent IN ({placeholders})",
+            (name, *chain),
+        ).fetchall()
+        declared = {row["parent"] for row in rows}
+        if not declared:
+            continue
+        farthest = max(chain.index(parent) for parent in declared)
+        for ancestor in chain[: farthest + 1]:
+            scope.setdefault(ancestor, set()).add(name)
+    return scope
+
+
+def var_seed_procs(
+    conn: sqlite3.Connection,
+    type_path: str,
+    var_names: set[str],
+) -> list[str]:
+    """Every proc whose behaviour a changed default of *var_names* on *type_path* can change.
+
+    Those are the procs that mention one of the names (word-bounded) and run
+    with ``src`` of this type: its own procs, its subtypes' procs (which
+    inherit the default unless they override it), and, for a var that
+    overrides an inherited one, the procs of the ancestors that declare it.
     """
     family = query.type_family(conn, type_path)
-    family.discard(type_path)
-    names = sorted(name for name in var_names if re.fullmatch(r"[A-Za-z_]\w*", name))
-    if not family or not names:
-        return [], False
-    match = " OR ".join(f'"{name}"' for name in names)
-    placeholders = ",".join("?" for _ in family)
-    rows = conn.execute(
-        f"""
-        SELECT s.path
-        FROM symbols_fts
-        JOIN symbols s ON s.id = symbols_fts.rowid
-        WHERE symbols_fts MATCH ? AND s.kind = 'proc' AND s.parent IN ({placeholders})
-        ORDER BY s.path
-        LIMIT ?
-        """,
-        (match, *sorted(family), limit + 1),
-    ).fetchall()
-    paths = [row["path"] for row in rows]
-    return paths[:limit], len(paths) > limit
+    readers = set(_var_readers(conn, family, var_names))
+    by_names: dict[frozenset[str], set[str]] = {}
+    for ancestor, names in _ancestor_scope(conn, type_path, var_names).items():
+        by_names.setdefault(frozenset(names), set()).add(ancestor)
+    for names, ancestors in by_names.items():
+        readers.update(_var_readers(conn, ancestors, set(names)))
+    return sorted(readers)
 
 
 MEMBER_LIMIT = 1000
@@ -712,15 +857,15 @@ def _member_procs(
     conn: sqlite3.Connection,
     type_path: str,
     limit: int | None = None,
-) -> tuple[list[str], bool]:
-    """Direct member procs of *type_path*, and whether the limit cut the list short."""
+) -> tuple[list[str], int]:
+    """Direct member procs of *type_path*, cut at *limit*, and how many there are."""
     limit = MEMBER_LIMIT if limit is None else limit
     rows = conn.execute(
-        "SELECT path FROM symbols WHERE parent = ? AND kind = 'proc' ORDER BY start_line LIMIT ?",
-        (type_path, limit + 1),
+        "SELECT path FROM symbols WHERE parent = ? AND kind = 'proc' ORDER BY start_line",
+        (type_path,),
     ).fetchall()
     paths = [row["path"] for row in rows]
-    return paths[:limit], len(paths) > limit
+    return paths[:limit], len(paths)
 
 
 def expand(
@@ -732,19 +877,22 @@ def expand(
     include_synthetic: bool = True,
     var_changed_types: "set[str] | dict[str, set[str]] | None" = None,
     notes: list[str] | None = None,
+    seed_limit: Limit | None = None,
 ) -> dict[str, Affected]:
     """Transitive reverse dependencies of the changed symbols.
 
-    A changed type pulls in its member procs first: a var default on
-    ``/obj/item`` is read by every proc defined on that type, and those procs'
-    callers are the ones that actually break. When *var_changed_types* is
-    given, only types in that set pull in their members, so an edit to a
-    comment or a blank line inside a type does not mark every member as
-    affected. ``None`` keeps the previous behaviour.
+    A changed type pulls in procs first, because a var default is read by
+    procs and those procs' callers are the ones that actually break. When
+    *var_changed_types* is given, only types in it pull in procs, so an edit to
+    a comment or a blank line inside a type does not mark anything as affected.
+    ``None`` keeps the old behaviour: every member proc of a changed type.
 
-    Given a dict (type -> changed var names), the procs on subtypes that
-    mention those names are seeded too, because they read the same default.
-    Any limit that cuts a list short is appended to *notes*.
+    Given a dict (type -> changed var names), a type seeds only the procs that
+    mention one of those names as a word: on the type, its subtypes, and the
+    ancestors that declare an overridden var (see `var_seed_procs`). A type
+    whose names are unknown (an empty set) falls back to all its member procs.
+    Any limit that cuts a list short is appended to *notes* and counted in
+    *seed_limit*.
 
     Symbols under *test_prefix* are skipped: unit tests are the verification
     step, reported separately, not part of the blast radius.
@@ -759,24 +907,24 @@ def expand(
     roots: dict[str, set[str]] = {}
 
     def seed_type(type_path: str) -> None:
-        members, members_cut = _member_procs(conn, type_path)
-        if members_cut and notes is not None:
-            notes.append(
-                f"{type_path} has more than {MEMBER_LIMIT} member procs; "
-                "the callers of the rest were not expanded"
-            )
-        for member in members:
-            roots.setdefault(member, set()).add(type_path)
         names = var_map.get(type_path) if var_map else None
         if names:
-            readers, readers_cut = _descendant_var_readers(conn, type_path, names, MEMBER_LIMIT)
-            if readers_cut and notes is not None:
-                notes.append(
-                    f"more than {MEMBER_LIMIT} subtype procs read the vars of "
-                    f"{type_path}; the rest were not expanded"
-                )
-            for reader in readers:
-                roots.setdefault(reader, set()).add(type_path)
+            procs = var_seed_procs(conn, type_path, names)
+            total = len(procs)
+            kept = procs[:MEMBER_LIMIT]
+            what = f"procs read the changed vars of {type_path}"
+        else:
+            kept, total = _member_procs(conn, type_path)
+            what = f"member procs on {type_path}"
+        if seed_limit is not None:
+            seed_limit.add(len(kept), total)
+        if total > len(kept) and notes is not None:
+            notes.append(
+                f"{total:,} {what}; only {len(kept):,} were expanded "
+                f"(limit {MEMBER_LIMIT:,})"
+            )
+        for member in kept:
+            roots.setdefault(member, set()).add(type_path)
 
     seeded_types: set[str] = set()
     for seed in seeds:
@@ -940,6 +1088,22 @@ def suggest_tests(
     return list(suggestions.values())[:limit]
 
 
+# How far the analysis looks past a report limit, so it can say how much the
+# limit left out. Past these the count itself stops and is marked inexact.
+AFFECTED_SCAN_LIMIT = 5000
+TEST_SCAN_LIMIT = 200
+REMOVED_LIMIT = 200
+
+
+def _cut_affected(affected: dict[str, Affected], limit: int) -> dict[str, Affected]:
+    """The first *limit* affected symbols in report order (depth, then path)."""
+    ordered = sorted(
+        affected.items(),
+        key=lambda item: (item[1].depth, item[1].symbol.path if item[1].symbol else item[0]),
+    )
+    return dict(ordered[: max(limit, 0)])
+
+
 def analyze_diff(
     conn: sqlite3.Connection,
     root: Path,
@@ -951,8 +1115,14 @@ def analyze_diff(
     include_vars: bool = False,
     test_prefix: str = "/datum/unit_test",
     include_synthetic: bool = True,
+    test_limit: int = 10,
 ) -> CIReport:
-    """Run the full change-impact pipeline over parsed `.dm` diffs."""
+    """Run the full change-impact pipeline over parsed `.dm` diffs.
+
+    Every list a limit can cut is counted past the limit (up to a scan
+    ceiling) and recorded in ``report.limits``, with a note, so a short report
+    never looks complete.
+    """
     if not diffs:
         return CIReport(base_rev=base_rev)
 
@@ -964,23 +1134,41 @@ def analyze_diff(
             raise ValueError(f"unknown git revision: {base_rev}")
         old_sources = read_old_sources(root, diffs, base_rev)
 
-    changed = changed_symbols(conn, diffs, include_vars=include_vars)
-    removed = removed_symbols(conn, diffs, old_sources=old_sources)
     notes: list[str] = []
+    limits = {
+        "affected": Limit(limit=limit),
+        "tests": Limit(limit=test_limit),
+        "removed": Limit(limit=REMOVED_LIMIT),
+        "seeds": Limit(limit=MEMBER_LIMIT),
+    }
+
+    changed = changed_symbols(conn, diffs, include_vars=include_vars)
+    removed = removed_symbols(
+        conn, diffs, limit=REMOVED_LIMIT + 1, old_sources=old_sources
+    )
+    limits["removed"].add(
+        min(len(removed), REMOVED_LIMIT), len(removed), exact=len(removed) <= REMOVED_LIMIT
+    )
+    removed = removed[:REMOVED_LIMIT]
+
+    scan_limit = max(limit, AFFECTED_SCAN_LIMIT)
     affected = (
         expand(
             conn,
             changed,
             max_depth=depth,
-            limit=limit,
+            limit=scan_limit,
             test_prefix=test_prefix,
             include_synthetic=include_synthetic,
             var_changed_types=type_var_names(conn, diffs),
             notes=notes,
+            seed_limit=limits["seeds"],
         )
         if depth > 0
         else {}
     )
+    # `expand` stops adding at the scan limit, so the count is a lower bound.
+    affected_exact = len(affected) < scan_limit
     # A call site of a deleted symbol is broken now, not downstream: it belongs
     # at depth 1 no matter how deep the walk goes. `--depth 0` still means "no
     # expansion", so the removed table stays the only report of them.
@@ -995,20 +1183,59 @@ def analyze_diff(
                 existing.roots |= entry.roots
                 existing.depth = min(existing.depth, entry.depth)
 
+    # Tests are looked up from everything found, not only the part that is
+    # shown, so a cut affected list does not also hide the tests to run.
     tests = suggest_tests(
         conn,
         set(affected),
         [item.path for item in diffs],
         test_prefix=test_prefix,
+        limit=max(test_limit, TEST_SCAN_LIMIT),
         removed_paths={symbol.path for symbol in removed},
     )
+    limits["tests"].add(
+        min(len(tests), test_limit),
+        len(tests),
+        exact=len(tests) < max(test_limit, TEST_SCAN_LIMIT),
+    )
+    tests = tests[: max(test_limit, 0)]
+
+    shown = _cut_affected(affected, limit)
+    limits["affected"].add(len(shown), len(affected), exact=affected_exact)
+
+    for name, item in limits.items():
+        if not item.truncated:
+            continue
+        total = f"{item.total:,}" if item.total_exact else f"at least {item.total:,}"
+        if name == "affected":
+            notes.append(
+                f"affected downstream: showing {item.shown:,} of {total} "
+                "(raise --limit to see more)"
+            )
+        elif name == "tests":
+            notes.append(f"suggested tests: showing {item.shown:,} of {total}")
+        elif name == "removed":
+            notes.append(
+                f"removed symbols: showing {item.shown:,} of {total} "
+                f"(limit {REMOVED_LIMIT:,})"
+            )
+        # Seed cuts are noted per type by `expand`.
+    for symbol in removed:
+        if symbol.callers_total > len(symbol.callers) or not symbol.callers_total_exact:
+            more = "" if symbol.callers_total_exact else "at least "
+            notes.append(
+                f"{symbol.path}: showing {len(symbol.callers):,} of "
+                f"{more}{symbol.callers_total:,} call sites"
+            )
+
     return CIReport(
         base_rev=base_rev,
         stale_files=stale,
         diffs=diffs,
         changed=changed,
         removed=removed,
-        affected=affected,
+        affected=shown,
         tests=tests,
         notes=notes,
+        limits=limits,
     )

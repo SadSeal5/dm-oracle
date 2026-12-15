@@ -737,7 +737,7 @@ def ci(
 
     if as_json:
         console.print_json(json.dumps(report.to_dict()))
-        if fail_on_affected and report.affected:
+        if fail_on_affected and report.affected_total:
             raise typer.Exit(1)
         return
 
@@ -747,11 +747,19 @@ def ci(
     tests = report.tests
     ordered = report.ordered_affected()
 
+    def counted(name: str, shown: int) -> str:
+        """``12`` when the list is whole, ``12 of 340`` when a limit cut it."""
+        item = report.limits.get(name)
+        if item is None or not item.truncated:
+            return f"[bold]{shown:,}[/]"
+        total = f"{item.total:,}" if item.total_exact else f"{item.total:,}+"
+        return f"[bold]{shown:,}[/] of [bold]{total}[/]"
+
     console.print(
         f"[bold]{len(report.diffs)}[/] changed .dm file(s), "
         f"[bold]{len(changed)}[/] changed symbol(s), "
-        f"[bold]{len(removed)}[/] removed symbol(s), "
-        f"[bold]{len(affected)}[/] affected downstream"
+        f"{counted('removed', len(removed))} removed symbol(s), "
+        f"{counted('affected', len(affected))} affected downstream"
     )
 
     if removed:
@@ -765,7 +773,8 @@ def ci(
                 f"[red]{escape(symbol.path)}[/]",
                 symbol.kind,
                 escape(f"{symbol.file}:{symbol.line}"),
-                str(len(symbol.callers)),
+                f"{max(symbol.callers_total, len(symbol.callers)):,}"
+                + ("" if symbol.callers_total_exact else "+"),
             )
         console.print(table)
         if len(removed) > 15:
@@ -802,6 +811,11 @@ def ci(
         console.print(table)
         if len(ordered) > limit:
             console.print(f"[dim]… {len(ordered) - limit:,} more (use --limit)[/]")
+        elif report.limits.get("affected") and report.limits["affected"].truncated:
+            item = report.limits["affected"]
+            more = item.total - len(ordered)
+            suffix = "+" if not item.total_exact else ""
+            console.print(f"[yellow]… {more:,}{suffix} more not shown (raise --limit)[/]")
 
     if tests:
         table = Table(title="suggested tests", header_style="bold")
@@ -810,10 +824,16 @@ def ci(
         for suggestion in tests:
             table.add_row(f"[green]{suggestion.path}[/]", suggestion.reason)
         console.print(table)
+        item = report.limits.get("tests")
+        if item is not None and item.truncated:
+            suffix = "+" if not item.total_exact else ""
+            console.print(
+                f"[yellow]… {item.total - len(tests):,}{suffix} more suggested tests not shown[/]"
+            )
     else:
         console.print("[dim]no unit tests reference the affected symbols[/]")
 
-    if fail_on_affected and affected:
+    if fail_on_affected and report.affected_total:
         raise typer.Exit(1)
 
 
