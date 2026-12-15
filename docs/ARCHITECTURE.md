@@ -305,7 +305,8 @@ Scoring (lower is better). Each weight is a `RANK_*` constant in `query.py`:
 ```
 -300          name == query (single token), or name == joined    RANK_EXACT_NAME
 -max(25·m²,   the larger of: m tokens present as path words       RANK_PATH_TOKEN
-  80 - 2·p)   and the FTS bonus at FTS position p (floored at 0,  RANK_FTS_TOP,
+  80 - 2·p)   (plus 0.5 per other token in the doc comment) and   RANK_DOC_WORD
+              the FTS bonus at FTS position p (floored at 0,      RANK_FTS_TOP,
               not for an exact name)                              RANK_FTS_STEP
 -80           kind == proc                                        RANK_PROC
   0           kind == type
@@ -333,9 +334,26 @@ have been tried on these sets, so measured gains are optimistic.
 
 Path words are the segments split on `/` and `_`, plus the camelCase words
 of three or more letters (`store.name_words`: `RegisterSignal` gives
-`register` and `signal`). There is no stemming, so `damages` does not match
-`damage`. A compound from step 4 that equals a path word counts as both of
-its query words.
+`register` and `signal`). Path words are not stemmed, so `damages` does not
+match a `damage` segment. A compound from step 4 that equals a path word
+counts as both of its query words.
+
+A query token of two or more letters that is not a path word but appears in
+the hit's doc comment adds `RANK_DOC_WORD` (0.5) to m. Doc words are compared
+after a small suffix stemmer (`_stem`: plural, `-ing`, `-ed`), so "picked"
+matches "pick" and "mixtures" matches "mixture". Before this, m counted path
+words only: a hit whose path held two common question words ("check" and
+"holder", "mob" and "up") scored 100 and beat the proc whose doc comment
+answered the question, which only got the full-text bonus (at most 80). That
+was the largest class of misses on the hand-written sets (28 of 87: the
+expected proc was in the full-text top 20 but ranked 6th to 180th). The
+weight was swept at 0.3 to 1.0 on `ss13.json` and `ss13_dev.json`; 0.4 to 0.6
+all improve both, 1.0 helps `ss13.json` but costs the developer set MRR.
+Counting the whole doc comment beat counting its first paragraph or first
+200 or 400 characters. The doc-derived sets use the doc comment's first
+sentence as the question, so this signal nearly saturates them (recall@5
+98 to 100%); they no longer tell doc-matching changes apart, and the
+hand-written sets are the check for those.
 
 The path bonus and the FTS bonus do not add up; the larger one counts.
 Previously the FTS bonus applied only when no path word matched, so one shared

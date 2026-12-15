@@ -274,6 +274,38 @@ def search_text(
     return results[:limit]
 
 
+def _stem(word: str) -> str:
+    """A plural or -ing/-ed ending stripped: "picked" -> "pick", "mixtures" -> "mixture".
+
+    Deliberately small: it only needs to bring a query word and a doc-comment
+    word to the same form, and both sides go through it.
+    """
+    if len(word) <= 4:
+        return word
+    if word.endswith("ies"):
+        return word[:-3] + "y"
+    if word.endswith(("sses", "xes", "zes", "ches", "shes")):
+        return word[:-2]
+    if word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        return word[:-1]
+    for suffix in ("ing", "ed"):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            word = word[: -len(suffix)]
+            # "stopped" -> "stopp" -> "stop", but "filled" keeps its "ll".
+            if len(word) > 3 and word[-1] == word[-2] and word[-1] not in "lsz":
+                word = word[:-1]
+            return word
+    return word
+
+
+def _doc_words(doc: str) -> set[str]:
+    """Lower-case words of a doc comment, with their stems."""
+    words = set(re.findall(r"[a-z0-9]+", doc.lower()))
+    words.update(word.lower() for word in store.name_words(doc))
+    words.update({_stem(word) for word in words})
+    return words
+
+
 _COMPOUND_SPAN = 2  # join query words at most this many content words apart
 
 
@@ -298,6 +330,7 @@ RANK_OTHER_KIND = 20.0  # vars, verbs and macro-declared procs rank below types
 RANK_FTS_TOP = 80.0  # best full-text position bonus
 RANK_FTS_STEP = 2.0  # bonus lost per full-text position
 RANK_LENGTH = 0.05  # per character of path: shorter (more basic) paths first
+RANK_DOC_WORD = 0.5  # a query word found only in the doc comment, as a fraction of a path match
 
 
 def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[SymbolHit]:
@@ -385,7 +418,18 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
         found = {token for token in token_set if token in segments}
         for segment in segments & compounds.keys():
             found.update(compounds[segment])
-        matched = len(found)
+        matched = float(len(found))
+        # A query word the path lacks but the doc comment has still counts, at
+        # a discount: "check if a holder contains a reagent" reaches
+        # `/datum/reagents/proc/has_reagent` ("Returns a reagent from this
+        # holder if ..."). Without it any path holding three common question
+        # words (`check_if_greater_rights_than_holder`) won.
+        if RANK_DOC_WORD and hit.doc:
+            words = _doc_words(hit.doc)
+            matched += RANK_DOC_WORD * sum(
+                1 for token in token_set - found
+                if len(token) >= 2 and (token in words or _stem(token) in words)
+            )
         path_bonus = matched * matched * RANK_PATH_TOKEN
         if not exact and name in token_set:
             value -= RANK_NAME_TOKEN
