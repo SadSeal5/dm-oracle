@@ -196,12 +196,16 @@ narrowings.
 
 ## 5. Retrieval
 
-`hybrid_search` merges four candidate sources:
+`hybrid_search` merges five candidate sources:
 
 1. `find(query)` — path substring, exact names first.
 2. `find(tokens_joined_by_underscore)` — `"bullet act"` → `bullet_act`.
 3. `find(token)` per token (length ≥ 3).
-4. FTS5 `"token1" OR "token2" …` over path/name/signature/doc/body.
+4. Names equal to two nearby query words written as one (`_compounds`):
+   "knock a mob down" looks up `knockdown` and finds `Knockdown`. Pairs are
+   at most two content words apart, and only whole names are looked up, by
+   the case-insensitive name index.
+5. FTS5 `"token1" OR "token2" …` over path/name/signature/doc/body.
 
 `_fts_query` passes text through as FTS syntax only when it contains an
 uppercase `AND`/`OR`/`NOT`/`NEAR` or a `" * : ( )` character. FTS5 operators
@@ -213,13 +217,13 @@ Scoring (lower is better). Each weight is a `RANK_*` constant in `query.py`:
 
 ```
 -300          name == query (single token), or name == joined    RANK_EXACT_NAME
--25·m²        m tokens present as path segments                   RANK_PATH_TOKEN
+-max(25·m²,   the larger of: m tokens present as path words       RANK_PATH_TOKEN
+  80 - 2·p)   and the FTS bonus at FTS position p (floored at 0,  RANK_FTS_TOP,
+              not for an exact name)                              RANK_FTS_STEP
 -80           kind == proc                                        RANK_PROC
   0           kind == type
 +20           kind is var or verb                                 RANK_OTHER_KIND
 -30           name is one of the query tokens (not exact)         RANK_NAME_TOKEN
--(80 - 2·p)   FTS rank bonus at FTS position p, floored at 0,     RANK_FTS_TOP,
-              only when no path token matched                     RANK_FTS_STEP
 +0.05·len     per character of path                               RANK_LENGTH
 ```
 
@@ -234,9 +238,19 @@ Doc-derived queries are the symbol's own doc text, which favours full-text
 matches; check every change on the hand-written sets too. About 50 settings
 have been tried on these sets, so measured gains are optimistic.
 
-Path tokens are split on `/` and `_`, so `damages` does not match `damage`.
-The FTS bonus is reserved for candidates that path search could not justify —
-that is what lets body-text matches compete with literal path matches.
+Path words are the segments split on `/` and `_`, plus the camelCase words
+of three or more letters (`store.name_words`: `RegisterSignal` gives
+`register` and `signal`). There is no stemming, so `damages` does not match
+`damage`. A compound from step 4 that equals a path word counts as both of
+its query words.
+
+The path bonus and the FTS bonus do not add up; the larger one counts.
+Previously the FTS bonus applied only when no path word matched, so one shared
+word (`after` in `afterShuttleMove`, `card` in a type path) switched off the
+full-text evidence entirely, and the proc whose doc comment matched the
+question lost to any short path sharing one word. Taking the larger bonus
+instead raised recall@5 on every eval set; measured on its own, the doc sets
+gained 20 to 28 points.
 
 ### Vector layer
 
@@ -350,6 +364,15 @@ hint.
 FTS5 is external-content-free: rows are inserted explicitly with the symbol
 id as `rowid`, so deleting a symbol requires deleting its FTS row first (the
 indexer does this in `delete_file` and `_dedupe`).
+
+Schema v10 stores the words of camelCase identifiers next to the path and
+name in `symbols_fts` (`store.camel_words`): the row for
+`/datum/proc/RegisterSignal` has path `/datum/proc/RegisterSignal Register
+Signal`. FTS5's `unicode61` tokenizer splits `adjust_brute_loss` at the
+underscores but keeps `RegisterSignal` as one token, so before v10 "register a
+signal" could not reach it through full-text search. snake_case names get
+nothing extra, so their bm25 scores are unchanged. Only these two FTS columns
+change; `symbols.path` and `symbols.name` hold the identifier as written.
 
 Schema v9 adds `symbols_path_tri`, an FTS5 trigram index over `symbols.path`.
 `find` uses it for patterns of three or more characters instead of scanning
