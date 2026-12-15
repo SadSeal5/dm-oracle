@@ -273,6 +273,20 @@ def search_text(
     return results[:limit]
 
 
+_COMPOUND_SPAN = 2  # join query words at most this many content words apart
+
+
+def _compounds(tokens: list[str]) -> dict[str, tuple[str, str]]:
+    """Nearby word pairs written as one word: "knock a mob down" -> knockdown."""
+    words = [token.lower() for token in tokens]
+    out: dict[str, tuple[str, str]] = {}
+    for i, first in enumerate(words):
+        for second in words[i + 1 : i + 1 + _COMPOUND_SPAN]:
+            if first.isalpha() and second.isalpha() and len(first) >= 3 and len(second) >= 2:
+                out.setdefault(first + second, (first, second))
+    return out
+
+
 # Scoring weights for `hybrid_search`. Lower scores rank first. Each one is
 # named so the eval sets can be swept without touching the scorer.
 RANK_EXACT_NAME = 300.0  # name equals the query (or the joined tokens)
@@ -325,6 +339,18 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
     for token in tokens:
         if len(token) >= 3:
             find_once(token)
+    # "knock down" names `Knockdown`: two nearby query words written as one.
+    # Only whole names are looked up, by the case-insensitive name index.
+    compounds = _compounds(tokens)
+    if compounds:
+        placeholders = ",".join("?" for _ in compounds)
+        rows = conn.execute(
+            _SYMBOL_SELECT
+            + f" WHERE s.name COLLATE NOCASE IN ({placeholders})"
+            + " ORDER BY LENGTH(s.path), s.path, s.id LIMIT ?",
+            (*compounds, pool),
+        ).fetchall()
+        push([_row_to_hit(row) for row in rows])
     # Positions come from pure bm25 order. The promoted order moved any hit
     # whose name is a query word ("mob", "item") ahead of the best text match,
     # and over a pool this size that pushed the real match far down.
@@ -338,11 +364,14 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
     multi = len(tokens) > 1
 
     def path_tokens(path: str) -> set[str]:
-        return {part for part in re.split(r"[/_]", path.lower()) if part}
+        # Whole segments and their words: `RegisterSignal` also yields
+        # `register` and `signal`, as `adjust_brute_loss` yields its parts.
+        parts = {part for part in re.split(r"[/_]", path.lower()) if part}
+        parts.update(word.lower() for word in store.name_words(path) if len(word) >= 3)
+        return parts
 
     def score(hit: SymbolHit) -> float:
         name = hit.name.lower()
-        path = hit.path.lower()
         value = 0.0
         exact = False
         if name == query_lower:
@@ -351,9 +380,12 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
         elif not multi and name == joined_lower:
             value -= RANK_EXACT_NAME
             exact = True
-        segments = path_tokens(path)
-        matched = sum(1 for token in token_set if token in segments)
-        value -= matched * matched * RANK_PATH_TOKEN
+        segments = path_tokens(hit.path)
+        found = {token for token in token_set if token in segments}
+        for segment in segments & compounds.keys():
+            found.update(compounds[segment])
+        matched = len(found)
+        path_bonus = matched * matched * RANK_PATH_TOKEN
         if not exact and name in token_set:
             value -= RANK_NAME_TOKEN
         if hit.kind == "proc":
@@ -362,10 +394,12 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
             value -= 0
         else:
             value += RANK_OTHER_KIND
-        if not exact and matched == 0:
+        fts_bonus = 0.0
+        if not exact:
             fts_position = fts_positions.get(hit.path)
             if fts_position is not None:
-                value -= max(0, RANK_FTS_TOP - fts_position * RANK_FTS_STEP)
+                fts_bonus = max(0.0, RANK_FTS_TOP - fts_position * RANK_FTS_STEP)
+        value -= max(path_bonus, fts_bonus)
         value += len(hit.path) * RANK_LENGTH
         return value
 

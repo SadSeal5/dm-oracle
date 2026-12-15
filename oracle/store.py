@@ -7,6 +7,7 @@ external service.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -30,6 +31,37 @@ BUILTIN_PARENTS: dict[str, str] = {
     "/image": "/datum",
     "/mutable_appearance": "/image",
 }
+
+
+_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+
+
+def name_words(name: str) -> list[str]:
+    """The words of a DM identifier, split at underscores and case changes.
+
+    ``RegisterSignal`` gives ``["Register", "Signal"]``, ``dropItemToGround``
+    gives ``["drop", "Item", "To", "Ground"]`` and ``HTMLParser`` gives
+    ``["HTML", "Parser"]``. Non-ASCII letters are dropped, so the words are
+    only ever an addition to the identifier itself.
+    """
+    return _WORD.findall(name)
+
+
+def camel_words(text: str) -> str:
+    """The words of every camelCase identifier in *text*, space-separated.
+
+    FTS5's unicode61 tokenizer splits ``adjust_brute_loss`` at the underscores
+    but keeps ``RegisterSignal`` as one token, so "register a signal" could not
+    reach it. The index stores these words next to the name and path. Parts
+    the tokenizer already separates are left out, so a snake_case name gets
+    nothing extra and its bm25 weight does not change.
+    """
+    words: list[str] = []
+    for chunk in re.split(r"[^0-9A-Za-z]+", text):
+        parts = name_words(chunk)
+        if len(parts) > 1:
+            words.extend(parts)
+    return " ".join(words)
 
 
 class SchemaMismatch(RuntimeError):
@@ -504,11 +536,16 @@ def insert_symbols(conn: sqlite3.Connection, rows: Sequence[SymbolRow]) -> list[
     return ids
 
 
+def _with_words(text: str) -> str:
+    words = camel_words(text)
+    return f"{text} {words}" if words else text
+
+
 def insert_fts(conn: sqlite3.Connection, symbol_id: int, path: str, name: str,
                signature: str | None, doc: str | None, body: str) -> None:
     conn.execute(
         "INSERT INTO symbols_fts(rowid, path, name, signature, doc, body) VALUES(?, ?, ?, ?, ?, ?)",
-        (symbol_id, path, name, signature or "", doc or "", body),
+        (symbol_id, _with_words(path), _with_words(name), signature or "", doc or "", body),
     )
 
 
