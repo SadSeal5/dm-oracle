@@ -568,18 +568,40 @@ cycle-safe, so its only bound is memory; the cap is 200,000 rather than the
    ancestors up to the one that declares it. An edit elsewhere in the type body
    (a comment, the header) seeds nothing; a type whose var names cannot be
    determined falls back to all its member procs. A var read from outside the
-   type (`I.force` in a `/mob` proc) is not a seed: that needs the type of `I`.
+   type (`I.force` in a `/mob` proc) is a seed when the receiver's type can
+   hold the changed type: candidates come from FTS on the var name, each
+   `x.name` / `a.b.name` match (not followed by `(` or a plain `=`) is typed
+   with the call resolver's `_infer_receiver` (typed params, locals, `istype`
+   narrowings, typed var chains, globals), and the type `U` must be the
+   changed type or a subtype that does not set the var itself on the way down,
+   or an ancestor within the override scope above. Untyped receivers, `:`
+   accesses and chains through a call or index are skipped, so this can miss
+   a read but does not guess one. The resolver is built once per run (about
+   2 s on tgstation) and only when needed.
    A BFS over `calls.callee_path` walks callers outward, one SQL
    query per level and per chunk of 400 paths. Roots propagate outward with the
    frontier (`roots[caller] |= roots[callee]`), so each affected symbol can say
    which change it is downstream of. Symbols under the test prefix are skipped:
    tests are the verification step, not the blast radius.
-5. **Suggest tests.** First, unit tests that call an affected proc (an exact
-   edge into `/datum/unit_test/...`), plus tests whose raw call name matches a
-   removed symbol. Then, as a fallback, unit tests whose body mentions a
-   changed file's stem, searched per word because FTS splits on underscores.
-   Suggestions are reported at the datum level (`/datum/unit_test/mob_damage`,
-   not its `Run` proc).
+5. **Suggest tests.** Every call edge out of a test proc is matched against
+   the seeds (depth 0) and the affected symbols (their depth). The seeds
+   matter most: `expand` reports only their callers, so before they were
+   matched a test that called the changed proc directly was missed. A call
+   recorded against a base proc matches an override target on a subtype of
+   its owner (the reverse of `dispatch_base_paths`, walked over the few test
+   calls instead of every target), unless the call's receiver is typed and
+   that type is neither an ancestor nor a descendant of the override's owner.
+   A test proc that is itself a seed (it reads the changed var) is suggested
+   directly. Tests also reach code by creating objects through a helper
+   (`allocate(/obj/item/sword)` runs `Initialize` through a dynamic `new`,
+   which has no edge), so a type path passed as a call's first argument or to
+   `new` counts as a creation of that type: it reaches a changed `New` or
+   `Initialize` on the type or an ancestor. Tests whose raw call name matches a
+   removed symbol come with the direct ones; then, as a fallback, unit tests
+   whose body mentions a changed file's stem, searched per word because FTS
+   splits on underscores. Suggestions are ranked by depth, an exact call
+   before a dispatch before a creation, and reported at the datum level
+   (`/datum/unit_test/mob_damage`, not its `Run` proc), each with its reason.
 
 `--fail-on-affected` turns the report into a gate: exit 1 if the affected set
 is non-empty, counted before `--limit` cuts it.

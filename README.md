@@ -311,9 +311,14 @@ oracle -r <repo> ci --fail-on-affected --json
 ```
 
 It parses the unified diff, maps every hunk to the symbols whose line span it
-intersects, expands those along the reverse call graph, and suggests tests:
-first unit tests that call an affected proc, then unit tests whose body
-mentions a changed file.
+intersects, expands those along the reverse call graph, and suggests tests,
+closest first: unit tests that call a changed proc (or a proc that reads a
+changed var) directly, tests that create a type whose `New`/`Initialize`
+changed (`allocate(/obj/item/food/pizza)`), then tests that call an affected
+proc at depth 1, 2, 3, and last unit tests whose body mentions a changed file.
+A call written against a base proc counts when it can dispatch to the changed
+override; when the receiver is typed and cannot hold the override, it does not.
+Each suggestion says why (`calls changed /mob/living/proc/set_combat_mode`).
 
 A **deleted file** has no new side to anchor to, so the diff's removed lines are
 parsed back into symbols and every surviving call site that used their name is
@@ -341,8 +346,12 @@ no downstream walk.
 
 A changed `var` line on a type seeds only the procs that mention that var as a
 whole word: on the type, on its subtypes, and, for an override such as
-`force = 20`, on the ancestors that declare it. An edit to some other line of
-the type body seeds nothing.
+`force = 20`, on the ancestors that declare it. Procs elsewhere that read the
+var through a typed reference are seeds too: `H.hairstyle` where `H` is a
+typed argument, local, `istype` narrowing or var chain (`user.held.force`)
+whose type can hold the changed type. A plain write (`H.hairstyle = "Bald"`),
+an untyped `M:hairstyle` and a receiver typed as a subtype that sets the var
+itself are not. An edit to some other line of the type body seeds nothing.
 
 Limits never cut a list silently. When the affected list, the suggested tests,
 the removed symbols or their call sites are longer than shown, the summary
