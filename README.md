@@ -368,8 +368,8 @@ oracle -r <repo> context "how does being hit work" --semantic --budget 8000
 oracle -r <repo> symbol-context /obj/item/proc/attack_self --budget 8000
 ```
 
-A real bundle for `"supermatter delaminate"` (budget 6,000) contains 11
-symbols and ~5,900 tokens: the base `delaminate` proc, the delamination
+A real bundle for `"supermatter delaminate"` (budget 6,000) contains 15
+symbols and ~6,000 tokens: the base `delaminate` proc, the delamination
 subtypes, their callees, and the callers that trigger them. That is the whole
 answer, with file:line anchors, instead of 7,500 files.
 
