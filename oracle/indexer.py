@@ -172,6 +172,7 @@ def _write_parsed(conn: sqlite3.Connection, parsed: ParsedFile, file_id: int) ->
     store.insert_defines(conn, [(file_id, name, value, line) for name, value, line in parsed.defines])
     store.insert_params(conn, file_id, parsed.params)
     store.insert_locals(conn, file_id, parsed.locals)
+    store.insert_macro_calls(conn, file_id, parsed.macro_calls)
     return len(ids), len(call_rows)
 
 

@@ -29,7 +29,7 @@ FILES = {
 
 TABLES = [
     "symbols", "calls", "inherits", "defines", "params", "locals",
-    "signals", "narrowings", "type_declarations",
+    "signals", "narrowings", "type_declarations", "macro_calls",
 ]
 
 

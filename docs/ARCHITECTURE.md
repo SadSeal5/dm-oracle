@@ -52,6 +52,15 @@ every declaration in the repository.
 inside `var_type` → `var_subtype` → `var_assignment`. The parser searches
 descendants for the first `var_assignment` and takes its identifier.
 
+SpacemanDMM's access macros (`VAR_FINAL/mob/living/owner`, `VAR_PRIVATE/...`,
+`VAR_PROTECTED/...`) are not `var` to the grammar, which parsed them as a type
+path: the var vanished and a bogus `/datum/x/VAR_FINAL/mob/living/owner` type
+took its place (766 such types on tgstation, including `owner` on every status
+effect). Before parsing, a line-leading `VAR_FINAL/` is rewritten to
+`var/final/` (likewise `var/private/`, `var/protected/`). The rewrite is the
+same length, so byte offsets and line numbers still match the file on disk;
+`private`/`protected` are stripped like `static` when the declared type is read.
+
 ### Defines
 
 `#define` is line-oriented, and the grammar is not a reliable source for it:
@@ -79,6 +88,11 @@ Inside a proc body, `var/mob/living/target = user` is a `var_definition` whose
 `var_assignment`, so the type is `/mob/living`. A `for(var/mob/M in range(3))`
 loop produces an `inline_var_definition` instead, and the same
 last-segment-is-the-name rule applies.
+
+The name sits inside the `var_assignment`, so the sliced text is already the
+type: `var/obj/item/item = x` is an `/obj/item`. (Stripping a trailing segment
+equal to the name, as the parser once did, typed it `/obj`, and `var/list/list`
+not at all: 1,914 tgstation locals are named after their own type.)
 
 Locals are stored per proc path, so they are only visible inside the proc that
 declares them — unlike type-level vars, which are inherited. Lookup order is
@@ -130,6 +144,7 @@ Inputs: `callee_raw`, `caller_path`, `file_id`.
 ```
 exact path?           → exact
 ".." / "."?           → same proc on the nearest ancestor that defines it
+                      → engine proc (`New`, `Del`, `Click`, …) → builtin
 "/..."?               → type / declared / exact
 "receiver.name"?      → infer receiver type, walk ancestors
 bare name?            → caller type chain (implicit src)
@@ -150,9 +165,33 @@ bare name?            → caller type chain (implicit src)
 3. parameter of the caller proc → declared type from `params`.
 4. local variable in the caller proc → declared type from `locals`.
 5. type-level var on the caller's ancestor chain → declared type from `var_type`.
-6. builtin var (`client`, `loc`, `contents`, …).
+6. global var, including those declared by macros (below); `global.x` skips
+   steps 3–5.
+7. builtin var (`client`, `loc`, `contents`, …).
 
 Then `name` is looked up on that type and its ancestors.
+
+### Globals declared by macros
+
+tgstation declares its globals through macros. `SUBSYSTEM_DEF(tgui)` expands
+to `var/global/datum/controller/subsystem/tgui/SStgui`, and
+`GLOBAL_DATUM_INIT(manifest, /datum/manifest, new)` to
+`/datum/controller/global_vars/var/global/datum/manifest/manifest`, a var of
+the `GLOB` datum. The parser records every top-level macro invocation in
+`macro_calls`; the resolver expands each one with the indexed function-like
+`#define` bodies (parameter substitution, `##` pasting, nested invocations,
+depth 8 — nothing about these macros is hard-coded) and reads the `var/`
+declarations out of the result. An expansion that ends in a type path
+(`SUBSYSTEM_DEF` ends in `/datum/controller/subsystem/tgui`) owns the macro's
+indented body, so the typed vars declared there become vars of that type.
+Before this, the 3,000+ `SSfoo.bar()` and `GLOB.x.bar()` calls on tgstation
+were name-only guesses (`virtual`/`ambiguous`).
+
+`..()` in a proc that no ancestor in the code defines is the engine's own proc
+when the name is one (`/datum/New`, `/atom/Click`, `/atom/movable/Move`, …);
+those are `builtin`. The engine set answers `..()` only: a member call
+`loc.Enter(x)` on an `/atom` must still reach the code's `/turf/proc/Enter`
+through name lookup.
 
 ### Virtual dispatch
 
@@ -360,6 +399,10 @@ index) drops the triggers, writes every symbol, then recreates them and
 rebuilds the index in one pass (`suspend_path_trigram`, `resume_path_trigram`).
 Incremental runs keep the triggers, so edits and deletes stay in step.
 
+Schema v10 adds `macro_calls`: top-level macro invocations (`name`, argument
+text, line, typed vars of the indented body). The resolver expands them with
+the indexed `#define` bodies to find the globals they declare (§4).
+
 `run_index` first decides which files to parse (stat, then read and hash only
 what changed). With 64 or more to parse, it parses them in a fork-based
 process pool (`index --jobs`, default one per CPU up to 8) and writes the
@@ -554,7 +597,18 @@ file.
 ## 12. Known gaps
 
 * `call(target, "name")` and `call(src, proc_ref)` are dynamic and unresolved.
-* Locals without an explicit type (`var/x = f()`) are not inferred.
+* Locals without an explicit type (`var/x = f()`) are not inferred, and a
+  receiver chain through a proc call (`owner.get_bloodtype()?.foo()`) stops at
+  the call.
+* Call sites inside macro bodies that are not procs (`ADMIN_VERB(...)`,
+  `GAME_VERB(...)` blocks) have no caller symbol, so their params and locals
+  are unknown. After the receiver-typing fixes this is the largest remaining
+  cause of guessed edges on tgstation: about half of the 1,031 `unresolved`,
+  391 `ambiguous` and 708 `virtual` rows.
+* A `var` block (`var` on its own line, names indented below) yields only its
+  first var.
+* `new mat.sheet_type(loc)` with a type held in a var is recorded as an
+  unresolved call (121 rows on tgstation).
 * `#if` branches are all indexed.
 * The embedding model is general English; `ex_act` and other BYOND jargon are
   outside its vocabulary, so `"explosion damage"` still misses.

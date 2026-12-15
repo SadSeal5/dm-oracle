@@ -112,6 +112,9 @@ via `RegisterSignal` (macro name and string value are aliased through the
 linked the same way, composing with their receiver (`CALLBACK(machine,
 PROC_REF(handler))` resolves on `machine`'s type), and `if(istype(var,
 /type))` blocks refine receiver inference to the innermost narrowed type.
+Globals declared through macros (`SUBSYSTEM_DEF(x)` → `SSx`,
+`GLOBAL_DATUM_INIT(x, /type, ...)` → `GLOB.x`) are expanded from the indexed
+`#define` bodies, so `SSshuttle.request()` resolves on the subsystem's type.
 See `docs/ARCHITECTURE.md` for the one-line definitions of `PROC_REF`,
 `TYPE_PROC_REF`, `GLOBAL_PROC_REF`, `RegisterSignal` and `SEND_SIGNAL`.
 
