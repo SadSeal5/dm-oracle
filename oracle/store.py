@@ -9,10 +9,9 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Iterator, Mapping, Sequence
+from typing import Iterable, Mapping, Sequence
 
 SCHEMA_VERSION = 11
 
@@ -362,20 +361,39 @@ class IndexIncomplete(RuntimeError):
 
 
 def ensure_complete(conn: sqlite3.Connection) -> None:
-    """Refuse to answer from an index whose call graph is half-built.
+    """Refuse to answer from an index that is not complete.
 
-    The indexer commits the file rows and a `needs_resolve` marker first, then
-    dedupes and resolves calls in later commits. A reader that runs in between
-    would see duplicate type rows and unresolved call edges and report them as
-    fact. The marker is cleared only after resolution finishes, and it is
-    durable, so a crash leaves it set and the next query refuses instead of
-    answering from a partial graph.
+    The indexer writes files, dedupes types and resolves calls in one
+    transaction, so a reader only ever sees a complete index. Two states still
+    reach this check: a database whose first build has not committed yet (no
+    tables), and an index left by an older build of dm-oracle, which committed
+    the file rows and a `needs_resolve` marker before resolving and could be
+    interrupted in between. Both refuse instead of answering from a partial graph.
     """
-    if get_meta(conn, "needs_resolve", "0") == "1":
+    try:
+        flag = get_meta(conn, "needs_resolve", "0")
+    except sqlite3.OperationalError as exc:
+        raise IndexIncomplete(
+            "the index is still being built; retry when `oracle index` finishes"
+        ) from exc
+    if flag == "1":
         raise IndexIncomplete(
             "the index is being refreshed or an earlier refresh was interrupted; "
             "retry, or run `oracle index` to finish it"
         )
+
+
+def begin_read(conn: sqlite3.Connection) -> None:
+    """Pin one snapshot for every later read on *conn*, then check it is complete.
+
+    In WAL mode each statement outside a transaction reads the latest commit,
+    so a command that runs many queries could mix two refreshes (symbol ids
+    change on re-index). A deferred BEGIN plus the first read fixes the
+    snapshot until the connection commits or closes; writers are not blocked.
+    """
+    if not conn.in_transaction:
+        conn.execute("BEGIN")
+    ensure_complete(conn)
 
 
 def is_old_index(conn: sqlite3.Connection) -> int | None:
@@ -419,6 +437,37 @@ def init_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _schema_statements() -> tuple[str, ...]:
+    """SCHEMA split into single statements, without its PRAGMAs."""
+    statements: list[str] = []
+    pending = ""
+    for line in SCHEMA.splitlines(keepends=True):
+        pending += line
+        if sqlite3.complete_statement(pending):
+            statement = pending.strip()
+            pending = ""
+            if not statement.upper().startswith("PRAGMA"):
+                statements.append(statement)
+    return tuple(statements)
+
+
+_SCHEMA_STATEMENTS = _schema_statements()
+
+
+def create_schema(conn: sqlite3.Connection) -> None:
+    """`init_schema` without the commit, for use inside a write transaction.
+
+    ``executescript`` commits before it runs, so the indexer creates the
+    tables statement by statement instead: a reader never sees the new, empty
+    tables of an index that is still being built.
+    """
+    for statement in _SCHEMA_STATEMENTS:
+        conn.execute(statement)
+    for statement in PATH_TRIGRAM_TRIGGERS:
+        conn.execute(statement)
+    set_meta(conn, "schema_version", str(SCHEMA_VERSION))
+
+
 def suspend_path_trigram(conn: sqlite3.Connection) -> None:
     """Drop the path-trigram triggers for a full build.
 
@@ -449,7 +498,16 @@ def resume_path_trigram(conn: sqlite3.Connection) -> None:
 
 
 def reset(conn: sqlite3.Connection) -> None:
-    """Drop every table so a rebuild starts from a clean slate."""
+    """Drop and recreate every table inside the caller's write transaction.
+
+    Nothing is committed here: a forced rebuild drops, refills and resolves in
+    one transaction, so readers keep the previous complete index until the
+    rebuild commits, and a failed rebuild rolls back to it. VACUUM cannot run
+    inside a transaction; the rebuild reuses the freed pages instead, and the
+    indexer returns any left over with `release_free_pages` after the commit.
+    """
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     tables = [
         "symbols_path_tri",
         "symbols_fts",
@@ -469,10 +527,37 @@ def reset(conn: sqlite3.Connection) -> None:
     ]
     for table in tables:
         conn.execute(f"DROP TABLE IF EXISTS {table}")
-    conn.commit()
+    create_schema(conn)
+
+
+def prepare_writer(conn: sqlite3.Connection) -> None:
+    """Settings a writer needs before its transaction opens.
+
+    Both PRAGMAs are refused or ignored inside a transaction. ``auto_vacuum``
+    only takes effect on a database that has no tables yet, so a new index
+    starts in INCREMENTAL mode and `release_free_pages` can shrink it later.
+    """
+    if conn.in_transaction:
+        conn.commit()
     conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
-    conn.execute("VACUUM")
-    init_schema(conn)
+    conn.execute("PRAGMA journal_mode = WAL")
+
+
+def release_free_pages(conn: sqlite3.Connection) -> None:
+    """Return free pages to the file system (INCREMENTAL auto_vacuum only).
+
+    Best effort: the index is already committed, so a busy database only
+    means the file stays larger until the next forced rebuild.
+    """
+    try:
+        if conn.execute("PRAGMA freelist_count").fetchone()[0]:
+            # executescript steps the pragma to completion. With execute(),
+            # older SQLite (3.45, as bundled with Python 3.11 on CI) frees
+            # only one page per statement.
+            conn.executescript("PRAGMA incremental_vacuum;")
+            conn.commit()
+    except sqlite3.OperationalError:
+        conn.rollback()
 
 
 def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
@@ -711,17 +796,6 @@ def delete_file(conn: sqlite3.Connection, file_id: int) -> None:
         (file_id,),
     )
     conn.execute("DELETE FROM files WHERE id = ?", (file_id,))
-
-
-@contextmanager
-def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    try:
-        yield conn
-    except Exception:
-        conn.rollback()
-        raise
-    else:
-        conn.commit()
 
 
 def stats(conn: sqlite3.Connection) -> dict[str, int]:

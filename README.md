@@ -134,8 +134,10 @@ from scratch. Residual risk: a write that preserves both mtime and size
 (`rsync -a`, `cp -p`, coarse-granularity filesystems) is invisible to the
 fingerprint — hashing every file on every walk would defeat the fast path.
 Any refresh that changed files re-resolves the whole call graph (~5 s on a
-large fork, under the writer lock); a `needs_resolve` marker in `meta` makes
-an interrupted refresh retry instead of serving a half-resolved index.
+large fork, under the writer lock). File writes, type dedupe and resolution
+commit as one transaction, so a `ci` or MCP query that runs during an
+`index` reads the previous complete index, never a half-built one, and an
+interrupted refresh rolls back and is retried on the next run.
 
 ### `stats`
 

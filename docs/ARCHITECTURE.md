@@ -122,7 +122,8 @@ A proc declared as `proc/foo()` inside `/obj/item` becomes
 
 `/obj/item/foo` re-declares `/obj/item` every time. A 1.25M-line codebase
 produces ~212k duplicate type rows for ~41k distinct types. After indexing, a
-window function keeps the largest declaration per path:
+window function keeps the largest declaration per path (in the same
+transaction as the file writes, so readers never see the duplicates):
 
 ```sql
 ROW_NUMBER() OVER (PARTITION BY path ORDER BY (end_byte - start_byte) DESC, id)
@@ -443,9 +444,43 @@ is refused with a `--force` hint instead of being silently accepted. The
 version check runs *before* `init_schema`, because `CREATE INDEX` on a column
 an older database lacks would otherwise fail with an opaque `OperationalError`.
 
-Connections set `busy_timeout = 5000`, so a `ci` run that overlaps an `index`
-run waits for the writer instead of failing immediately with "database is
-locked".
+Connections set `busy_timeout = 5000`, so a second *writer* (an `index` run
+overlapping an MCP auto-refresh) waits up to 5 s for the lock instead of
+failing immediately with "database is locked". Readers do not wait: in WAL
+mode they read the last committed snapshot while a writer runs.
+
+### Index consistency
+
+Readers only ever see a complete index. `run_index` and `ensure_fresh` each
+run as one `BEGIN IMMEDIATE` transaction that covers the schema (`create_schema`,
+or `reset` for `--force`, both without a commit), every file write, type
+dedupe (§3), call resolution (`resolve_all(commit=False)`) and the `meta`
+updates. A concurrent `ci`, `impact` or MCP call therefore reads either the
+previous index or the new one, never file rows whose duplicate types are not
+collapsed yet or whose call edges have a null target. A failure or crash at
+any point rolls back to the previous index; the rolled-back files keep their
+old fingerprints, so the next refresh retries them. A forced rebuild keeps
+serving the old index until it commits, and a first build that has not
+committed yet has no tables, which readers report as "the index is still
+being built" (exit 2 in the CLI).
+
+Each read command also pins one snapshot (`store.begin_read`: a deferred
+`BEGIN` plus the completeness check), so a refresh that commits while `ci` or
+an MCP tool call runs cannot mix two index generations into one answer.
+`oracle embed` writes and opts out.
+
+Costs: the writer lock is held for the whole refresh, as before (resolution
+already held it); the WAL grows to the size of the changed pages until the
+commit, which for a full build is about the database size, as before. VACUUM
+cannot run inside a transaction, so `reset` no longer vacuums: the rebuild
+reuses the dropped tables' pages and `release_free_pages` runs
+`incremental_vacuum` after the commit (new indexes are created with
+`auto_vacuum = INCREMENTAL`; an older index without it keeps surplus pages on
+its freelist). On tgstation (medians of 3 to 5 runs on a loaded 4-core
+machine, so noisy) the times did not change beyond noise: full build 60.0 s
+before, 57.9 s after; `--force` 66.0 s, 64.6 s; a 40-file refresh 5.5 s,
+6.0 s (`index`) and 6.1 s, 6.5 s (`ensure_fresh`). The resulting index is
+the same row for row.
 
 Schema v5 added `file_id` to `inherits`, `params` and `locals`, so a re-index
 replaces exactly the rows a file used to own instead of appending duplicates.
@@ -459,10 +494,10 @@ Schema v6 adds the signal/narrowing layer and durability markers:
 * `calls.kind` (`call`/`new`/`signal`/`callback`) and `calls.synthetic`
   (derived emission→handler edges), with partial indexes for the synthetic
   rows and the new `signals`/`narrowings` lookups.
-* `meta.needs_resolve` — written before the file-write transaction of a refresh
-  and cleared only after `resolve_all` commits, so a crash in between is
-  retried on the next call instead of leaving a permanently half-resolved
-  index behind matching fingerprints.
+* `meta.needs_resolve` — legacy. Builds before the one-transaction indexer
+  (see "Index consistency") committed file rows with this marker set and
+  resolved afterwards; a crash in between left it set. Readers still refuse
+  such an index, `ensure_fresh` re-resolves it, and every build writes `0`.
 * `meta.embeddings_dirty` — set whenever files are re-indexed (symbol ids
   change); `has_embeddings` returns false while it is set, so semantic search
   pauses until `oracle embed` re-runs and clears it.
