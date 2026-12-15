@@ -83,7 +83,7 @@ def test_a_cut_list_is_reported_not_silent(tmp_path: Path, monkeypatch) -> None:
             var_changed_types=ci.type_var_names(conn, diffs),
             notes=notes,
         )
-        assert any("/obj/item" in note and "member procs" in note for note in notes)
+        assert any("/obj/item" in note and "were expanded" in note for note in notes)
     finally:
         conn.close()
 

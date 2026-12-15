@@ -472,9 +472,17 @@ cycle-safe, so its only bound is memory; the cap is 200,000 rather than the
    read correctly), and its parsed symbols are checked against the index the
    same way. Without the flag, a surviving file contributes nothing and the
    deletion is only attributed to the enclosing symbol by step 2.
-4. **Expand.** Seeds are changed procs, plus — for a changed type — its member
-   procs, because a var default on `/obj/item` is read by everything defined on
-   that type. A BFS over `calls.callee_path` walks callers outward, one SQL
+4. **Expand.** Seeds are changed procs, plus — for a type whose own `var`
+   lines changed — the procs that read those vars: every proc whose body
+   mentions a changed var name as a whole word (`\bname\b`, the match
+   `context._referenced_vars` uses) and that runs with `src` of that type. That
+   is its own procs, its subtypes' procs, and, when the line overrides an
+   inherited var (`force = 20` on `/obj/item/hammer`), the procs of the
+   ancestors up to the one that declares it. An edit elsewhere in the type body
+   (a comment, the header) seeds nothing; a type whose var names cannot be
+   determined falls back to all its member procs. A var read from outside the
+   type (`I.force` in a `/mob` proc) is not a seed: that needs the type of `I`.
+   A BFS over `calls.callee_path` walks callers outward, one SQL
    query per level and per chunk of 400 paths. Roots propagate outward with the
    frontier (`roots[caller] |= roots[callee]`), so each affected symbol can say
    which change it is downstream of. Symbols under the test prefix are skipped:
@@ -487,7 +495,15 @@ cycle-safe, so its only bound is memory; the cap is 200,000 rather than the
    not its `Run` proc).
 
 `--fail-on-affected` turns the report into a gate: exit 1 if the affected set
-is non-empty.
+is non-empty, counted before `--limit` cuts it.
+
+No list is cut silently. The walk goes on past `--limit` (up to 5,000
+affected symbols), test suggestions past their 10 (up to 200), removed symbols
+are capped at 200 and their call sites at 20 each (counted over at most 2,000
+candidate rows), and the seeds of one type at 1,000. The report's `limits`
+object gives `shown`, `total` and `total_exact` for each list, `truncated` is
+true when any of them was cut, and `notes` says the same in words, which the
+human output prints.
 
 Known blind spots: a *new* override adds no call edges, so it cannot appear in
 the affected set even though behaviour changed (the changed symbol itself is

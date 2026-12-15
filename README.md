@@ -336,6 +336,18 @@ affected: /datum/component/explodable/proc/detonate — because of /proc/explosi
 CI gate wants. `--depth 0` reports only the changed and removed symbols, with
 no downstream walk.
 
+A changed `var` line on a type seeds only the procs that mention that var as a
+whole word: on the type, on its subtypes, and, for an override such as
+`force = 20`, on the ancestors that declare it. An edit to some other line of
+the type body seeds nothing.
+
+Limits never cut a list silently. When the affected list, the suggested tests,
+the removed symbols or their call sites are longer than shown, the summary
+says `300 of 1,234`, and `--json` carries `"truncated": true` and a `limits`
+object with `shown` and `total` for each list (`total_exact` is false when the
+count itself stopped at its ceiling, 5,000 affected symbols). The gate counts
+the total, not only the shown part.
+
 The index must describe the new side of the diff (`oracle index` before `ci`),
 which is the normal order in a pipeline. Forgetting that step used to produce a
 plausible but wrong report, so `ci` now checks the SHA-1 of every changed file
