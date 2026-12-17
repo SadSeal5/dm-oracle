@@ -1,0 +1,31 @@
+from __future__ import annotations
+
+import sqlite3
+
+from helpers import add_symbol
+from oracle import query, store
+
+
+def test_expand_replaces_damage_phrase_with_code_spelling() -> None:
+    assert query.expand_query("add suffocation damage to a mob") == "add oxy loss to a mob"
+    assert query.expand_query("change toxin damage on a mob") == "change tox loss on a mob"
+    assert query.expand_query("burn damage adjustment") == "fire loss adjustment"
+
+
+def test_expand_keeps_text_without_glossary_terms() -> None:
+    text = "machine draws power from its area"
+    assert query.expand_query(text) == text
+
+
+def test_suffocation_question_finds_adjust_oxy_loss() -> None:
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    store.init_schema(conn)
+    file_id = store.insert_file(conn, "code/mob.dm", 100, "abc", 0.0)
+    add_symbol(conn, file_id, "proc", "/mob/living/proc/adjust_oxy_loss", parent="/mob/living", start_line=1, end_line=3)
+    add_symbol(conn, file_id, "proc", "/mob/living/proc/apply_damage", parent="/mob/living", start_line=4, end_line=6)
+    add_symbol(conn, file_id, "proc", "/mob/living/proc/on_damage_loss", parent="/mob/living", start_line=7, end_line=9)
+    hits = [hit.path for hit in query.hybrid_search(conn, "add suffocation damage to a mob", limit=5)]
+    conn.close()
+    assert "/mob/living/proc/adjust_oxy_loss" in hits

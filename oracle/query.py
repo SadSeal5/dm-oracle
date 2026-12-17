@@ -333,6 +333,46 @@ RANK_LENGTH = 0.05  # per character of path: shorter (more basic) paths first
 RANK_DOC_WORD = 0.5  # a query word found only in the doc comment, as a fraction of a path match
 
 
+# Phrases people use for a thing that the SS13 tree names differently. Each one
+# maps to the words the code uses (`adjust_oxy_loss`, `ignite_mob`, `adjust_nutrition`):
+# "suffocation damage" is read as "oxy loss". Only common SS13 vocabulary goes
+# here, and each entry is tied to a name that exists in the code.
+_GLOSSARY: tuple[tuple[str, str], ...] = (
+    ("suffocation", "oxy loss"),
+    ("suffocate", "oxy loss"),
+    ("suffocating", "oxy loss"),
+    ("asphyxia", "oxy loss"),
+    ("toxins", "tox loss"),
+    ("toxin", "tox loss"),
+    ("poisoning", "tox loss"),
+    ("poison", "tox loss"),
+    ("burn damage", "fire loss"),
+    ("burns", "fire loss"),
+    ("burn", "fire loss"),
+    ("physical damage", "brute loss"),
+    ("bruises", "brute loss"),
+    ("set on fire", "ignite"),
+    ("set fire", "ignite"),
+    ("put out", "extinguish"),
+    ("hunger", "nutrition"),
+)
+_GLOSSARY_PATTERN = re.compile(
+    r"\b(" + "|".join(re.escape(phrase) for phrase, _ in sorted(_GLOSSARY, key=lambda e: -len(e[0]))) + r")(?:\s+damage)?\b",
+    re.IGNORECASE,
+)
+_GLOSSARY_MAP = dict(_GLOSSARY)
+
+
+def expand_query(text: str) -> str:
+    """Replace each glossary phrase in *text* with the SS13 spelling of it.
+
+    "suffocation damage" becomes "oxy loss": the generic word "damage" would
+    otherwise pull in every damage proc (`on_damage_loss`) and push the real
+    one out of the top five.
+    """
+    return _GLOSSARY_PATTERN.sub(lambda match: _GLOSSARY_MAP[match.group(1).lower()], text)
+
+
 def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[SymbolHit]:
     """Combine path search, underscore-joined search and full-text search.
 
@@ -343,7 +383,7 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
     limit = _clamp(limit)
     if limit == 0 or not stripped:
         return []
-    tokens = _content_tokens(stripped)
+    tokens = _content_tokens(expand_query(stripped))
     joined = "_".join(tokens)
 
     candidates: list[SymbolHit] = []
