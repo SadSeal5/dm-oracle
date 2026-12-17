@@ -254,24 +254,54 @@ def _truncate_to_fit(bundle: ContextBundle, block: ContextBlock) -> None:
     fits(low)
 
 
-def _referenced_defines(conn: sqlite3.Connection, source: str, limit: int = 8) -> list[tuple[str, str]]:
-    """``#define`` values for ALL_CAPS macros the proc body references."""
+def _referenced_defines(
+    conn: sqlite3.Connection,
+    source: str,
+    root: Path | None = None,
+    limit: int = 8,
+) -> list[str]:
+    """``#define`` lines for ALL_CAPS macros the proc body references.
+
+    Each line is copied from the file, as written. The stored value cannot say
+    whether ``NAME(args)`` had a space before its parenthesis, and that space
+    changes the macro: ``#define HAS_TRAIT(target, trait)`` is a function, and
+    ``#define HAS_TRAIT (target, trait)`` would be an object macro.
+    """
     names = list(dict.fromkeys(_DEFINE_WORD_RE.findall(source)))
-    found: dict[str, str] = {}
+    found: dict[str, tuple[str, str | None, int]] = {}
     for start in range(0, len(names), 400):
         chunk = names[start : start + 400]
         placeholders = ",".join("?" for _ in chunk)
         for row in conn.execute(
-            f"SELECT name, value FROM defines WHERE name IN ({placeholders})", chunk
+            "SELECT d.name, d.value, d.line, f.path FROM defines d "
+            f"JOIN files f ON f.id = d.file_id WHERE d.name IN ({placeholders})",
+            chunk,
         ):
-            found.setdefault(row["name"], row["value"] or "")
+            found.setdefault(row["name"], (row["path"], row["value"], row["line"]))
     out = []
     for name in names:  # keep source order, not table order
         if name in found:
-            out.append((name, found[name]))
+            out.append(_define_text(root, name, *found[name]))
         if len(out) >= limit:
             break
     return out
+
+
+def _define_text(root: Path | None, name: str, path: str, value: str | None, line: int) -> str:
+    """The directive as the file writes it, or a rebuilt line if the file is gone."""
+    if root is not None:
+        try:
+            lines = (root / path).read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = []
+        if 0 < line <= len(lines) and lines[line - 1].lstrip().startswith("#define"):
+            raw = [lines[line - 1].rstrip()]
+            index = line
+            while raw[-1].endswith("\\") and index < len(lines):
+                raw.append(lines[index].rstrip())
+                index += 1
+            return "\n".join(raw)
+    return f"#define {name} {value}".rstrip()
 
 
 def _owner_chain(conn: sqlite3.Connection, owner: str | None) -> list[str]:
@@ -360,12 +390,9 @@ def _enrich_blocks(
             continue
         source = block.source
 
-        defines = _referenced_defines(conn, source)
+        defines = _referenced_defines(conn, source, root)
         if defines:
-            text = "\n".join(
-                f"#define {name} {value}".rstrip() for name, value in defines
-            )
-            _pack_extra(bundle, block, "Defines used here", text)
+            _pack_extra(bundle, block, "Defines used here", "\n".join(defines))
 
         owner = block.symbol.parent
         vars_ = _referenced_vars(conn, owner, source)
