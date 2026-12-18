@@ -29,3 +29,9 @@ def test_suffocation_question_finds_adjust_oxy_loss() -> None:
     hits = [hit.path for hit in query.hybrid_search(conn, "add suffocation damage to a mob", limit=5)]
     conn.close()
     assert "/mob/living/proc/adjust_oxy_loss" in hits
+
+
+def test_expand_maps_brute_oxygen_and_stamina_damage() -> None:
+    assert query.expand_query("brute damage to a limb") == "brute loss to a limb"
+    assert query.expand_query("oxygen damage taken") == "oxy loss taken"
+    assert query.expand_query("how much stamina damage") == "how much stamina loss"
