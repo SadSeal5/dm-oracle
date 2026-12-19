@@ -402,6 +402,43 @@ def expand_query(text: str) -> str:
     return _GLOSSARY_PATTERN.sub(lambda match: _GLOSSARY_MAP[match.group(1).lower()], text)
 
 
+def _inflection_bases(word: str) -> list[str]:
+    """Candidate base forms of an English inflection: steals, switched, picking."""
+    bases: list[str] = []
+    if word.endswith("ies"):
+        bases.append(word[:-3] + "y")
+    if word.endswith("es"):
+        bases.append(word[:-2])
+    if word.endswith("s") and not word.endswith("ss"):
+        bases.append(word[:-1])
+    if word.endswith("ed"):
+        bases.extend([word[:-2], word[:-1]])
+    if word.endswith("ing"):
+        bases.extend([word[:-3], word[:-3] + "e"])
+    return [base for base in dict.fromkeys(bases) if len(base) >= 3]
+
+
+def _inflected_forms(conn: sqlite3.Connection, tokens: list[str]) -> list[str]:
+    """Base forms, for query words the index does not contain as they are."""
+    extra: list[str] = []
+    for token in dict.fromkeys(token.lower() for token in tokens):
+        if len(token) < 4 or not token.isalpha():
+            continue
+        if _path_word_count(conn, token):
+            continue
+        for base in _inflection_bases(token):
+            if base not in extra and _path_word_count(conn, base):
+                extra.append(base)
+                break
+    return extra
+
+
+def _path_word_count(conn: sqlite3.Connection, word: str) -> int:
+    return conn.execute(
+        "SELECT COUNT(*) FROM symbols_fts WHERE symbols_fts MATCH ?", (f"path:{word}",)
+    ).fetchone()[0]
+
+
 def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[SymbolHit]:
     """Combine path search, underscore-joined search and full-text search.
 
@@ -414,6 +451,10 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
         return []
     tokens = _content_tokens(add_synonyms(expand_query(stripped)))
     joined = "_".join(tokens)
+    # The base form of an inflected word ("steals" -> "steal") joins the query
+    # only when the index has that word as a path word, so an inflection
+    # the tree never uses adds nothing.
+    tokens = tokens + _inflected_forms(conn, tokens)
 
     candidates: list[SymbolHit] = []
     seen: set[str] = set()
