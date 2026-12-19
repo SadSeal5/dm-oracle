@@ -8,6 +8,10 @@ the baseline was measured on (tgstation 76d15a30, `oracle index --force`):
 Every set must keep at least the hits in ``evals/baseline.json``, both for
 top-5 retrieval and for the 12,000-token context bundle. Raise a baseline only
 when a change has earned it, and say so in the PR.
+
+``ss13_fresh`` is a control set: it was written after the ranking and glossary
+work, from procs nobody had looked at, so a change that helps only the tuned
+sets shows up as a drop here or as no gain.
 """
 
 from __future__ import annotations

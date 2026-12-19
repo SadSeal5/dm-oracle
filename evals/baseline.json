@@ -1,7 +1,38 @@
 {
-  "ss13": {"recall_at_5": 30, "total": 40, "context_found": 44, "context_expected": 47},
-  "ss13_dev": {"recall_at_5": 78, "total": 134, "context_found": 114, "context_expected": 136},
-  "ss13_docs": {"recall_at_5": 59, "total": 60, "context_found": 60, "context_expected": 60},
-  "ss13_docs_heldout": {"recall_at_5": 60, "total": 60, "context_found": 60, "context_expected": 60},
-  "ss13_docs_holdout2": {"recall_at_5": 60, "total": 60, "context_found": 60, "context_expected": 60}
+  "ss13": {
+    "recall_at_5": 30,
+    "total": 40,
+    "context_found": 44,
+    "context_expected": 47
+  },
+  "ss13_dev": {
+    "recall_at_5": 78,
+    "total": 134,
+    "context_found": 114,
+    "context_expected": 136
+  },
+  "ss13_docs": {
+    "recall_at_5": 59,
+    "total": 60,
+    "context_found": 60,
+    "context_expected": 60
+  },
+  "ss13_docs_heldout": {
+    "recall_at_5": 60,
+    "total": 60,
+    "context_found": 60,
+    "context_expected": 60
+  },
+  "ss13_docs_holdout2": {
+    "recall_at_5": 60,
+    "total": 60,
+    "context_found": 60,
+    "context_expected": 60
+  },
+  "ss13_fresh": {
+    "recall_at_5": 32,
+    "total": 39,
+    "context_found": 35,
+    "context_expected": 39
+  }
 }
