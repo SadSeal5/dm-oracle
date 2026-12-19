@@ -35,3 +35,9 @@ def test_expand_maps_brute_oxygen_and_stamina_damage() -> None:
     assert query.expand_query("brute damage to a limb") == "brute loss to a limb"
     assert query.expand_query("oxygen damage taken") == "oxy loss taken"
     assert query.expand_query("how much stamina damage") == "how much stamina loss"
+
+
+def test_add_synonyms_appends_code_words_for_common_verbs() -> None:
+    assert query.add_synonyms("combine two gas mixtures") == "combine two gas mixtures merge"
+    assert query.add_synonyms("empty all reagents") == "empty all reagents clear"
+    assert query.add_synonyms("machine draws power") == "machine draws power"
