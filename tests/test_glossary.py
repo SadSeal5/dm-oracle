@@ -41,3 +41,9 @@ def test_add_synonyms_appends_code_words_for_common_verbs() -> None:
     assert query.add_synonyms("combine two gas mixtures") == "combine two gas mixtures merge"
     assert query.add_synonyms("empty all reagents") == "empty all reagents clear"
     assert query.add_synonyms("machine draws power") == "machine draws power"
+
+
+def test_inflection_bases_cover_common_endings() -> None:
+    assert "steal" in query._inflection_bases("steals")
+    assert "switch" in query._inflection_bases("switched")
+    assert "pick" in query._inflection_bases("picking")
