@@ -1,0 +1,275 @@
+[
+  {
+    "query": "what happens when an admin respawns a job holder",
+    "expect": [
+      "/datum/job/proc/on_respawn"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "check whether a light was switched off by hand",
+    "expect": [
+      "/obj/machinery/light/proc/turned_off"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "print a blank page from the copier",
+    "expect": [
+      "/obj/machinery/photocopier/proc/make_blank_print"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "spy steals an item for a bounty",
+    "expect": [
+      "/datum/component/spy_uplink/proc/try_steal"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "load a random map named in the config file",
+    "expect": [
+      "/obj/modular_map_root/proc/load_map"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "swap the pipenet attached to a pipe",
+    "expect": [
+      "/obj/machinery/atmospherics/proc/replace_pipenet"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "move an organ into another body zone",
+    "expect": [
+      "/obj/item/organ/proc/swap_zone"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "unplug a machine from its powernet",
+    "expect": [
+      "/obj/machinery/power/proc/disconnect_from_network"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "turn automatic refresh of a tgui window on or off",
+    "expect": [
+      "/datum/tgui/proc/set_autoupdate"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "cargo value of an item without its contents",
+    "expect": [
+      "/proc/export_single_item"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "change the holder of a light overlay",
+    "expect": [
+      "/datum/light_overlay/proc/set_holder"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "ask ghosts whether they want to join",
+    "expect": [
+      "/obj/structure/lock_tear/proc/poll_ghosts"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "take a picture of the tiles around an object",
+    "expect": [
+      "/obj/item/camera/proc/capture_image"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "stomping someone while wearing boots",
+    "expect": [
+      "/obj/item/clothing/shoes/gunboots/proc/check_kick"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "a target is only valid inside line of sight",
+    "expect": [
+      "/datum/targeting_strategy/can_see/proc/is_valid_target"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "put a tray into the oven",
+    "expect": [
+      "/obj/machinery/oven/proc/add_tray_to_oven"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "which zones an organ can be inserted into",
+    "expect": [
+      "/obj/item/organ/proc/zones_tip"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "generate objectives for the malfunctioning AI",
+    "expect": [
+      "/datum/antagonist/malf_ai/proc/forge_ai_objectives"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "ui status for users whose hands are free",
+    "expect": [
+      "/proc/ui_status_user_has_free_hands"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "check that the crystallizer has its required gases",
+    "expect": [
+      "/obj/machinery/atmospherics/components/binary/crystallizer/proc/internal_check"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "remove the ghoul effects from the owner",
+    "expect": [
+      "/datum/status_effect/ghoul/proc/remove_ghoul_status"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "eject a gas tank from the compressor",
+    "expect": [
+      "/obj/machinery/atmospherics/components/binary/tank_compressor/proc/eject_tank"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "set a mob's health value directly",
+    "expect": [
+      "/mob/living/proc/set_health"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "color the hair overlay of a head",
+    "expect": [
+      "/obj/item/bodypart/head/proc/set_overlay_hair_color"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "which item lets a human breathe from internals",
+    "expect": [
+      "/mob/living/carbon/human/proc/can_breathe_internals"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "what happens when a cosmic beam hits a target",
+    "expect": [
+      "/datum/status_effect/cosmic_beam/proc/on_beam_hit"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "hide a cult building with the concealing spell",
+    "expect": [
+      "/obj/structure/destructible/cult/proc/conceal"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "put all turfs of an excited group to sleep",
+    "expect": [
+      "/datum/excited_group/proc/dismantle"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "is the chat panel ready to receive messages",
+    "expect": [
+      "/datum/tgui_panel/proc/is_ready"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "tell the chat panel the round is restarting",
+    "expect": [
+      "/datum/tgui_panel/proc/send_roundrestart"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "apply a character preference to a human",
+    "expect": [
+      "/datum/preference/proc/apply_to_human"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "eject the intellicard when a computer is taken apart",
+    "expect": [
+      "/obj/item/modular_computer/proc/eject_aicard"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "emergency survival activation of a cybernetic heart",
+    "expect": [
+      "/obj/item/organ/heart/cybernetic/anomalock/proc/activate_survival"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "play the tram arrival sound",
+    "expect": [
+      "/datum/transport_controller/linear/tram/proc/platform_arrival_jingle"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "register signals before the fishing minigame starts",
+    "expect": [
+      "/datum/fish_source/proc/pre_challenge_started"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "the wearer triggers a timestopper module",
+    "expect": [
+      "/obj/item/mod/module/timestopper/proc/on_module_triggered"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "signal when a bodypart is removed from a status effect",
+    "expect": [
+      "/datum/status_effect/grouped/bodypart_effect/proc/on_bodypart_removed"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "blades equipped while wearing the amulet get modified",
+    "expect": [
+      "/obj/item/clothing/neck/moon_amulet/proc/on_equip_item"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "emp effect on a body limb",
+    "expect": [
+      "/obj/item/bodypart/proc/emp_act"
+    ],
+    "mode": "text"
+  }
+]
