@@ -366,6 +366,32 @@ _GLOSSARY_PATTERN = re.compile(
 _GLOSSARY_MAP = dict(_GLOSSARY)
 
 
+# Common English verbs and nouns, and the words DM code uses for the same act.
+# Unlike the glossary, these are added to the query, not substituted: "empty" can
+# still mean something else in the sentence. Each target is a real word in SS13
+# code: `merge`, `clear`, `swap`, `qdel`, `new`, `explosion`.
+_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "combine": ("merge",),
+    "empty": ("clear",),
+    "switch": ("swap",),
+    "extract": ("remove",),
+    "delete": ("qdel",),
+    "create": ("new",),
+    "spawn": ("new",),
+    "explode": ("explosion",),
+}
+
+
+def add_synonyms(text: str) -> str:
+    """Append the code words for common verbs found in *text*."""
+    extra: list[str] = []
+    for word in re.findall(r"[a-z]+", text.lower()):
+        for term in _SYNONYMS.get(word, ()):
+            if term not in extra:
+                extra.append(term)
+    return text if not extra else text + " " + " ".join(extra)
+
+
 def expand_query(text: str) -> str:
     """Replace each glossary phrase in *text* with the SS13 spelling of it.
 
@@ -386,7 +412,7 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
     limit = _clamp(limit)
     if limit == 0 or not stripped:
         return []
-    tokens = _content_tokens(expand_query(stripped))
+    tokens = _content_tokens(add_synonyms(expand_query(stripped)))
     joined = "_".join(tokens)
 
     candidates: list[SymbolHit] = []
