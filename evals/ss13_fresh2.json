@@ -1,0 +1,296 @@
+[
+  {
+    "query": "the spill component's drop noises and messages on setup",
+    "expect": [
+      "/datum/component/spill/proc/Initialize"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "netpod is losing health, react to it",
+    "expect": [
+      "/datum/component/avatar_connection/proc/on_netpod_damaged"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "handle the pre-move check for a disposal holder",
+    "expect": [
+      "/obj/structure/disposalholder/proc/pre_move"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "change several point types of the research tech web at once",
+    "expect": [
+      "/datum/techweb/proc/adjust_multiple_points"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "add a new listener to the jukebox",
+    "expect": [
+      "/datum/jukebox/proc/register_listener"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "move the dimensional anomaly and announce it",
+    "expect": [
+      "/obj/effect/anomaly/dimensional/proc/relocate"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "cart rear changed direction, reposition buckled mobs",
+    "expect": [
+      "/obj/golfcart_rear/proc/on_dir_changed"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "prompt the user to choose a drone look",
+    "expect": [
+      "/mob/living/basic/drone/proc/pickVisualAppearance"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "remove the typing indicator from the say window",
+    "expect": [
+      "/datum/tgui_say/proc/stop_thinking"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "add flags to a reagent container",
+    "expect": [
+      "/obj/item/reagent_containers/proc/add_container_flags"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "destroy every skillchip inside the brain",
+    "expect": [
+      "/mob/living/carbon/proc/destroy_all_skillchips"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "convert an associative list into a list of its keys",
+    "expect": [
+      "/proc/assoc_to_keys"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "rebind the reagent observer when the blackboard target changes",
+    "expect": [
+      "/datum/bt_node/decorator/target_has_reagent/proc/on_target_key_changed"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "remove the component when a projectile leaves the container",
+    "expect": [
+      "/datum/component/projectile_instance_drop/proc/on_instance_left"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "list of every knowledge the heretic has researched",
+    "expect": [
+      "/datum/antagonist/heretic/proc/get_researched_knowledge"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "stop formaldehyde being metabolized for the coroner",
+    "expect": [
+      "/datum/component/ghostrole_on_revive/proc/block_formaldehyde_metabolism"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "which law rack is this silicon linked to",
+    "expect": [
+      "/mob/living/silicon/proc/get_law_rack"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "make a glowing appearance for the emissive plane",
+    "expect": [
+      "/proc/emissive_appearance"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "the photon projectile scorches the ground along its path",
+    "expect": [
+      "/obj/projectile/energy/photon/proc/scorch_earth"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "the dna infuser checks whether to move to the next tier",
+    "expect": [
+      "/obj/machinery/dna_infuser/proc/check_tier_progression"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "register a mob in the suicided list",
+    "expect": [
+      "/mob/proc/add_to_mob_suicide_list"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "remove the showpiece from the case",
+    "expect": [
+      "/obj/structure/displaycase/proc/dump"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "the randomizer portal fish traits",
+    "expect": [
+      "/datum/fish_source/portal/random/proc/spawn_reward"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "get a random manual book type that is not banned",
+    "expect": [
+      "/proc/get_random_manual"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "empty the slimes out of the internal storage on shift click",
+    "expect": [
+      "/obj/machinery/computer/camera_advanced/xenobio/proc/shift_click_turf"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "detach the ai controller pawn",
+    "expect": [
+      "/datum/ai_controller/proc/UnpossessPawn"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "the pinned accessory reacts when the uniform is dropped",
+    "expect": [
+      "/obj/item/clothing/accessory/proc/on_uniform_dropped"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "the blob minion's strain changed, update properties",
+    "expect": [
+      "/datum/component/blob_minion/proc/strain_properties_changed"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "what happens when the driver clicks inside the mecha",
+    "expect": [
+      "/obj/vehicle/sealed/mecha/proc/on_mouseclick"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "list of missing organs a species should have",
+    "expect": [
+      "/mob/living/carbon/human/proc/get_missing_organs"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "stop a living heart ritual when already owned",
+    "expect": [
+      "/datum/heretic_knowledge/living_heart/proc/can_be_invoked"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "asks the user for input before finishing a curse",
+    "expect": [
+      "/datum/heretic_knowledge/curse/proc/ask_for_input"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "maximum charge the mod core can store",
+    "expect": [
+      "/obj/item/mod/core/proc/max_charge_amount"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "signals carried over when a turf is changed before the change",
+    "expect": [
+      "/datum/element/give_turf_traits/proc/pre_change_turf"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "create a gas mixture copied from a turf",
+    "expect": [
+      "/turf/proc/create_gas_mixture"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "compare path info against the arguments",
+    "expect": [
+      "/datum/path_map/proc/compare_against_args"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "plant wakes up the user after a backfire",
+    "expect": [
+      "/datum/plant_gene/trait/mob_transformation/proc/early_awakening"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "message shown to everyone when the round starts for a holiday",
+    "expect": [
+      "/datum/holiday/proc/greet"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "count the living creatures a sonar detects in view",
+    "expect": [
+      "/obj/item/mod/module/active_sonar/proc/detect_living_creatures"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "guardian reacts when the summoner stops shapeshifting",
+    "expect": [
+      "/mob/living/basic/guardian/proc/on_summoner_unshapeshifted"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "split blood equally between us and a decal",
+    "expect": [
+      "/datum/component/bloodysoles/proc/share_blood"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "switch the move intent between walking and running",
+    "expect": [
+      "/mob/living/proc/toggle_move_intent"
+    ],
+    "mode": "text"
+  }
+]
