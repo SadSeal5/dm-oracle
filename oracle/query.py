@@ -315,8 +315,11 @@ def _compounds(tokens: list[str]) -> dict[str, tuple[str, str]]:
     out: dict[str, tuple[str, str]] = {}
     for i, first in enumerate(words):
         for second in words[i + 1 : i + 1 + _COMPOUND_SPAN]:
-            if first.isalpha() and second.isalpha() and len(first) >= 3 and len(second) >= 2:
-                out.setdefault(first + second, (first, second))
+            # Either word may be an inflection: "laws" + "sync" names `lawsync`.
+            for a in dict.fromkeys([first, *_inflection_bases(first)]):
+                for b in dict.fromkeys([second, *_inflection_bases(second)]):
+                    if a.isalpha() and b.isalpha() and len(a) >= 3 and len(b) >= 2:
+                        out.setdefault(a + b, (a, b))
     return out
 
 
@@ -525,7 +528,10 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
             value -= RANK_EXACT_NAME
             exact = True
         segments = path_tokens(hit.path)
-        found = {token for token in token_set if token in segments}
+        found = {
+            token for token in token_set
+            if token in segments or (len(token) >= 5 and any(seg.startswith(token) for seg in segments))
+        }
         for segment in segments & compounds.keys():
             found.update(compounds[segment])
         matched = float(len(found))

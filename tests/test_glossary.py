@@ -47,3 +47,23 @@ def test_inflection_bases_cover_common_endings() -> None:
     assert "steal" in query._inflection_bases("steals")
     assert "switch" in query._inflection_bases("switched")
     assert "pick" in query._inflection_bases("picking")
+
+
+def test_compound_joins_inflected_query_words() -> None:
+    # "laws" + "sync" names `lawsync`; "states" + "laws" names `statelaws`.
+    assert "lawsync" in query._compounds(["laws", "sync"])
+    assert "statelaws" in query._compounds(["states", "laws"])
+
+
+def test_path_word_prefix_matches_longer_code_word() -> None:
+    # "machine" is a prefix of the `machinery` path segment.
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    store.init_schema(conn)
+    file_id = store.insert_file(conn, "code/machinery.dm", 100, "abc", 0.0)
+    add_symbol(conn, file_id, "proc", "/obj/machinery/proc/powered", parent="/obj/machinery", start_line=1, end_line=3)
+    add_symbol(conn, file_id, "proc", "/obj/item/proc/powered", parent="/obj/item", start_line=4, end_line=6)
+    hits = [hit.path for hit in query.hybrid_search(conn, "is this machine powered", limit=5)]
+    conn.close()
+    assert hits[0] == "/obj/machinery/proc/powered"
