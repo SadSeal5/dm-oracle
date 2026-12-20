@@ -79,3 +79,18 @@ def test_expand_maps_generic_code_words_for_common_phrases() -> None:
     assert query.expand_query("cut off a limb") == "dismember a limb"
     assert query.expand_query("melee hit") == "attack hit"
     assert query.expand_query("open a tgui window") == "open a ui interact"
+
+
+def test_joined_name_matches_multi_word_query_exactly() -> None:
+    # "attack atom" joined is the name `attack_atom`, so it outranks a proc
+    # that only shares both words in its path.
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    store.init_schema(conn)
+    file_id = store.insert_file(conn, "code/atoms.dm", 100, "abc", 0.0)
+    add_symbol(conn, file_id, "proc", "/atom/proc/attack_ai", parent="/atom", start_line=1, end_line=3)
+    add_symbol(conn, file_id, "proc", "/obj/item/proc/attack_atom", parent="/obj/item", start_line=4, end_line=6)
+    hits = [hit.path for hit in query.hybrid_search(conn, "attack atom", limit=5)]
+    conn.close()
+    assert hits[0] == "/obj/item/proc/attack_atom"
