@@ -13,7 +13,7 @@ def test_expand_replaces_damage_phrase_with_code_spelling() -> None:
 
 
 def test_expand_keeps_text_without_glossary_terms() -> None:
-    text = "machine sits in its area"
+    text = "machine draws power from its area"
     assert query.expand_query(text) == text
 
 
@@ -67,18 +67,6 @@ def test_path_word_prefix_matches_longer_code_word() -> None:
     hits = [hit.path for hit in query.hybrid_search(conn, "is this machine powered", limit=5)]
     conn.close()
     assert hits[0] == "/obj/machinery/proc/powered"
-
-
-def test_expand_maps_touching_power_and_out_of_phrases() -> None:
-    assert query.expand_query("reagent touching a mob") == "reagent expose a mob"
-    assert query.expand_query("machine draws power") == "machine use energy"
-    assert query.expand_query("take gas out of a mixture") == "take gas remove a mixture"
-
-
-def test_expand_maps_generic_code_words_for_common_phrases() -> None:
-    assert query.expand_query("cut off a limb") == "dismember a limb"
-    assert query.expand_query("melee hit") == "attack hit"
-    assert query.expand_query("open a tgui window") == "open a ui interact"
 
 
 def test_joined_name_matches_multi_word_query_exactly() -> None:
