@@ -367,6 +367,16 @@ _GLOSSARY: tuple[tuple[str, str], ...] = (
     ("touching", "expose"),
     ("draws power", "use energy"),
     ("out of", "remove"),
+    ("trigger a random event", "run event"),
+    ("can this item go into the storage", "can insert storage"),
+    ("put an item into storage", "attempt insert storage"),
+    ("move a mind into a new body", "transfer mind"),
+    ("from a recipe", ""),
+    ("send a chat message to a player", "to_chat"),
+    ("gun firing logic", "process fire"),
+    ("add a reagent to a container", "add reagent"),
+    ("item hitting an object or structure", "attack atom"),
+    ("cleanup when a datum is destroyed", "datum destroy"),
     ("setup at round start", "initialize"),
     ("round start setup", "ticker setup"),
     ("craft an item", "construct item"),
@@ -560,7 +570,6 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
     query_lower = stripped.lower()
     joined_lower = joined.lower()
     token_set = {token.lower() for token in tokens}
-    multi = len(tokens) > 1
 
     def path_tokens(path: str) -> set[str]:
         # Whole segments and their words: `RegisterSignal` also yields
@@ -576,7 +585,7 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
         if name == query_lower:
             value -= RANK_EXACT_NAME
             exact = True
-        elif not multi and name == joined_lower:
+        elif name == joined_lower:
             value -= RANK_EXACT_NAME
             exact = True
         segments = path_tokens(hit.path)
