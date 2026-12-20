@@ -73,3 +73,9 @@ def test_expand_maps_touching_power_and_out_of_phrases() -> None:
     assert query.expand_query("reagent touching a mob") == "reagent expose a mob"
     assert query.expand_query("machine draws power") == "machine use energy"
     assert query.expand_query("take gas out of a mixture") == "take gas remove a mixture"
+
+
+def test_expand_maps_generic_code_words_for_common_phrases() -> None:
+    assert query.expand_query("cut off a limb") == "dismember a limb"
+    assert query.expand_query("melee hit") == "attack hit"
+    assert query.expand_query("open a tgui window") == "open a ui interact"
