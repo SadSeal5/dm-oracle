@@ -364,6 +364,9 @@ _GLOSSARY: tuple[tuple[str, str], ...] = (
     ("emergency shuttle", "evac shuttle"),
     ("chat message", "to chat"),
     ("transfer", "trans"),
+    ("touching", "expose"),
+    ("draws power", "use energy"),
+    ("out of", "remove"),
     ("emp pulse", "empulse"),
     ("put out", "extinguish"),
     ("hunger", "nutrition"),
@@ -388,6 +391,7 @@ _SYNONYMS: dict[str, tuple[str, ...]] = {
     "create": ("new",),
     "spawn": ("new",),
     "explode": ("explosion",),
+    "change": ("adjust",),
 }
 
 
