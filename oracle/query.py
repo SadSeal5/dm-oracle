@@ -359,6 +359,12 @@ _GLOSSARY: tuple[tuple[str, str], ...] = (
     ("bruises", "brute loss"),
     ("set on fire", "ignite"),
     ("set fire", "ignite"),
+    ("on fire", "ignite"),
+    ("locker", "closet"),
+    ("emergency shuttle", "evac shuttle"),
+    ("chat message", "to chat"),
+    ("transfer", "trans"),
+    ("emp pulse", "empulse"),
     ("put out", "extinguish"),
     ("hunger", "nutrition"),
 )
