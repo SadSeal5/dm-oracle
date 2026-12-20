@@ -1,0 +1,240 @@
+[
+  {
+    "query": "remove a shuttle docking port from the shuttle subsystem",
+    "expect": [
+      "/obj/docking_port/proc/unregister"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "find the item that charges a modsuit",
+    "expect": [
+      "/obj/item/mod/core/proc/charge_source"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "turn off the welder when it runs out of fuel",
+    "expect": [
+      "/obj/item/weldingtool/proc/check_fuel"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "hook that runs after a preference value is written",
+    "expect": [
+      "/datum/preference/proc/post_write"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "xenomorph egg bursts and kills the hugger inside",
+    "expect": [
+      "/obj/structure/alien/egg/proc/Burst"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "circuit board removed from a machine frame",
+    "expect": [
+      "/obj/structure/frame/proc/circuit_removed"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "sort the mob list by type and name",
+    "expect": [
+      "/proc/sort_mobs"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "how hard is it to send a virus to a pda",
+    "expect": [
+      "/obj/item/modular_computer/pda/proc/get_detomatix_difficulty"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "convert a direction into an angle in degrees",
+    "expect": [
+      "/proc/dir2angle"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "unregister a pda messenger from the table",
+    "expect": [
+      "/proc/remove_messenger"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "what an atom does with an object after it is blended",
+    "expect": [
+      "/atom/movable/proc/blended"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "stop a gravity generator from moving",
+    "expect": [
+      "/obj/machinery/gravity_generator/proc/Move"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "stop auto firing when the mouse button is released",
+    "expect": [
+      "/datum/component/ranged_mob_full_auto/proc/on_mouse_up"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "write an attack into the attack logs",
+    "expect": [
+      "/proc/log_attack"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "send a signal straight to a telecomms machine",
+    "expect": [
+      "/obj/machinery/telecomms/proc/relay_direct_information"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "put trophies into trophy cases at round start",
+    "expect": [
+      "/datum/controller/subsystem/persistence/proc/set_up_trophies"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "refresh the eye blur on the owner of a status effect",
+    "expect": [
+      "/datum/status_effect/eye_blur/proc/update_blur"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "save painting data to a file",
+    "expect": [
+      "/datum/controller/subsystem/persistent_paintings/proc/save_to_file"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "adjust the pixel offset of an object sitting on a table",
+    "expect": [
+      "/obj/proc/check_on_table"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "antagonist hook after the mind moves into a new body",
+    "expect": [
+      "/datum/antagonist/proc/on_body_transfer"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "taunt emote gives a style multiplier",
+    "expect": [
+      "/datum/component/style/proc/on_taunt"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "path of an item for a given inventory slot",
+    "expect": [
+      "/proc/get_path_by_slot"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "rotate the hue of a color by an angle",
+    "expect": [
+      "/proc/RotateHue"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "eject the stored id card from the pirate pad console",
+    "expect": [
+      "/obj/machinery/computer/piratepad_control/civilian/proc/id_eject"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "record the date of death on a corpse for health analyzers",
+    "expect": [
+      "/datum/corpse_damage_class/proc/set_death_date"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "pick the live casing in the active hand first",
+    "expect": [
+      "/datum/component/detonatable_by_hammer/proc/get_selected_live_casing"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "add a closet to the roundstart closet list",
+    "expect": [
+      "/obj/structure/closet/proc/add_to_roundstart_list"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "stop an ally from bumping the target of a gunpoint",
+    "expect": [
+      "/datum/component/gunpoint/proc/block_bumps_target"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "find airlocks next to the central airlock pump",
+    "expect": [
+      "/obj/machinery/atmospherics/components/unary/airlock_pump/proc/get_adjacent_airlocks"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "random speech changes applied to a dog",
+    "expect": [
+      "/datum/dog_fashion/proc/apply_to_speech"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "insert monkey cubes into the xenobio console",
+    "expect": [
+      "/obj/machinery/computer/camera_advanced/xenobio/proc/storage_act"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "cell line eats the reagents it needs from the vat",
+    "expect": [
+      "/datum/micro_organism/cell_line/proc/try_eat"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "extra effects after a blood drunk miner attacks",
+    "expect": [
+      "/mob/living/basic/boss/blood_drunk_miner/proc/post_attack_effects"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "shuttle cling checks whether we are in hyperspace",
+    "expect": [
+      "/datum/component/shuttle_cling/proc/update_state"
+    ],
+    "mode": "text"
+  }
+]
