@@ -1,0 +1,702 @@
+[
+  {
+    "query": "force a new set of spy bounties right away",
+    "expect": [
+      "/datum/spy_bounty_handler/proc/force_refresh"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "which targets will the rat king attack",
+    "expect": [
+      "/mob/living/basic/regal_rat/proc/allowed_to_attack"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "remove a field of view restriction from a mob",
+    "expect": [
+      "/mob/living/proc/remove_fov_trait"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "estimate how long until the apc is charged",
+    "expect": [
+      "/obj/machinery/power/apc/proc/time_to_charge"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "disconnect the circuit wire when the output changes to an incompatible type",
+    "expect": [
+      "/datum/port/input/proc/check_type"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "link a player built shuttle to its navigation computer",
+    "expect": [
+      "/obj/machinery/computer/camera_advanced/shuttle_docker/custom/proc/on_loc_added_to_shuttle"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "give a viewer a mood change when they see the demoralising poster, depending on whether they are crew, security or antag",
+    "expect": [
+      "/datum/proximity_monitor/advanced/demoraliser/proc/on_seen"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "remember which taser is shocking the victim",
+    "expect": [
+      "/datum/status_effect/tased/proc/set_taser"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "set the parent of a pathfinding node and recompute its cost",
+    "expect": [
+      "/datum/jps_node/proc/update_parent"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "has the loadout spawner already been used up",
+    "expect": [
+      "/obj/item/antag_spawner/loadout/proc/check_usability"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "flip a cassette tape to the other side",
+    "expect": [
+      "/obj/item/tape/proc/tapeflip"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "admin recalls the shuttle with a message from the admiral",
+    "expect": [
+      "/client/proc/trigger_centcom_recall"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "tell atmos the air can now flow or not flow through this spot",
+    "expect": [
+      "/atom/proc/air_update_turf"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "hostile mob breaks out of the locker or thing it is inside",
+    "expect": [
+      "/mob/living/simple_animal/hostile/proc/EscapeConfinement"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "start the duel once both people hold their pistols",
+    "expect": [
+      "/datum/duel/proc/try_begin"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "punching with a broken arm hurts you",
+    "expect": [
+      "/datum/wound/blunt/bone/proc/attack_with_hurt_hand"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "show a player the list of skills they have learned",
+    "expect": [
+      "/datum/mind/proc/print_levels"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "organ tumor growth stops while in stasis",
+    "expect": [
+      "/mob/living/proc/on_stasis_trait_gain"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "put a firing pin into a gun",
+    "expect": [
+      "/obj/item/firing_pin/proc/gun_insert"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "is this corpse valid to put into the dna infuser",
+    "expect": [
+      "/obj/machinery/dna_infuser/proc/is_valid_infusion"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "recharge a cyborg and repair it in a charging station",
+    "expect": [
+      "/mob/living/silicon/robot/proc/charge"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "screentip hint for toggling clothing with alt click",
+    "expect": [
+      "/datum/component/toggle_icon/proc/on_adding_context"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "vending machine throws out free items and money when tipped or hacked",
+    "expect": [
+      "/obj/machinery/vending/proc/freebie"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "start watching the holder when a hammer explosive is picked up in the hands",
+    "expect": [
+      "/datum/component/detonatable_by_hammer/proc/on_parent_equipped"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "buy a product from the bluespace harvester with points",
+    "expect": [
+      "/obj/machinery/power/bluespace_tap/proc/produce"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "take a creamer pack out of the coffee machine",
+    "expect": [
+      "/obj/machinery/coffeemaker/proc/take_creamer"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "mail sorter spits out or drops its contents",
+    "expect": [
+      "/obj/machinery/mailsorter/proc/drop_all_mail"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "add a new z level to the world",
+    "expect": [
+      "/world/proc/incrementMaxZ"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "space dragon or carp comes up out of the floor after diving",
+    "expect": [
+      "/datum/component/space_dive/proc/attempt_surface"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "gun gets less accurate because of the shooting assistant module",
+    "expect": [
+      "/obj/item/mod/module/shooting_assistant/proc/stormtrooper_fired_gun"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "strange relic blows up",
+    "expect": [
+      "/obj/item/assembly/relic/proc/blow_up"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "areas where trash and rats should not be spawned",
+    "expect": [
+      "/datum/controller/subsystem/minor_mapping/proc/get_blacklist_areas"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "change what the nuke disk pinpointer is tracking",
+    "expect": [
+      "/obj/item/pinpointer/nuke/proc/switch_mode_to"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "send the tram off to a destination",
+    "expect": [
+      "/datum/controller/subsystem/processing/transport/proc/dispatch_transport"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "build a lizard head icon for the character preferences menu",
+    "expect": [
+      "/proc/generate_lizard_side_shot"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "turn on the fire sensors of an area from the fire alarm",
+    "expect": [
+      "/obj/machinery/firealarm/proc/enable_fire_detect"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "slowly recover from emp on a brain in an mmi",
+    "expect": [
+      "/mob/living/brain/proc/handle_emp_damage"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "headless person sees from their head instead of their body",
+    "expect": [
+      "/datum/species/dullahan/proc/update_vision_perspective"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "cult construct walks through a wall while dragging someone",
+    "expect": [
+      "/datum/element/wall_walker/proc/try_pass_wall"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "spawn a meteor at the edge of the map heading to the station",
+    "expect": [
+      "/proc/spawn_meteor"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "work out how strongly the tesla ball zaps transmit power from gas and base values",
+    "expect": [
+      "/obj/energy_ball/proc/calculate_zap_transmission_rate"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "screentip for welding a damaged machine",
+    "expect": [
+      "/datum/element/weld_repairable/proc/on_requesting_context_from_item"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "take an amount of a material out of the material storage",
+    "expect": [
+      "/datum/material_container/proc/use_amount_mat"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "move a universal icon by an offset in a direction",
+    "expect": [
+      "/datum/universal_icon/proc/shift"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "close the bag for people who can no longer reach it",
+    "expect": [
+      "/datum/storage/proc/close_distance"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "nuke op tactical map can't be opened on the syndicate base",
+    "expect": [
+      "/obj/item/implant/tacmap/nuclear/proc/deny_nukie_base_open"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "fax machine gets a fax",
+    "expect": [
+      "/obj/machinery/fax/proc/receive"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "add a trait from a callback or timer",
+    "expect": [
+      "/proc/___TraitAdd"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "calculate how much sunlight a solar panel gets",
+    "expect": [
+      "/obj/machinery/power/solar/proc/update_solar_exposure"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "which power network is the monitoring console looking at",
+    "expect": [
+      "/obj/machinery/computer/monitor/proc/get_powernet"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "circuit component that begins an animation on a target",
+    "expect": [
+      "/obj/item/circuit_component/begin_animation/proc/stop_animations"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "reinforce the ball form modsuit module with bileworm skin so it survives lava",
+    "expect": [
+      "/obj/item/mod/module/sphere_transform/proc/on_item_interaction"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "hide an item in a toilet tank",
+    "expect": [
+      "/obj/structure/toilet/proc/add_cistern_item"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "crew loses grip on the handrail",
+    "expect": [
+      "/obj/structure/handrail/proc/stop_buckle"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "check if starlight from above or below can heal the diseased person",
+    "expect": [
+      "/datum/symptom/heal/starlight/proc/CanTileHeal"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "list beacons a wormhole jaunter can go to",
+    "expect": [
+      "/obj/item/wormhole_jaunter/proc/get_destinations"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "set which render source a light uses",
+    "expect": [
+      "/atom/proc/set_light_render_source"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "create an empty layer in the sprite editor",
+    "expect": [
+      "/datum/sprite_editor_workspace/proc/create_layer_data"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "link another person's mind into the raw prophet's network",
+    "expect": [
+      "/datum/action/cooldown/spell/pointed/manse_link/proc/do_linking"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "only allow automatic fire when the gun is in the active hand",
+    "expect": [
+      "/obj/item/gun/proc/autofire_bypass_check"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "switch the flashlight of a pda or tablet on or off",
+    "expect": [
+      "/obj/item/modular_computer/proc/toggle_flashlight"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "person controlling a turret by hand shoots at something",
+    "expect": [
+      "/obj/machinery/porta_turret/proc/InterceptClickOn"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "calculate the lowest movement cost scale for pathfinding heuristic",
+    "expect": [
+      "/proc/nav_cost_modifiers_heuristic_scale"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "shake the screen effect while someone is choking",
+    "expect": [
+      "/datum/status_effect/choke/proc/do_vfx"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "pirate data siphon knocks out research servers",
+    "expect": [
+      "/obj/machinery/shuttle_scrambler/proc/interrupt_research"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "add or remove money from a bank account",
+    "expect": [
+      "/datum/bank_account/proc/adjust_money"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "set a mob's suffocation damage to an exact value",
+    "expect": [
+      "/mob/living/proc/set_oxy_loss"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "light a flammable item with a hot tool",
+    "expect": [
+      "/datum/element/easy_ignite/proc/attackby_react"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "attach equipment to a mech",
+    "expect": [
+      "/obj/item/mecha_parts/proc/try_attach_part"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "set how fast the golf cart drives",
+    "expect": [
+      "/obj/vehicle/ridden/golfcart/proc/set_movedelay_effect"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "show the robot battery level on the hud",
+    "expect": [
+      "/atom/movable/screen/mob_charge/proc/update_battery_overlay"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "pillow lance builds up a charge while riding in one direction",
+    "expect": [
+      "/obj/item/spear/pillow/proc/check_move"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "nuke goes off, start the countdown to detonation",
+    "expect": [
+      "/obj/machinery/nuclearbomb/proc/explode"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "repair a broken tram machine with a tool",
+    "expect": [
+      "/obj/machinery/transport/proc/on_machine_tooled"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "player opens the say window",
+    "expect": [
+      "/datum/tgui_say/proc/open"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "send a message to all maintenance drones",
+    "expect": [
+      "/proc/_alert_drones"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "master controller decides which subsystems should run this tick",
+    "expect": [
+      "/datum/controller/master/proc/CheckQueue"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "walking off heretic rust removes the effect",
+    "expect": [
+      "/datum/element/rust/heretic/proc/on_exited"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "should a fullscreen overlay be visible to a dead mob",
+    "expect": [
+      "/atom/movable/screen/fullscreen/proc/should_show_to"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "tear down a poster and leave a ripped one",
+    "expect": [
+      "/obj/structure/sign/poster/proc/tear_poster"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "leave a pile of ash where the mob was",
+    "expect": [
+      "/mob/living/proc/spawn_dust"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "default messages for a successful surgery step",
+    "expect": [
+      "/datum/surgery_operation/proc/on_success"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "roulette wheel stops and pays out winners",
+    "expect": [
+      "/obj/machinery/roulette/proc/finish_play"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "scroll the action buttons and recompute their positions on screen",
+    "expect": [
+      "/datum/action_group/proc/refresh_actions"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "mob nest creates a mob on the chosen tile",
+    "expect": [
+      "/datum/component/spawner/proc/delayed_mob_spawn"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "sdql parser decide which kind of query it is, select delete update or call",
+    "expect": [
+      "/datum/sdql_parser/proc/query"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "drop shards of glass when an object made of it breaks",
+    "expect": [
+      "/atom/proc/drop_material_shards"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "someone breaks the rules of a chaplain's spar",
+    "expect": [
+      "/datum/sparring_match/proc/violation"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "switch off a jetpack",
+    "expect": [
+      "/obj/item/tank/jetpack/proc/turn_off"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "teach a mob a new language",
+    "expect": [
+      "/datum/language_holder/proc/grant_language"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "mole digs a tile with its bare hands",
+    "expect": [
+      "/datum/component/shovel_hands/proc/dig"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "check that a file has one of the allowed extensions",
+    "expect": [
+      "/proc/is_file_type_in_list"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "try to treat a wound with an item",
+    "expect": [
+      "/datum/wound/proc/try_treating"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "play a song from a web link",
+    "expect": [
+      "/datum/component/web_sound_player/proc/play_url"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "His Grace gets hungrier",
+    "expect": [
+      "/obj/item/his_grace/proc/adjust_bloodthirst"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "a soul leaves the talking disco tie",
+    "expect": [
+      "/obj/item/clothing/neck/tie/disco/proc/on_deleting"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "remove the thing attached to the training dummy machine",
+    "expect": [
+      "/obj/structure/training_machine/proc/remove_attached_item"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "circuit sets which gases an air alarm scrubber filters",
+    "expect": [
+      "/obj/item/circuit_component/air_alarm_scrubbers/proc/set_gas_filter_async"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "dragon breathes a line of fire toward a target",
+    "expect": [
+      "/datum/action/cooldown/mob_cooldown/fire_breath/proc/fire_line"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "show the current number on the ticket machine screen",
+    "expect": [
+      "/obj/machinery/ticket_machine/proc/handle_maptext"
+    ],
+    "mode": "text"
+  }
+]

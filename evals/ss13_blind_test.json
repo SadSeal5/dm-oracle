@@ -1,0 +1,1486 @@
+[
+  {
+    "query": "get the job icon name from an id card trim",
+    "expect": [
+      "/datum/id_trim/proc/chat_span"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "firebot sprays extinguisher at something",
+    "expect": [
+      "/mob/living/basic/bot/firebot/proc/spray_water"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "draw the rim of the ladder hole on the floor",
+    "expect": [
+      "/obj/effect/abstract/ladder_hole/proc/add_ladder_rim"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "can the player install a card reader on this locker",
+    "expect": [
+      "/obj/structure/closet/proc/can_install_card_reader"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "find which area supplies power to a wall mounted machine",
+    "expect": [
+      "/obj/machinery/proc/get_room_area"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "list every role a player can be banned from as antagonist",
+    "expect": [
+      "/proc/get_all_antag_flags"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "register an open tgui window",
+    "expect": [
+      "/datum/controller/subsystem/tgui/proc/on_open"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "try to fish with a supermatter sliver",
+    "expect": [
+      "/obj/item/nuke_core/supermatter_sliver/proc/on_hook"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "reload all trading cards",
+    "expect": [
+      "/datum/controller/subsystem/trading_card_game/proc/reloadAllCardFiles"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "manufacturing machine merges a stack into what it already holds",
+    "expect": [
+      "/obj/machinery/power/manufacturing/proc/may_merge_in_contents_and_do_so"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "stop the genetics console from irradiating the person in the scanner",
+    "expect": [
+      "/obj/machinery/computer/dna_console/proc/on_scanner_open"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "give arriving crew a deathrattle implant as part of the station trait",
+    "expect": [
+      "/datum/station_trait/deathrattle_all/proc/on_job_after_spawn"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "meteor smashes into the turf it is on",
+    "expect": [
+      "/obj/effect/meteor/proc/ram_turf"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "chuuni gets healed after casting a spell",
+    "expect": [
+      "/datum/component/chuunibyou/proc/on_after_spell_cast"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "prepare the end of round credits",
+    "expect": [
+      "/datum/controller/subsystem/credits/proc/draft"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "update name and tooltip of an action button",
+    "expect": [
+      "/datum/action/proc/update_button_name"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "clothes rustle while walking once worn",
+    "expect": [
+      "/datum/component/item_equipped_movement_rustle/proc/on_equip"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "mood from wearing clothing goes away when it is taken off",
+    "expect": [
+      "/datum/component/onwear_mood/proc/clear_effects"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "make a picture of the cult's sacrifice target",
+    "expect": [
+      "/datum/team/cult/proc/make_image"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "thing leaves the water tile and stops looking submerged",
+    "expect": [
+      "/datum/element/immerse/proc/remove_from_element"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "finish building a display case",
+    "expect": [
+      "/obj/structure/displaycase_chassis/proc/make_final_result"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "a dish made from other food takes over the food types of its ingredients",
+    "expect": [
+      "/obj/item/food/proc/food_dried"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "examine text for a weapon you can spin around with",
+    "expect": [
+      "/datum/component/spin2win/proc/on_examine"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "modsuit part gives back the clothing it was covering",
+    "expect": [
+      "/obj/item/mod/control/proc/on_overslot_exit"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "turn off mech thrusters",
+    "expect": [
+      "/obj/item/mecha_parts/mecha_equipment/thrusters/proc/disable"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "only shaft miners can control the mining drone",
+    "expect": [
+      "/mob/living/basic/mining_drone/proc/assign_access"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "transit tube pod arrives at the next piece of tube",
+    "expect": [
+      "/obj/structure/transit_tube_pod/proc/after_pipe_transfer"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "bloody limbs get a blood overlay",
+    "expect": [
+      "/datum/element/blood_limb_overlay/proc/on_limb_icon"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "force the supermatter to delaminate right now",
+    "expect": [
+      "/obj/machinery/power/supermatter_crystal/proc/force_delam"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "rename the current area using blueprints",
+    "expect": [
+      "/obj/item/blueprints/proc/edit_area"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "changeling sprinting muscles drain stamina over time",
+    "expect": [
+      "/datum/action/changeling/strained_muscles/proc/muscle_loop"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "change an object's damage based on the material it is made of",
+    "expect": [
+      "/obj/proc/change_material_strength"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "player controlled mob starts firing continuously while holding the mouse button",
+    "expect": [
+      "/datum/component/ranged_mob_full_auto/proc/start_firing"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "return body temperature limits to normal when no longer a zombie",
+    "expect": [
+      "/datum/status_effect/zombie/proc/restore_zombie_temperature"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "freezing smoke chills a tile, puts out fires and freezes vents shut",
+    "expect": [
+      "/datum/effect_system/fluid_spread/smoke/freezing/proc/chill_turf"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "experimental cloning scanner finishes or cancels its scan",
+    "expect": [
+      "/obj/machinery/experimental_cloner_scanner/proc/on_scan_stopped"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "send the command report written by an admin",
+    "expect": [
+      "/datum/command_report_menu/proc/send_announcement"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "turn clothes into something a moth can eat",
+    "expect": [
+      "/obj/item/clothing/proc/create_moth_snack"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "launch a mech from one pad to another",
+    "expect": [
+      "/obj/machinery/mechpad/proc/launch"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "janitor vacuum loses its trash bag",
+    "expect": [
+      "/datum/component/vacuum/proc/detach_bag"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "mod link video call shows the caller's current look",
+    "expect": [
+      "/obj/item/clothing/neck/link_scryer/proc/update_link_visual"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "drag the pulled object toward a spot you clicked",
+    "expect": [
+      "/atom/movable/proc/Move_Pulled"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "put an animal into a pet carrier",
+    "expect": [
+      "/obj/item/pet_carrier/proc/load_occupant"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "tank compressor contains an explosion inside it",
+    "expect": [
+      "/obj/machinery/atmospherics/components/binary/tank_compressor/proc/explosion_handle"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "spikes burst from the ground around a tile",
+    "expect": [
+      "/datum/action/cooldown/mob_cooldown/spine_traps/proc/place_zone"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "change the stage of a fire on a tile",
+    "expect": [
+      "/obj/effect/hotspot/proc/set_fire_stage"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "which z levels is the tram or elevator on",
+    "expect": [
+      "/datum/transport_controller/linear/proc/get_zs_we_are_on"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "register a newly attached arm as a usable hand",
+    "expect": [
+      "/mob/living/carbon/proc/on_added_hand"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "stasis bed starts freezing a patient",
+    "expect": [
+      "/obj/machinery/stasis/proc/chill_out"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "play the gun shot sound, quieter with a silencer",
+    "expect": [
+      "/obj/item/gun/proc/fire_sounds"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "icon state name for a mutant body part overlay",
+    "expect": [
+      "/datum/bodypart_overlay/mutant/proc/build_icon_state"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "check admin has permission to edit a protected variable",
+    "expect": [
+      "/proc/vv_varname_lockcheck"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "choose who the obsessed person is fixated on",
+    "expect": [
+      "/datum/brain_trauma/special/obsessed/proc/find_obsession"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "pick a random spot near the target where a burrowed mob will come up",
+    "expect": [
+      "/datum/action/cooldown/mob_cooldown/resurface/proc/get_unburrow_turf"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "list cargo packs grouped by category for the budget ordering program",
+    "expect": [
+      "/datum/computer_file/program/budgetorders/proc/get_catalogue_groups"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "change the text on station status displays from a computer",
+    "expect": [
+      "/datum/computer_file/program/status/proc/post_status"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "filter out duplicate trophies",
+    "expect": [
+      "/datum/controller/subsystem/persistence/proc/remove_duplicate_trophies"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "make a full copy of a human including name, clothes, dna and quirks",
+    "expect": [
+      "/mob/living/carbon/human/proc/make_full_human_copy"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "tell a ghost it can control the mob through deadchat again",
+    "expect": [
+      "/datum/component/deadchat_control/proc/end_cooldown"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "run several database queries at the same time and wait for all of them",
+    "expect": [
+      "/datum/controller/subsystem/dbcore/proc/QuerySelect"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "preload clothing items in advance so spawning players is faster",
+    "expect": [
+      "/datum/controller/subsystem/wardrobe/proc/stock_wardrobe"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "create the ai's camera eye",
+    "expect": [
+      "/mob/living/silicon/ai/proc/create_eye"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "shuffle the symbols of the slot machine",
+    "expect": [
+      "/obj/machinery/computer/slot_machine/proc/randomize_reels"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "wiki table of what a fish scanning experiment needs",
+    "expect": [
+      "/datum/autowiki/fish_scan/proc/build_requirements"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "high gravity crushes a mob",
+    "expect": [
+      "/mob/living/proc/handle_high_gravity"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "player picks a choice in an exploration drone adventure",
+    "expect": [
+      "/datum/adventure/proc/select_choice"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "add a technology to the research queue",
+    "expect": [
+      "/obj/machinery/computer/rdconsole/proc/enqueue_node"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "tell the lobby screen that the round has started",
+    "expect": [
+      "/datum/lobby_menu/proc/on_round_start"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "circuit implant loses an equipment action button",
+    "expect": [
+      "/obj/item/implant/circuit/proc/action_comp_unregistered"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "check a tool can still be used in the middle of a do_after",
+    "expect": [
+      "/obj/item/proc/tool_check_callback"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "choose a frame for a painting",
+    "expect": [
+      "/obj/item/canvas/proc/select_new_frame"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "draw the tracer of a hitscan beam between two points",
+    "expect": [
+      "/obj/projectile/proc/generate_tracer"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "graft a chemical trait from another plant's seeds",
+    "expect": [
+      "/obj/item/seeds/proc/perform_reagent_pollination"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "overlay for the medical vitals display on the wall",
+    "expect": [
+      "/obj/machinery/vitals_reader/proc/construct_overlay"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "announcements and round end after the supermatter resonance cascade",
+    "expect": [
+      "/datum/sm_delam/proc/effect_evac_rift_end"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "is this a valid color for the decal painter",
+    "expect": [
+      "/datum/paintable_decal_category/proc/is_color_valid"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "turn off all medical and security huds for a ghost",
+    "expect": [
+      "/mob/dead/observer/proc/remove_data_huds"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "hack the fire axe cabinet lock with a multitool",
+    "expect": [
+      "/obj/structure/fireaxecabinet/proc/toggle_lock"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "does a z level have all of these traits",
+    "expect": [
+      "/datum/controller/subsystem/mapping/proc/level_has_all_traits"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "intent toy shows help, disarm, grab or harm",
+    "expect": [
+      "/obj/item/toy/intento/proc/render"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "pick a random discount for a traitor item",
+    "expect": [
+      "/datum/uplink_item/proc/get_discount"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "roll a random discount for a cargo coupon",
+    "expect": [
+      "/obj/item/coupon/proc/generate"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "get a preview dummy that looks like a given mob",
+    "expect": [
+      "/proc/generate_dummy_lookalike"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "build the crew manifest at round start",
+    "expect": [
+      "/datum/manifest/proc/build"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "hygiene bot washes a person, or burns them when emagged",
+    "expect": [
+      "/mob/living/basic/bot/hygienebot/proc/commence_wash"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "keep ghosts orbiting after the shuttle moves",
+    "expect": [
+      "/datum/component/orbiter/proc/orbiter_after_shuttle_move"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "load a syringe into the mech syringe gun",
+    "expect": [
+      "/obj/item/mecha_parts/mecha_equipment/medical/syringe_gun/proc/load_syringe"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "can a wizard refund this spell",
+    "expect": [
+      "/datum/spellbook_entry/proc/can_refund"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "check if cargo can sell this item on a given market",
+    "expect": [
+      "/datum/export/proc/applies_to"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "remove shower steam when the water is off or cold",
+    "expect": [
+      "/obj/machinery/shower/proc/clear_mist"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "restart the server after the round has ended",
+    "expect": [
+      "/datum/controller/subsystem/ticker/proc/standard_reboot"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "orion trail arcade result after an event changes food and fuel",
+    "expect": [
+      "/datum/orion_event/electronic_part/proc/revert_random"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "gunpowder goes off when caught in an explosion",
+    "expect": [
+      "/datum/reagent/gunpowder/proc/on_ex_act"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "someone steps onto the soapbox",
+    "expect": [
+      "/datum/component/soapbox/proc/on_loc_entered"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "rotting food starts to stink",
+    "expect": [
+      "/datum/component/decomposition/proc/stink_up"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "genetics scanner save a person's dna sequence to its buffer",
+    "expect": [
+      "/obj/item/sequence_scanner/proc/gene_scan"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "extra actions for an item in the strip menu",
+    "expect": [
+      "/datum/strippable_item/proc/get_alternate_actions"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "computer program closes because the network connection was lost",
+    "expect": [
+      "/datum/computer_file/program/proc/event_networkfailure"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "healing raptor reacts when its rider gets hurt or passes out",
+    "expect": [
+      "/datum/component/riding/creature/raptor/healer/proc/on_buckled_stat_change"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "apply color stats to a baby raptor",
+    "expect": [
+      "/datum/raptor_color/proc/setup_young"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "modsuit warns its wearer of a nearby explosion",
+    "expect": [
+      "/obj/item/mod/module/reagent_scanner/advanced/proc/sense_explosion"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "clear the logs of the forensic scanner",
+    "expect": [
+      "/obj/item/detective_scanner/proc/clear_logs"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "get cables on neighbouring tiles",
+    "expect": [
+      "/obj/structure/cable/proc/get_all_cable_connections"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "add up all values of an associative list",
+    "expect": [
+      "/proc/counterlist_sum"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "add two color matrices together",
+    "expect": [
+      "/proc/color_matrix_add"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "update the sprites of all pipes connected to this one",
+    "expect": [
+      "/obj/machinery/atmospherics/proc/update_node_icon"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "open a gateway to a destination",
+    "expect": [
+      "/obj/machinery/gateway/proc/activate"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "mob becomes nearly invisible in space",
+    "expect": [
+      "/datum/component/space_camo/proc/enter_camo"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "abductor console links to an agent vest",
+    "expect": [
+      "/obj/machinery/abductor/console/proc/AddVest"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "has this malfunctioning ai hacked this power controller",
+    "expect": [
+      "/obj/machinery/power/apc/proc/get_malf_status"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "give a fish a random size and weight",
+    "expect": [
+      "/obj/item/fish/proc/randomize_size_and_weight"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "cursed person gets shocked by lights nearby",
+    "expect": [
+      "/datum/component/omen/proc/track_light"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "link the memento mori pendant to the wearer's life",
+    "expect": [
+      "/obj/item/clothing/neck/necklace/memento_mori/proc/memento"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "send stolen spy bounty loot to the black market",
+    "expect": [
+      "/datum/spy_bounty/proc/send_to_black_market"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "show the hud icons to a user after the delay",
+    "expect": [
+      "/datum/atom_hud/proc/show_hud_images_after_cooldown"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "examine text for dirty food that fell on the floor",
+    "expect": [
+      "/datum/component/germ_sensitive/proc/examine"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "cast or retract a player's vote in the mafia game",
+    "expect": [
+      "/datum/mafia_controller/proc/vote_for"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "xenomorph eats a person",
+    "expect": [
+      "/mob/living/carbon/alien/adult/proc/devour_lad"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "a sticker on a wall listens for its turf being exposed to chemicals",
+    "expect": [
+      "/datum/component/sticker/proc/register_turf_signals"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "list jobs the player can't pick because they are whitelisted",
+    "expect": [
+      "/datum/preference_middleware/jobs/proc/is_whitelisted"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "put someone into a stasis body bag",
+    "expect": [
+      "/obj/structure/closet/body_bag/environmental/stasis/proc/apply_stasis"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "mapping helper that spawns a premade circuit from saved data",
+    "expect": [
+      "/obj/effect/mapping_helpers/circuit_spawner/proc/spawn_circuit"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "copy the storage settings from another object",
+    "expect": [
+      "/atom/proc/clone_storage"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "run a custom chat command coming from the tgs bot",
+    "expect": [
+      "/datum/tgs_api/v3210/proc/HandleServiceCustomCommand"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "find an implant case near the surgeon to put the removed implant in",
+    "expect": [
+      "/datum/surgery_operation/basic/implant_removal/proc/get_case"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "press an action button that belongs to an item",
+    "expect": [
+      "/datum/action/item_action/proc/do_effect"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "syringe hidden in traitor mail pricks whoever opens the letter",
+    "expect": [
+      "/obj/item/reagent_containers/syringe/proc/on_mail_unwrap"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "ai watches for its moving target to change position",
+    "expect": [
+      "/datum/bt_node/ai_behavior/move_to_target/proc/track_moving_target"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "get everyone playing capture the flag",
+    "expect": [
+      "/datum/ctf_controller/proc/get_all_players"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "watcher starts tracking a mob that came within its gaze",
+    "expect": [
+      "/datum/action/cooldown/mob_cooldown/watcher_gaze/proc/on_entered"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "convert a girder to a different kind keeping its damage and fingerprints",
+    "expect": [
+      "/obj/structure/girder/proc/replace_girder"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "garble speech into another language's syllables",
+    "expect": [
+      "/datum/language/proc/scramble_word"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "check whether an action counts for the currently selected experiment",
+    "expect": [
+      "/datum/component/experiment_handler/proc/should_run_handheld_experiment"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "mech cabin temperature control",
+    "expect": [
+      "/obj/vehicle/sealed/mecha/proc/process_cabin_air"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "toggle whether the brain circuit implanter is working",
+    "expect": [
+      "/obj/machinery/bci_implanter/proc/set_busy"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "leave the bitrunning domain by climbing the ladder",
+    "expect": [
+      "/obj/structure/hololadder/proc/disconnect"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "roll random affixes for a fantasy rpg item by quality",
+    "expect": [
+      "/datum/component/fantasy/proc/random_affixes"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "space dragon swallows a corpse or fish",
+    "expect": [
+      "/mob/living/basic/space_dragon/proc/try_eat"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "remove a map preview from a client's screen",
+    "expect": [
+      "/atom/movable/screen/map_view/proc/hide_from_client"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "booby trap starts beeping before it explodes",
+    "expect": [
+      "/datum/component/interaction_booby_trap/proc/trigger_explosive"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "click on something to put a sticker at the cursor position",
+    "expect": [
+      "/datum/element/stickerable/proc/on_item_interact"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "process every organ of a living body each tick",
+    "expect": [
+      "/mob/living/carbon/proc/handle_organs"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "fill the wizard spellbook with available spells",
+    "expect": [
+      "/obj/item/spellbook/proc/prepare_spells"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "set how long a status effect should last, creating or removing it",
+    "expect": [
+      "/mob/living/proc/set_timed_status_effect"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "set up a new area made by a player with power off",
+    "expect": [
+      "/area/proc/setup"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "join several admin rank names into one string",
+    "expect": [
+      "/proc/join_admin_ranks"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "apply a holoparasite theme's name, icons and attack verbs",
+    "expect": [
+      "/datum/guardian_fluff/proc/apply"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "count particle effects as they finish moving and clean up",
+    "expect": [
+      "/datum/effect_system/basic/proc/loop_end"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "give a vehicle occupant the action buttons for their control flags",
+    "expect": [
+      "/obj/vehicle/proc/grant_controller_actions"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "take an assembly off whatever it is attached to",
+    "expect": [
+      "/obj/item/assembly/proc/on_detach"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "stop a picky mob from picking up items not on its whitelist",
+    "expect": [
+      "/datum/component/itempicky/proc/particularly"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "give a nuclear operative their gear",
+    "expect": [
+      "/datum/antagonist/nukeop/proc/equip_op"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "remove glow in the dark parts from a delusion's image",
+    "expect": [
+      "/datum/hallucination/delusion/proc/on_mob_light_remove"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "cast a fishing line at a fishing spot",
+    "expect": [
+      "/datum/component/fishing_spot/proc/handle_cast"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "stairs open up the floor above them",
+    "expect": [
+      "/obj/structure/stairs/proc/force_open_above"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "which hand slots are holding something",
+    "expect": [
+      "/mob/proc/get_active_held_indexes"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "spawn the next arrow in the mount taming rhythm game",
+    "expect": [
+      "/datum/riding_minigame/proc/generate_arrow"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "bind a pai to a new master by dna",
+    "expect": [
+      "/mob/living/silicon/pai/proc/set_dna"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "hide a plane master when it goes outside the z level bounds",
+    "expect": [
+      "/atom/movable/screen/plane_master/proc/outside_bounds"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "pry up a floor tile and replace it with another while holding a crowbar",
+    "expect": [
+      "/turf/open/floor/proc/try_replace_tile"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "nightmare light eater consumes a light source",
+    "expect": [
+      "/datum/element/light_eater/proc/devour"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "is the launchpad ready to use",
+    "expect": [
+      "/obj/machinery/launchpad/proc/is_available"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "does cleaning this thing with soap give experience",
+    "expect": [
+      "/obj/item/soap/proc/should_clean"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "chaplain gains favor for sleeping and dreaming",
+    "expect": [
+      "/datum/religion_sect/dreams/proc/on_dream"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "keep all conveyor switches with the same id in sync",
+    "expect": [
+      "/obj/machinery/conveyor_switch/proc/update_linked_switches"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "eye scars cause nearsightedness or blindness",
+    "expect": [
+      "/obj/item/organ/eyes/proc/apply_scarring_effects"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "beer nuke picks which reagent floods out of the scrubbers",
+    "expect": [
+      "/obj/machinery/nuclearbomb/beer/proc/on_created_round_event"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "minimum damage needed to cause a wound of this severity on a limb",
+    "expect": [
+      "/obj/item/bodypart/proc/get_wound_threshold_of_wound_type"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "blood cult magic heals a construct",
+    "expect": [
+      "/obj/item/melee/blood_magic/manipulator/proc/heal_construct"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "recalculate an advanced virus after its symptoms change",
+    "expect": [
+      "/datum/disease/advance/proc/Refresh"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "cyborg picks the radio channel for its automatic announcements",
+    "expect": [
+      "/mob/living/silicon/proc/set_autosay"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "blast cannon fires a shockwave",
+    "expect": [
+      "/obj/item/gun/blastcannon/proc/fire_blastwave"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "pause a subsystem in the middle of its work",
+    "expect": [
+      "/datum/controller/subsystem/proc/pause"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "take an organ out of a person",
+    "expect": [
+      "/obj/item/organ/proc/Remove"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "gravity generator finishes powering up",
+    "expect": [
+      "/obj/machinery/gravity_generator/main/proc/enable"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "borg defib upgrade disappears when its defibrillator is destroyed",
+    "expect": [
+      "/obj/item/borg/upgrade/defib/backpack/proc/on_defib_instance_qdel_or_moved"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "fish with toxic spines get venom in their sting",
+    "expect": [
+      "/datum/fish_trait/toxic_barbs/proc/on_status_change"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "syndicate teleporter regains a charge",
+    "expect": [
+      "/obj/item/syndicate_teleporter/proc/recharge"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "ai gets notified about an alarm with links to nearby cameras",
+    "expect": [
+      "/mob/living/silicon/ai/proc/alarm_triggered"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "copy damage of a spear to the ballista projectile",
+    "expect": [
+      "/obj/projectile/bullet/ballista_spear/proc/attach_spear"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "get the attached hood or create it if it doesn't exist yet",
+    "expect": [
+      "/datum/component/toggle_attached_clothing/proc/get_deployable"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "popup that lets the user edit bitflags with checkboxes",
+    "expect": [
+      "/proc/input_bitfield"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "warn on the diagnostic hud when a mech has internal damage",
+    "expect": [
+      "/obj/vehicle/sealed/mecha/proc/diag_hud_set_mechstat"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "let the player name their newly tamed pet",
+    "expect": [
+      "/datum/component/tameable/proc/rename_pet"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "tram crossing light finds the nearest track sensor",
+    "expect": [
+      "/obj/machinery/transport/crossing_signal/proc/find_closest_valid_sensor"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "embedded object is no longer stuck in the limb",
+    "expect": [
+      "/obj/item/bodypart/proc/_unembed_object"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "name the morgue tray after the tag of the body bag inside",
+    "expect": [
+      "/obj/structure/bodycontainer/morgue/proc/handle_bodybag_enter"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "a heart taken out of a body stops beating",
+    "expect": [
+      "/obj/item/organ/heart/proc/stop_if_unowned"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "body purist gets upset when a robotic organ is added",
+    "expect": [
+      "/datum/quirk/body_purist/proc/on_organ_gain"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "put a mob inside a vehicle as an occupant",
+    "expect": [
+      "/obj/vehicle/proc/add_occupant"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "send a message to the other linked servers",
+    "expect": [
+      "/proc/send2otherserver"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "supermatter ambient sounds change with damage",
+    "expect": [
+      "/obj/machinery/power/supermatter_crystal/proc/processing_sound"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "playtime minutes earned for being an antagonist or special role",
+    "expect": [
+      "/mob/living/proc/get_exp_list"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "staff of change used on yourself polymorphs you",
+    "expect": [
+      "/obj/item/gun/magic/staff/change/proc/transform_self"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "insert a potion into the slime management console",
+    "expect": [
+      "/obj/machinery/computer/camera_advanced/xenobio/proc/slimepotion_act"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "turn a hydroponics tray's autogrow on or off",
+    "expect": [
+      "/obj/machinery/hydroponics/proc/set_self_sustaining"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "vote for more than one option in approval voting",
+    "expect": [
+      "/datum/controller/subsystem/vote/proc/submit_multi_vote"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "walking mushroom levels up after eating another",
+    "expect": [
+      "/mob/living/basic/mushroom/proc/level_up"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "take one slice of pizza",
+    "expect": [
+      "/obj/item/food/pizza/proc/produce_slice"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "mood text describing how scared someone is",
+    "expect": [
+      "/datum/component/fearful/proc/on_mood_check"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "reassemble a large tgui message sent in pieces",
+    "expect": [
+      "/datum/tgui_window/proc/append_payload_chunk"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "a mob gets buckled to a kudzu vine",
+    "expect": [
+      "/datum/spacevine_mutation/proc/on_buckle"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "header shown at the top of the view variables window",
+    "expect": [
+      "/datum/proc/vv_get_header"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "right click an object with an item in hand",
+    "expect": [
+      "/atom/proc/attackby_secondary"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "ethereal stops flickering after being emagged",
+    "expect": [
+      "/datum/status_effect/grouped/bodypart_effect/ethereal_glow/proc/stop_emag"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "item removed from the black market listings",
+    "expect": [
+      "/datum/market/proc/on_item_del"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "ask the user to pick a color in a tgui window",
+    "expect": [
+      "/proc/tgui_color_picker"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "can this item be used as an ingredient in a custom food",
+    "expect": [
+      "/datum/component/ingredients_holder/proc/valid_ingredient"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "cursed stomach quenches its thirst by drinking blood",
+    "expect": [
+      "/obj/item/organ/stomach/corrupt/proc/on_drank"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "copy surgeries from a disk or operating computer to the surgical implant",
+    "expect": [
+      "/obj/item/organ/cyberimp/brain/surgical_processor/proc/load_surgeries"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "stop a heretic's sacrifice from leaving the arena",
+    "expect": [
+      "/datum/status_effect/eldritch/blade/proc/is_escaping_locked_area"
+    ],
+    "mode": "text"
+  },
+  {
+    "query": "get eye overlays for a head, including empty eye sockets",
+    "expect": [
+      "/obj/item/bodypart/head/proc/get_eye_overlays"
+    ],
+    "mode": "text"
+  }
+]
