@@ -1053,11 +1053,17 @@ def find(
 @app.command()
 def search(
     ctx: typer.Context,
-    text: str = typer.Argument(..., help="Full-text query (FTS5 syntax supported)."),
+    text: str = typer.Argument(..., help="A question in plain words, or a full-text query (FTS5 syntax supported)."),
     limit: int = typer.Option(20, "--limit", "-n", min=0),
     semantic: bool = typer.Option(False, "--semantic", "-s", help="Blend lexical and vector search."),
+    ranked: bool | None = typer.Option(
+        None,
+        "--ranked/--full-text",
+        help="Rank by how well a symbol answers the question, or list plain full-text matches. "
+        "Default: ranked for two or more plain words.",
+    ),
 ) -> None:
-    """Full-text search across paths, signatures, docs and bodies."""
+    """Search symbols by question, or by text in paths, signatures, docs and bodies."""
     conn = _conn(ctx)
     if semantic:
         hits = _semantic(embed_mod.hybrid_semantic_search, conn, text, limit=limit)
@@ -1068,7 +1074,11 @@ def search(
             console.print(f"[bold cyan]{hit.path}[/] [dim]{hit.location}[/]")
         return
 
-    results = query.search_text(conn, text, limit=limit)
+    if query.is_plain_question(text) if ranked is None else ranked:
+        snippets = {hit.path: snippet for hit, snippet in query.search_text(conn, text, limit=max(limit * 4, 40))}
+        results = [(hit, snippets.get(hit.path, "")) for hit in query.hybrid_search(conn, text, limit=limit)]
+    else:
+        results = query.search_text(conn, text, limit=limit)
     if not results:
         console.print("[yellow]no matches[/]")
         raise typer.Exit(1)

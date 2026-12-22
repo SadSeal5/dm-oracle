@@ -103,11 +103,17 @@ def test_network_transport_needs_explicit_opt_in(tmp_path: Path) -> None:
     assert result.exit_code == 2
 
 
-def test_search_ranked_uses_the_hybrid_ranking(tmp_path: Path) -> None:
+def test_search_ranks_plain_questions_by_default(tmp_path: Path) -> None:
     server = _server(tmp_path)
     # "attack self" has no full-text row in this fixture; only path matching finds it.
-    plain = json.loads(_call(server, "oracle_search", {"query_text": "attack self"}))
-    ranked = json.loads(_call(server, "oracle_search", {"query_text": "attack self", "ranked": True}))
-    assert plain == []
-    assert ranked[0]["path"] == "/obj/item/proc/attack_self"
-    assert set(ranked[0]) >= {"path", "snippet"}
+    def search(**args: object) -> list[dict]:
+        return json.loads(_call(server, "oracle_search", args))
+
+    default = search(query_text="attack self")
+    assert default[0]["path"] == "/obj/item/proc/attack_self"
+    assert set(default[0]) >= {"path", "snippet"}
+    assert search(query_text="attack self", ranked=False) == []
+    # One word and FTS5 syntax stay full-text lookups unless asked otherwise.
+    assert search(query_text="attack_self") == []
+    assert search(query_text="attack AND self") == []
+    assert search(query_text="attack_self", ranked=True) == default[:1]

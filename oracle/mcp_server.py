@@ -199,19 +199,25 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
 
     @_tool(
         description=(
-            "Full-text search over paths, signatures, docs and bodies. "
-            "Set ranked=true for a developer question in plain words "
-            "('set a mob on fire'): it adds path and name matching and ranks "
-            "basic procs first, the same ranking oracle_context uses."
+            "Search symbols by question or by text. Two or more plain words are "
+            "ranked by how well a symbol answers them. Add the words the code might "
+            "use to the question: 'burn a mob set on fire ignite fire_stacks' finds "
+            "more than 'burn a mob'. If the right symbol is not in the list, raise "
+            "limit or reword before giving up. One word, or FTS5 syntax "
+            "(\"exact phrase\", AND, OR, NOT, prefix*), is a plain full-text lookup "
+            "over paths, signatures, docs and bodies. ranked=true or false overrides "
+            "that choice."
         )
     )
     def oracle_search(
-        query_text: str, limit: int = 10, semantic: bool = False, ranked: bool = False
+        query_text: str, limit: int = 10, semantic: bool = False, ranked: bool | None = None
     ) -> str:
         if error := _too_long(query_text):
             return error
         limit = _bound(limit, 1, 100)
         with db() as conn:
+            if ranked is None:
+                ranked = query.is_plain_question(query_text)
             if ranked and not semantic:
                 hits = query.hybrid_search(conn, query_text, limit=limit)
                 snippets = {
