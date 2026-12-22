@@ -283,7 +283,60 @@ narrowings.
 
 ## 5. Retrieval
 
-`hybrid_search` merges five candidate sources:
+`hybrid_search` has two rankers. A path or a single word goes to `path_search`.
+Two or more words go to `rank.search`, after any proc or type whose name is
+exactly those words joined ("bullet act" is `bullet_act`). `path_search` also
+tops up a list that `rank.search` leaves short.
+
+### Questions: `rank.py`
+
+`search_fts` has one row per proc, verb, type and documented var. The fields are
+split at case changes and underscores, stemmed, and stored: name, owner path,
+in-game name of the type (`name = "Bluespace harvester"`), arguments, doc
+comment, doc comment of the type, body. The type's name and doc come from the
+same file only, so re-indexing one file never leaves another file's rows stale.
+
+SQLite's `bm25` picks 400 rows, and `rank.search` scores those with BM25F: each
+field is discounted by its own length, the weighted matches of a word are summed
+over the fields, that sum saturates, and the result is multiplied by the word's
+rarity. Then come the priors: the share of the name's words found in the
+question, the number of callers, and penalties for overrides, deep paths, macro
+bodies, and symbols that are not procs. The constants are at the top of
+`rank.py`.
+
+`path_search` counts matched path words, all worth the same, so "check", "user"
+and "item" outvoted the one word that named the thing. That is why it scored 75%
+on the older sets, whose questions share words with paths and doc comments, and
+43% on questions written without sight of either.
+
+Measured on PsychonautStation, recall@5 (MRR), old and new:
+
+| set | questions | old | new |
+| --- | --- | --- | --- |
+| ss13_blind_test (frozen) | 212 | 91 (0.311) | 132 (0.465) |
+| ss13_blind_dev | 100 | 40 (0.310) | 63 (0.467) |
+| ss13 | 40 | 31 (0.729) | 33 (0.701) |
+| ss13_dev | 134 | 87 (0.467) | 90 (0.522) |
+| ss13_fresh | 39 | 32 (0.644) | 36 (0.798) |
+| ss13_fresh2 | 42 | 37 (0.713) | 41 (0.768) |
+| ss13_fresh3 | 34 | 29 (0.673) | 29 (0.757) |
+| ss13_docs | 60 | 59 (0.971) | 58 (0.967) |
+| ss13_docs_heldout | 60 | 60 (0.967) | 60 (0.975) |
+| ss13_docs_holdout2 | 60 | 60 (0.970) | 60 (0.989) |
+
+The weights were set on 1,100 doc-derived questions with the answer's own doc
+comment hidden, plus every hand-written set except `ss13_blind_test`. That one
+was committed before the ranker existed and measured once, after it was
+finished. Keep it that way: report its total, do not read its misses.
+
+Tried and left out: translating question words to code words with a table
+learned from every doc comment and the name beside it (IBM model 1). It learned
+sensible pairs (buy to purchase, money to credit, explosion to `ex`) but gained
+nothing on the hand-written sets.
+
+### Identifiers: `path_search`
+
+`path_search` merges five candidate sources:
 
 1. `find(query)` — path substring, exact names first.
 2. `find(tokens_joined_by_underscore)` — `"bullet act"` → `bullet_act`.
@@ -556,6 +609,10 @@ the indexed `#define` bodies to find the globals they declare (§4).
 Schema v11 changes no table. The parser now indexes macro bodies as provisional
 procs (§4). A v10 index has none, and a refresh would add them only for the
 files it re-parses, so a v10 index is rebuilt.
+
+Schema v12 adds `search_fts` (§5) and `search_vocab`, its word counts. A delete
+trigger on `symbols` keeps the rows in step. The table adds about 20% to the
+index file (470 to 569 MB on PsychonautStation).
 
 `run_index` first decides which files to parse (stat, then read and hash only
 what changed). With 64 or more to parse, it parses them in a fork-based

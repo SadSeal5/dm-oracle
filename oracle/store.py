@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Mapping, Sequence
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 # `..()` invokes the parent implementation of the current proc, while `.()`
 # is self-recursion. One definition shared by the resolver, `query.overrides`,
@@ -273,6 +273,19 @@ CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts USING fts5(
     body,
     tokenize = 'unicode61'
 );
+
+-- Stemmed words of every proc, verb, type and documented var, for ranking
+-- natural-language questions (see rank.py, which writes the rows). The trigger
+-- covers every way a symbol goes away, including the cascade from `files`.
+CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
+    name, owner, label, args, doc, type_doc, body, tokenize = 'unicode61'
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS search_vocab USING fts5vocab(search_fts, row);
+
+CREATE TRIGGER IF NOT EXISTS search_fts_delete AFTER DELETE ON symbols BEGIN
+    DELETE FROM search_fts WHERE rowid = old.id;
+END;
 """
 
 
@@ -511,6 +524,8 @@ def reset(conn: sqlite3.Connection) -> None:
     tables = [
         "symbols_path_tri",
         "symbols_fts",
+        "search_vocab",
+        "search_fts",
         "embeddings",
         "calls",
         "inherits",

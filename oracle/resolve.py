@@ -20,7 +20,7 @@ import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass
 
-from . import store
+from . import rank, store
 from .parser import (
     MACRO_BODY_FLAG,
     MACRO_BODY_PREFIX,
@@ -827,6 +827,7 @@ def materialize_macro_procs(conn: sqlite3.Connection) -> dict[str, int]:
             store.insert_fts(
                 conn, symbol_id, target.path, target.name, fts["signature"], fts["doc"], fts["body"]
             )
+        rank.rename_symbol(conn, symbol_id, target.name, target.parent)
         conn.execute("DELETE FROM params WHERE file_id = ? AND proc_path = ?", (file_id, old))
         store.insert_params(
             conn, file_id, [(target.path, pname, ptype, pos) for pname, ptype, pos in target.params]

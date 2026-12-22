@@ -7,7 +7,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import store
+from . import rank, store
 from .parser import MACRO_BODY_FLAG
 
 
@@ -323,7 +323,7 @@ def _compounds(tokens: list[str]) -> dict[str, tuple[str, str]]:
     return out
 
 
-# Scoring weights for `hybrid_search`. Lower scores rank first. Each one is
+# Scoring weights for `path_search`. Lower scores rank first. Each one is
 # named so the eval sets can be swept without touching the scorer.
 RANK_EXACT_NAME = 300.0  # name equals the query (or the joined tokens)
 RANK_PATH_TOKEN = 25.0  # per matched path segment, squared
@@ -444,11 +444,48 @@ def _path_word_count(conn: sqlite3.Connection, word: str) -> int:
 
 
 def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[SymbolHit]:
-    """Combine path search, underscore-joined search and full-text search.
+    """Find symbols for a question, a few words, or an identifier.
 
     Natural-language queries ("bullet act") and symbol names ("bullet_act")
-    both land on the same symbol without the caller having to guess.
+    both land on the same symbol without the caller having to guess. A path or
+    a single identifier goes to `path_search`. Anything else is ranked by
+    `rank.search`, after the symbols whose name is exactly the words given.
     """
+    stripped = text.replace("\x00", " ").strip()
+    limit = _clamp(limit)
+    if limit == 0 or not stripped:
+        return []
+    if len(stripped.split()) < 2 or "/" in stripped:
+        return path_search(conn, stripped, limit)
+    ids = _named_exactly(conn, "_".join(_content_tokens(stripped)), limit)
+    ids += rank.search(conn, add_synonyms(expand_query(stripped)), limit)
+    ids = list(dict.fromkeys(ids))[:limit]
+    by_id: dict[int, SymbolHit] = {}
+    for start in range(0, len(ids), 500):
+        chunk = ids[start : start + 500]
+        marks = ",".join("?" for _ in chunk)
+        for row in conn.execute(_SYMBOL_SELECT + f" WHERE s.id IN ({marks})", chunk):
+            by_id[row["id"]] = _row_to_hit(row)
+    hits = [by_id[symbol_id] for symbol_id in ids]
+    if len(hits) < limit:
+        # Undocumented vars have no search row, so a short list is topped up.
+        seen = {hit.path for hit in hits}
+        hits += [hit for hit in path_search(conn, stripped, limit) if hit.path not in seen]
+    return hits[:limit]
+
+
+def _named_exactly(conn: sqlite3.Connection, name: str, limit: int) -> list[int]:
+    """Procs and types called *name*, the most basic one per name first."""
+    rows = conn.execute(
+        "SELECT MIN(id) AS id FROM symbols WHERE name = ? COLLATE NOCASE AND kind IN ('proc', 'verb', 'type') "
+        "GROUP BY path ORDER BY kind = 'type', LENGTH(path), path LIMIT ?",
+        (name, limit),
+    ).fetchall()
+    return [row["id"] for row in rows]
+
+
+def path_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[SymbolHit]:
+    """Combine path search, underscore-joined search and full-text search."""
     stripped = text.replace("\x00", " ").strip()
     limit = _clamp(limit)
     if limit == 0 or not stripped:
