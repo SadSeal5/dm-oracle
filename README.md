@@ -467,6 +467,12 @@ cables"), written from the tgstation code and checked against the index, with
 no doc comment text. On tgstation at 76d15a30 it scores recall@5 33% (44/134),
 MRR 0.237, top-1 19%. A ranking change should lose on none of the sets.
 
+`evals/ss13_blind_dev.json` (100) and `evals/ss13_blind_test.json` (212) are the
+closest to a real question. `evals/sample_blind.py` picked the procs at random
+and hid their names and comments, so the questions could not borrow words from
+either. Tune on the first; the second is frozen, so report its total and do not
+read its misses. On PsychonautStation they score recall@5 63% and 62%.
+
 The one remaining miss is `"explosion damage"` → `/atom/proc/ex_act`. Both
 rankers prefer `/datum/corpse_damage/cause_of_death/explosion`; the vector
 model puts `ex_act` outside its top 20. Natural-language phrasings do improve —
@@ -494,6 +500,7 @@ oracle/
   store.py       SQLite schema and connections
   indexer.py     incremental orchestration, type dedupe, progress
   resolve.py     call-target resolution + receiver/type inference + signal linking
+  rank.py        ranking of natural-language questions
   query.py       find / search / hybrid search / callers / impact / overrides
   embed.py       model2vec embeddings, cosine scan, weighted RRF fusion
   multi.py       cross-fork diff and port reports
