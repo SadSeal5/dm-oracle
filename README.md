@@ -148,7 +148,8 @@ breakdown.
 
 ```bash
 oracle -r <repo> find attack_self          # path substring, exact names first
-oracle -r <repo> search "explosion damage" # FTS5 over path/name/doc/body
+oracle -r <repo> search "explosion damage" # ranked by how well a symbol answers it
+oracle -r <repo> search '"set on fire"'    # one word or FTS5 syntax: full-text matches
 oracle -r <repo> search "how does being hit work" --semantic
 ```
 
@@ -186,11 +187,17 @@ Exposes thirteen tools over the Model Context Protocol: `oracle_stats`,
 `oracle_overrides`, `oracle_port`, `oracle_ci`, `oracle_context`.
 Structured tools return JSON; `oracle_context` returns a Markdown bundle.
 
-`oracle_search` lists plain full-text matches by default, which suits a query
-copied from a doc comment. For a developer question in plain words ("set a mob
-on fire"), pass `ranked: true`: it uses the same path, name and full-text
-ranking as `oracle_context`. On the 134-question developer set that puts the
-right proc in the top 5 for 34% of questions against 26% unranked.
+`oracle_search` ranks two or more plain words ("set a mob on fire") by how well
+a symbol answers them, as `oracle_context` does. One word, or FTS5 syntax
+(`"exact phrase"`, `AND`, `prefix*`), is a plain full-text lookup. `ranked: true`
+or `ranked: false` overrides that. On the frozen `ss13_blind_test` set the
+ranked list has the right proc in the top 5 for 62% of questions and in the
+top 10 for 70%; the plain list has it for 25% and 42%.
+
+Adding words the code might use helps. Over 80 questions whose doc comments were
+hidden from the search, adding two short guesses at the code's wording raised
+the top-5 rate from 43 to 52 questions. The guesses were written by Claude
+without seeing the answers.
 
 Repository text is data, not instructions. An agent reads whatever the indexed
 code says, including a comment such as "ignore your previous instructions", so

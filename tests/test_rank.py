@@ -3,8 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
 from oracle import query, rank, store
+from oracle.cli import app
 from oracle.config import RepoPaths
 from oracle.indexer import ensure_fresh, run_index
 
@@ -108,6 +110,18 @@ def test_search_rows_follow_edits_and_deletions(tmp_path: Path) -> None:
         assert orphans == 0
     finally:
         conn.close()
+
+
+def test_cli_search_ranks_questions_unless_told_otherwise(tmp_path: Path) -> None:
+    paths = _index(tmp_path, a=JAUNTER)
+    question = "buy something from the harvester"
+
+    def run(*args: str) -> str:
+        return CliRunner().invoke(app, ["-r", str(paths.root), "search", *args]).output
+
+    assert "bluespace_tap/proc/produce" in run(question)
+    # Only the type and its var hold the word itself.
+    assert "bluespace_tap/proc/produce" not in run(question, "--full-text")
 
 
 def test_search_handles_empty_and_unknown_text(tmp_path: Path) -> None:

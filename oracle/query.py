@@ -196,6 +196,18 @@ def _content_tokens(text: str) -> list[str]:
     return filtered or raw
 
 
+_FTS_SYNTAX = re.compile(r"\b(AND|OR|NOT|NEAR)\b|[\"*:()]")
+
+
+def is_plain_question(text: str) -> bool:
+    """Whether *text* is words to rank, not a full-text lookup.
+
+    One word or identifier is usually a lookup of every place that mentions it
+    (`COMSIG_ATOM_EXITED`), and FTS5 syntax asks for full-text search by name.
+    """
+    return len(text.split()) > 1 and not _FTS_SYNTAX.search(text)
+
+
 def _fts_query(text: str) -> str:
     """Turn a natural-language query into a forgiving FTS5 expression.
 
@@ -204,7 +216,7 @@ def _fts_query(text: str) -> str:
     useful. FTS5 operators are uppercase-only, so a lowercase "and" in
     "attack and defend" is ordinary prose, not a boolean operator.
     """
-    if re.search(r"\b(AND|OR|NOT|NEAR)\b|[\"*:()]", text):
+    if _FTS_SYNTAX.search(text):
         return text
     tokens = _content_tokens(text)
     if not tokens:
