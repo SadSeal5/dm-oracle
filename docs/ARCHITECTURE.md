@@ -305,7 +305,7 @@ bodies, and symbols that are not procs. The constants are at the top of
 `rank.py`.
 
 `path_search` counts matched path words, all worth the same, so "check", "user"
-and "item" outvoted the one word that named the thing. That is why it scored 80%
+and "item" outvoted the one word that named the thing. That is why it scored 75%
 on the older sets, whose questions share words with paths and doc comments, and
 43% on questions written without sight of either.
 
