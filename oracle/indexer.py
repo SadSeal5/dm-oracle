@@ -23,7 +23,7 @@ from rich.progress import (
     TimeElapsedColumn,
 )
 
-from . import store
+from . import rank, store
 from .config import RepoPaths, iter_dm_files
 from .parser import ParsedFile, parse_file, parse_source
 from .resolve import materialize_macro_procs, resolve_all
@@ -112,6 +112,7 @@ def _write_parsed(conn: sqlite3.Connection, parsed: ParsedFile, file_id: int) ->
     for symbol_id, sym in zip(ids, parsed.symbols):
         body = sym.body[:MAX_FTS_BODY]
         store.insert_fts(conn, symbol_id, sym.path, sym.name, sym.signature, sym.doc, body)
+    rank.index_symbols(conn, ids, parsed.symbols, MAX_FTS_BODY)
 
     # The span is what dedupe compares, so the best declaration can be chosen
     # from this table without parsing the other files.
