@@ -375,12 +375,13 @@ def test_ci_base_rev_is_optional(tmp_path: Path) -> None:
     thing.write_text(SURVIVING_AFTER, encoding="utf-8")
     run_index(RepoPaths.discover(tmp_path), quiet=True)
 
-    # Without --base-rev the hunk still attributes the deletion to the caller,
-    # but the removed proc itself cannot be named.
+    # Without --base-rev the removed proc is not known as a symbol, so its call
+    # sites are not looked up. Its header line is listed as an unmapped change.
     result = runner.invoke(app, ["-r", str(tmp_path), "ci"])
 
     assert result.exit_code == 0, result.output
-    assert "/obj/item/proc/gone_proc" not in result.output
+    assert "removed symbols" not in result.output
+    assert "unmapped changes" in result.output
 
 
 @needs_git

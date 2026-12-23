@@ -28,7 +28,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import query, store
-from .parser import MACRO_BODY_FLAG, ParsedFile, ParsedSymbol, parse_source
+from .parser import (
+    MACRO_BODY_FLAG, ParsedFile, ParsedSymbol, _blank_block_comments, parse_source,
+)
 from .resolve import MacroProcs
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -41,6 +43,8 @@ class Hunk:
     old_count: int
     new_start: int
     new_count: int
+    # The text of the removed lines.
+    removed: list[str] = field(default_factory=list)
 
     @property
     def new_range(self) -> tuple[int, int]:
@@ -72,6 +76,30 @@ class RemovedSymbol:
     # when the scan of candidate rows itself hit its ceiling.
     callers_total: int = 0
     callers_total_exact: bool = True
+
+
+@dataclass
+class Unmapped:
+    """Changed code that belongs to no indexed symbol, so nothing was expanded.
+
+    ``context`` is the first line of the top-level construct the code is in, such
+    as ``GLOBAL_LIST_INIT(phobia_types, list(``.
+    """
+
+    file: str
+    start_line: int
+    end_line: int
+    context: str
+    removed: bool = False  # the code is gone; the lines are where it was
+
+    def to_dict(self) -> dict:
+        return {
+            "file": self.file,
+            "line": self.start_line,
+            "end_line": self.end_line,
+            "context": self.context,
+            "removed": self.removed,
+        }
 
 
 @dataclass
@@ -126,6 +154,7 @@ class CIReport:
     diffs: list[FileDiff] = field(default_factory=list)
     changed: list[query.SymbolHit] = field(default_factory=list)
     removed: list[RemovedSymbol] = field(default_factory=list)
+    unmapped: list[Unmapped] = field(default_factory=list)
     affected: dict[str, Affected] = field(default_factory=dict)
     tests: list[TestSuggestion] = field(default_factory=list)
     # Limits that cut the analysis short. Reported, never silent.
@@ -192,6 +221,7 @@ class CIReport:
                 }
                 for symbol in self.removed
             ],
+            "unmapped": [item.to_dict() for item in self.unmapped],
             "affected": [
                 {
                     "path": item.symbol.path,
@@ -281,6 +311,7 @@ def parse_unified_diff(text: str) -> list[FileDiff]:
         if line.startswith("\\"):
             continue  # "\ No newline at end of file"
         if line.startswith("-"):
+            current.hunks[-1].removed.append(line[1:])
             if current.deleted:
                 current.removed_lines.append((old_line, line[1:]))
             old_line += 1
@@ -510,6 +541,126 @@ def changed_symbols(
             if hit.path in matched_paths:
                 hits.setdefault(hit.path, hit)
     return list(hits.values())
+
+
+# Lines that change nothing a report should trace: conflict markers left by a
+# merge, the middle of a doc comment whose opening is not in the hunk, and
+# `#undef`, which only ends the reach of a define.
+_NOT_CODE = re.compile(r"\s*(?:$|\*|<<<<<<< |=======$|>>>>>>> |#\s*undef\b)")
+
+
+def _top_level(line: str) -> bool:
+    """Whether a line of code starts a construct at column 0."""
+    return bool(line.strip()) and line[0] not in " \t)}]\""
+
+
+def _context_of(lines: list[str], index: int) -> str:
+    """The first line of the top-level construct that holds ``lines[index]``."""
+    while index > 0 and (
+        not _top_level(lines[index]) or lines[index - 1].rstrip().endswith("\\")
+    ):
+        index -= 1
+    return lines[index].strip()[:120] if lines else ""
+
+
+def unmapped_changes(
+    conn: sqlite3.Connection,
+    root: Path,
+    diffs: list[FileDiff],
+    skip: set[str],
+    old_sources: dict[str, str] | None = None,
+) -> list[Unmapped]:
+    """Changed code that no indexed symbol covers.
+
+    `changed_symbols` has nothing to return for a `#define`, a `GLOBAL_LIST_INIT`
+    or a declaration the parser lost, and a report without them reads as "this
+    change affects nothing". Blank lines, comments and `#undef` are left out.
+    *skip* names files whose index rows do not describe the working tree.
+
+    A removed line has no place in the index. One that was at column 0 did not
+    belong to the symbol around the gap; an indented one did, when there is one.
+    With *old_sources* the old file says so instead, and a removed declaration is
+    already reported by `removed_symbols`.
+    """
+    found: list[Unmapped] = []
+    macro_procs: MacroProcs | None = None
+    for file_diff in diffs:
+        if file_diff.deleted or file_diff.path in skip:
+            continue
+        try:
+            text = (root / file_diff.path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        spans = [
+            (row["start_line"], row["end_line"])
+            for row in conn.execute(
+                """
+                SELECT s.start_line, s.end_line
+                FROM symbols s JOIN files f ON f.id = s.file_id
+                WHERE f.path = ?
+                """,
+                (file_diff.path,),
+            )
+        ]
+        lines = _blank_block_comments(text)
+        covered = {number for first, last in spans for number in range(first, last + 1)}
+        old_text = (old_sources or {}).get(file_diff.path)
+        old_spans: list[tuple[int, int]] | None = None
+        if old_text is not None:
+            old = parse_source(old_text.encode("utf-8"), file_diff.path, _index_defines(conn))
+            if any(item.flags == MACRO_BODY_FLAG for item in old.symbols):
+                macro_procs = macro_procs or MacroProcs.from_index(conn)
+            old_spans = [
+                (item.start_line, item.end_line) for item in _materialized(old, macro_procs)
+            ]
+        for hunk in file_diff.hunks:
+            entry: Unmapped | None = None
+            changed_code = False
+            lo, hi = hunk.new_range
+            if hunk.new_count > 0:
+                for number in range(max(lo, 1), min(hi, len(lines)) + 1):
+                    if _NOT_CODE.match(lines[number - 1]):
+                        continue
+                    changed_code = True
+                    if number in covered:
+                        entry = None
+                        continue
+                    context = _context_of(lines, number - 1)
+                    if entry is not None and entry.context == context:
+                        entry.end_line = number
+                        continue
+                    entry = Unmapped(file_diff.path, number, number, context)
+                    found.append(entry)
+            if changed_code:
+                continue
+            context = _removed_context(hunk, spans, old_spans)
+            if context is not None:
+                found.append(Unmapped(file_diff.path, lo, lo, context, removed=True))
+    return found
+
+
+def _covers(spans: list[tuple[int, int]], first: int, last: int) -> bool:
+    return any(start <= first and last <= end for start, end in spans)
+
+
+def _removed_context(
+    hunk: Hunk, spans: list[tuple[int, int]], old_spans: list[tuple[int, int]] | None
+) -> str | None:
+    """The first removed line of code that belonged to no symbol, if any."""
+    # The gap is inside a symbol when the lines on both sides are.
+    within = _covers(spans, hunk.new_start, hunk.new_start + 1)
+    inside = within or _covers(spans, hunk.new_start, hunk.new_start)
+    for offset, line in enumerate(_blank_block_comments("\n".join(hunk.removed))):
+        if _NOT_CODE.match(line):
+            continue
+        if old_spans is not None:
+            number = hunk.old_start + offset
+            inside = _covers(old_spans, number, number)
+        elif _top_level(line) and not within:
+            inside = False
+        if not inside:
+            return line.strip()[:120]
+    return None
 
 
 _REMOVED_KINDS = ("proc", "type", "verb")
@@ -1468,6 +1619,8 @@ def analyze_diff(
     )
     removed = removed[:REMOVED_LIMIT]
 
+    unmapped = unmapped_changes(conn, root, diffs, set(stale), old_sources)
+
     scan_limit = max(limit, AFFECTED_SCAN_LIMIT)
     # The walk runs even at `--depth 0`: with no expansion it still finds the
     # seeds (a var change seeds its readers), which is what tests are matched
@@ -1557,6 +1710,7 @@ def analyze_diff(
         diffs=diffs,
         changed=changed,
         removed=removed,
+        unmapped=unmapped,
         affected=shown,
         tests=tests,
         notes=notes,

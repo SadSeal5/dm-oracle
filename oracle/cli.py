@@ -693,6 +693,11 @@ def ci(
     fail_on_affected: bool = typer.Option(
         False, "--fail-on-affected", help="Exit with status 1 when anything is affected."
     ),
+    fail_on_unmapped: bool = typer.Option(
+        False,
+        "--fail-on-unmapped",
+        help="Exit with status 1 when changed code belongs to no indexed symbol.",
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
 ) -> None:
     """List what a diff affects and which unit tests to run."""
@@ -766,9 +771,12 @@ def ci(
         for note in report.notes:
             sink.print(f"[yellow]incomplete:[/] {escape(note)}")
 
+    failed = bool(
+        (fail_on_affected and report.affected_total) or (fail_on_unmapped and report.unmapped)
+    )
     if as_json:
         console.print_json(json.dumps(report.to_dict()))
-        if fail_on_affected and report.affected_total:
+        if failed:
             raise typer.Exit(1)
         return
 
@@ -825,6 +833,26 @@ def ci(
     elif not removed:
         console.print("[dim]no indexed symbols intersect the changed lines[/]")
 
+    if report.unmapped:
+        table = Table(title="unmapped changes", header_style="bold")
+        table.add_column("in", overflow="fold")
+        table.add_column("where", style="dim", overflow="fold")
+        for item in report.unmapped[:15]:
+            where = f"{item.file}:{item.start_line}"
+            if item.end_line > item.start_line:
+                where += f"-{item.end_line}"
+            table.add_row(
+                f"[yellow]{escape(item.context)}[/]" + (" (removed)" if item.removed else ""),
+                escape(where),
+            )
+        console.print(table)
+        if len(report.unmapped) > 15:
+            console.print(f"[dim]… {len(report.unmapped) - 15:,} more[/]")
+        console.print(
+            "[yellow]not analysed:[/] this code belongs to no indexed symbol, so what it "
+            "affects is unknown"
+        )
+
     if ordered:
         table = Table(title="affected downstream", header_style="bold")
         table.add_column("symbol", overflow="fold")
@@ -864,7 +892,7 @@ def ci(
     else:
         console.print("[dim]no unit tests reference the affected symbols[/]")
 
-    if fail_on_affected and report.affected_total:
+    if failed:
         raise typer.Exit(1)
 
 

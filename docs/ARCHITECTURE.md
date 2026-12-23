@@ -774,6 +774,14 @@ cycle-safe, so its only bound is memory; the cap is 200,000 rather than the
    intersects a hunk are selected. Deletions anchor at the new-side position,
    which still falls inside the enclosing proc, so a removed line attributes to
    the proc that contained it.
+   Changed code that no symbol covers is collected as `unmapped`, one entry per
+   run of lines, with the first line of its top-level construct
+   (`GLOBAL_LIST_INIT(phobia_types, list(`). It seeds nothing, so without the
+   entry the report would read as "affects nothing". A pure deletion counts when
+   a removed line at column 0 sat between two symbols, or when the old file from
+   `--base-rev` shows that no symbol held it. Stale files are skipped: their
+   line numbers do not match. In 322 recent commits of PsychonautStation's
+   history, 25% change such code, mostly defines and global lists.
 3. **Recover removed symbols.** A deleted file has no new side and no index
    rows, so the removed lines are rebuilt into text (padded so line numbers
    match the old file) and parsed with `parse_source`. Every path the index no
@@ -835,7 +843,8 @@ cycle-safe, so its only bound is memory; the cap is 200,000 rather than the
    (`/datum/unit_test/mob_damage`, not its `Run` proc), each with its reason.
 
 `--fail-on-affected` turns the report into a gate: exit 1 if the affected set
-is non-empty, counted before `--limit` cuts it.
+is non-empty, counted before `--limit` cuts it. `--fail-on-unmapped` does the
+same for unmapped changes.
 
 No list is cut silently. The walk goes on past `--limit` (up to 5,000
 affected symbols), test suggestions past their 10 (up to 200), removed symbols
