@@ -61,6 +61,18 @@ effect). Before parsing, a line-leading `VAR_FINAL/` is rewritten to
 same length, so byte offsets and line numbers still match the file on disk;
 `private`/`protected` are stripped like `static` when the declared type is read.
 
+### Deep proc headers
+
+A proc header with seven or more type segments loses its body in the grammar.
+`/obj/a/b/c/d/e/f/Initialize(mapload)` comes out as a header with an empty
+block, and the body lines become siblings of it, `ERROR` nodes or invented procs
+(`switch(dir)` read as an override of `switch`). Often the next procs in the file
+are lost too. Before parsing, the segments between the root and the proc are
+joined with underscores (`/obj/a_b_c_d_e_f/Initialize(mapload)`), again at the
+same length. Only the parser sees that text: names, signatures and bodies are
+sliced from the real source, where the joined identifier reads `a/b/c/d/e/f`, and
+`_add_joined_levels` adds the implicit types of the levels in between.
+
 ### Defines
 
 `#define` is line-oriented, and the grammar is not a reliable source for it:
@@ -613,6 +625,10 @@ files it re-parses, so a v10 index is rebuilt.
 Schema v12 adds `search_fts` (§5) and `search_vocab`, its word counts. A delete
 trigger on `symbols` keeps the rows in step. The table adds about 20% to the
 index file (470 to 569 MB on PsychonautStation).
+
+Schema v13 changes no table. The parser now indexes procs on deep type paths
+whole (§1). A v12 index holds them cut short or not at all, and a refresh would
+fix only the files it re-parses, so a v12 index is rebuilt.
 
 `run_index` first decides which files to parse (stat, then read and hash only
 what changed). With 64 or more to parse, it parses them in a fork-based

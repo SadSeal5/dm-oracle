@@ -41,7 +41,7 @@ def _git(root: Path, *args: str) -> None:
 
 
 def test_store_adds_wave3_indexes_and_keeps_schema_current(conn: sqlite3.Connection) -> None:
-    assert store.SCHEMA_VERSION == 12
+    assert store.SCHEMA_VERSION == 13
     indexes = {
         row["name"]
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
