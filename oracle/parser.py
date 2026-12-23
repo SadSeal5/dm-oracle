@@ -25,6 +25,8 @@ from pathlib import Path
 import tree_sitter_dm
 from tree_sitter import Language, Node, Parser
 
+from .recover import parse_trees
+
 _LANGUAGE: Language | None = None
 
 TYPE_NODES = {"type_definition", "subtype_definition"}
@@ -1603,15 +1605,24 @@ def parse_source(
         source = _VAR_ACCESS_MACRO.sub(lambda m: m.group(1) + b"var/" + m.group(2).lower(), source)
         parsed.source = source
     try:
-        tree = make_parser().parse(_shorten_deep_headers(source))
+        trees = parse_trees(_shorten_deep_headers(source), make_parser().parse)
+        roots = [tree.root_node for tree in trees]
         proc_paths: dict[int, str] = {}
         text = source.decode("utf-8", "replace")
         lines = text.splitlines()
-        _walk(tree.root_node, source, None, parsed, proc_paths, lines)
+        # One walk in source order: whether a type is already declared depends
+        # on what came before it.
+        top_level = [child for root in roots for child in _named_children(root)]
+        if len(roots) > 1:
+            top_level.sort(key=lambda child: child.start_byte)
+        _walk(
+            roots[0], source, None, parsed, proc_paths, lines, children_override=top_level
+        )
         # `#define` is line-oriented and the grammar drops some of them, so the
         # text scan is the authoritative source.
         parsed.defines = _scan_defines(text)
-        collect_calls(tree.root_node, source, proc_paths, parsed)
+        for root in roots:
+            collect_calls(root, source, proc_paths, parsed)
     except Exception as exc:  # pragma: no cover - defensive
         parsed.error = f"{type(exc).__name__}: {exc}"
     return parsed
