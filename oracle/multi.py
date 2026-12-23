@@ -18,7 +18,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import query
+from . import port_deps, query
 
 DEFAULT_KINDS = ("proc", "type")
 
@@ -88,10 +88,14 @@ class PortReport:
     owner_missing: bool = False
     target_callers: list[query.CallEdge] = field(default_factory=list)
     source_callees: list[query.CallEdge] = field(default_factory=list)
-    # Procs, verbs and signal handlers the source symbol calls or signals that
-    # the target does not define at the same path. Porting the symbol alone
-    # leaves these calls dangling.
+    # Procs, verbs, registered handlers and created types the source symbol uses
+    # and the target has no answer for. Porting the symbol alone leaves these
+    # references dangling. For a type, those of all its members.
     missing_callees: list[str] = field(default_factory=list)
+    # (source path, target path) of callees the target does not define there but
+    # answers from elsewhere, usually a parent type. The call compiles, and it
+    # may run different code than upstream.
+    substituted_callees: list[tuple[str, str]] = field(default_factory=list)
     source_members: int = 0
     target_members: int = 0
 
@@ -125,6 +129,9 @@ class PortReport:
                 for edge in self.source_callees
             ],
             "missing_callees": list(self.missing_callees),
+            "substituted_callees": [
+                {"callee": callee, "target": found} for callee, found in self.substituted_callees
+            ],
             "source_code": self.source_code if include_source else "",
         }
 
@@ -425,29 +432,6 @@ def _find_rename(conn: sqlite3.Connection, record: SymbolRecord) -> SymbolRecord
     return next(iter(unique.values()))
 
 
-def _missing_callees(
-    target_conn: sqlite3.Connection,
-    own_path: str,
-    callees: list[query.CallEdge],
-) -> list[str]:
-    """Resolved callee paths, in first-call order, that the target does not define.
-
-    Edges only carry a ``callee_path`` when the source index resolved them, so
-    builtins and unknown names are skipped. The symbol's own path is skipped
-    too: a recursive call is not a dependency on anything new.
-    """
-    missing: list[str] = []
-    seen: set[str] = {own_path}
-    for edge in callees:
-        path = edge.callee_path
-        if not path or path in seen:
-            continue
-        seen.add(path)
-        if target_conn.execute("SELECT 1 FROM symbols WHERE path = ? LIMIT 1", (path,)).fetchone() is None:
-            missing.append(path)
-    return missing
-
-
 def port(
     target_conn: sqlite3.Connection,
     target_root: Path,
@@ -511,8 +495,10 @@ def port(
     )
 
     if source_hit is not None:
-        report.source_callees = query.callees(source_conn, source_hit.id, limit=500)
-        report.missing_callees = _missing_callees(target_conn, source_record.path, report.source_callees)
+        report.source_callees = query.callees(source_conn, source_hit.id, limit=100)
+    needs = port_deps.dependencies(target_conn, source_conn, source_record.path, source_record.kind)
+    report.missing_callees = needs.missing
+    report.substituted_callees = needs.substituted
 
     if source_record.kind == "type":
         report.source_members = _member_count(source_conn, source_record.path)

@@ -701,6 +701,20 @@ distinctive enough to claim one.
 4. Check whether the owner type exists in the target at all — if not, the type
    has to be ported first.
 5. Find call sites in the target that would dispatch to the ported proc.
+6. Collect what the symbol itself uses (`port_deps.py`) and look each callee up
+   in the target.
+
+Step 6 does not compare path strings. It walks the target's own type tree the
+way dispatch would, so a proc that moved to a parent type is not missing, only
+different (`substituted_callees`). A callee on a type the target lacks is
+missing even when a base type has that proc, because a var of that type does not
+compile. The exception is an ancestor of the ported symbol, which dispatch on
+`src` passes through. Synthetic signal edges are left out, since sending a
+signal needs no listener. Two checks hold on any repository: a repository ported
+onto itself reports nothing, and a proc that is identical in both forks should
+report nothing. On two PsychonautStation snapshots 16 months apart the first
+gives 0 procs, and the second 60 of 41,805. The ones looked at by hand were
+receivers whose declared type changed, and target files the parser could not read.
 
 Step 5 is the interesting one. Matching `callee_raw` by name alone is useless:
 every `turn_on()` in the tree matches. So the search is restricted to callers
