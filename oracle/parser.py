@@ -1245,6 +1245,13 @@ _EMIT_FUNCS = {"send_signal"}
 # Macros that wrap SEND_SIGNAL with a fixed target and take the signal first:
 # `SEND_GLOBAL_SIGNAL(COMSIG_X, ...)` is `SEND_SIGNAL(SSdcs, COMSIG_X, ...)`.
 _FIXED_TARGET_EMITS = {"send_global_signal": "SSdcs", "send_transport_signal": "SStransport"}
+# Changing a trait sends a signal named after it: `ADD_TRAIT(x, TRAIT_Y, src)`
+# expands to `SEND_SIGNAL(x, SIGNAL_ADDTRAIT(TRAIT_Y), ...)`. `add_traits(list(...))`
+# does the same for each trait in the list.
+_TRAIT_EMITS = {"ADD_TRAIT": "SIGNAL_ADDTRAIT", "REMOVE_TRAIT": "SIGNAL_REMOVETRAIT"}
+_TRAIT_LIST_EMITS = {"add_traits": "SIGNAL_ADDTRAIT", "remove_traits": "SIGNAL_REMOVETRAIT"}
+TRAIT_SIGNALS = frozenset(_TRAIT_EMITS.values())
+_CONSTANT_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _CALLBACK_FUNCS = {"callback", "invoke", "invoke_async"}
 # Pure proc references: never calls of their own, only handled by the
 # enclosing RegisterSignal/CALLBACK/INVOKE node.
@@ -1491,6 +1498,31 @@ def _mark_consumed_proc_ref(
         stack.extend(curr.children)
 
 
+def _record_trait_signals(
+    out: ParsedFile,
+    proc_paths: dict[int, str],
+    func: str,
+    receiver: str | None,
+    args: list[str],
+    node: Node,
+) -> None:
+    """Record the signals that adding or removing traits sends.
+
+    Only traits written as a constant count. A trait held in a variable would
+    link its proc to the handlers of every trait.
+    """
+    if func in _TRAIT_EMITS:
+        macro, target = _TRAIT_EMITS[func], args[0] if args else None
+        traits = args[1:2]
+    else:
+        macro, target = _TRAIT_LIST_EMITS[func], receiver or "src"
+        match = _LIST_ARG_RE.match(args[0]) if args else None
+        traits = _split_args(f"({match.group(1)})") if match else []
+    for trait in traits:
+        if _CONSTANT_RE.match(trait):
+            _record_signal(out, proc_paths, "emit", f"{macro}({trait})", target, None, node)
+
+
 def _indirect(
     target: str,
     node: Node,
@@ -1561,6 +1593,11 @@ def _indirect(
             return False
         _record_signal(out, proc_paths, "emit", signal, target_raw, None, node)
         return True
+
+    if func in _TRAIT_EMITS or func in _TRAIT_LIST_EMITS:
+        _record_trait_signals(out, proc_paths, func, recv_part, args, node)
+        # The call itself stays: `ADD_TRAIT` is a macro, `add_traits` a proc.
+        return False
 
     if recv_part is None and lowered in _FIXED_TARGET_EMITS:
         signal = _signal_name(args[0]) if args else None

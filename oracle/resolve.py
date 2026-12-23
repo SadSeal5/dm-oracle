@@ -25,6 +25,7 @@ from .parser import (
     MACRO_BODY_FLAG,
     MACRO_BODY_PREFIX,
     PARAM_SIGNAL_RE,
+    TRAIT_SIGNALS,
     VAR_MODIFIERS,
     _split_args,
     parse_source,
@@ -961,7 +962,9 @@ def _link_signal_emissions(conn: sqlite3.Connection, resolver: Resolver) -> int:
     signal shared by unrelated types over-approximates reachability; the
     ``synthetic`` flag on the edge marks it as derived, not a direct call.
     A signal macro with an argument (``COMSIG_ATOM_TOOL_ACT(tool)``) is linked
-    by macro name, minus the pairs whose arguments are fixed and differ.
+    by macro name, minus the pairs whose arguments are fixed and differ. Trait
+    signals link only on the same argument: a few procs listen to a trait held
+    in a variable, and thousands of calls change some trait.
     """
     conn.execute("UPDATE signals SET handler_path = NULL WHERE handler_path IS NOT NULL")
     value_to_name, name_to_value = _signal_aliases(conn)
@@ -1013,10 +1016,12 @@ def _link_signal_emissions(conn: sqlite3.Connection, resolver: Resolver) -> int:
                 handlers |= handlers_by_signal.get(alias, set())
         param = PARAM_SIGNAL_RE.match(signal)
         if param:
+            macro, sent = param.groups()
             handlers |= {
                 path
-                for args, path in param_handlers.get(param.group(1), ())
-                if _same_signal_args(param.group(2), args, name_to_value)
+                for args, path in param_handlers.get(macro, ())
+                if args == sent
+                or (macro not in TRAIT_SIGNALS and _same_signal_args(sent, args, name_to_value))
             }
         for handler in sorted(handlers):
             key = (caller_id, handler)
