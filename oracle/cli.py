@@ -606,6 +606,16 @@ def port(
             f"  [yellow]owner type[/] {report.owner} does not exist in "
             f"{report.target_name} — port the type first"
         )
+    if report.missing_callees:
+        shown = report.missing_callees[:20]
+        console.print(
+            f"  [yellow]missing callees[/] {len(report.missing_callees)} called or signalled "
+            f"by the upstream body, not defined in {report.target_name}:"
+        )
+        for path in shown:
+            console.print(f"    {escape(path)}")
+        if len(report.missing_callees) > len(shown):
+            console.print(f"    [dim]… {len(report.missing_callees) - len(shown)} more (use --json)[/]")
 
     if report.target_callers:
         table = Table(

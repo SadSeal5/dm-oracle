@@ -292,6 +292,12 @@ and **call sites on the same type family** in the target — the places that
 would start dispatching to the ported proc. Bare name matches are filtered out;
 otherwise every `turn_on()` in the tree would match, which is noise.
 
+It also lists **missing callees**: the procs, verbs and signal handlers the
+upstream body calls or signals that the target does not define at the same
+path. Those calls would dangle after the port. Only calls the upstream index
+resolved are checked, so builtins and unknown names are not reported. `--json`
+returns the full list as `missing_callees`.
+
 When the exact path is gone but the body survives elsewhere, `port` reports
 `renamed` with the new path instead of `missing`, and searches call sites under
 the new name and owner. The same uniqueness rule as `diff` applies: one
