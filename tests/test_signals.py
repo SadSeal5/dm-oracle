@@ -6,6 +6,7 @@ from helpers import add_call, add_symbol
 from oracle import store
 from oracle.config import RepoPaths
 from oracle.indexer import run_index
+from oracle.parser import _signal_name
 from oracle.query import callers, callees, impact
 from oracle.resolve import resolve_all
 
@@ -224,3 +225,108 @@ def test_explicit_proc_path_resolves_through_ancestors(conn: sqlite3.Connection)
     ).fetchone()
     # Only the base declaration exists; the reference still finds it.
     assert tuple(row) == ("/datum/proc/on_hit", "inherited")
+
+
+GLOBAL_SIGNALS = """\
+#define COMSIG_GLOB_STORM "!storm"
+#define COMSIG_TRANSPORT_MOVED "!moved"
+#define SEND_GLOBAL_SIGNAL(sigtype, arguments...) ( SEND_SIGNAL(SSdcs, sigtype, ##arguments) )
+#define SEND_TRANSPORT_SIGNAL(sigtype, arguments...) ( SEND_SIGNAL(SStransport, sigtype, ##arguments) )
+
+/obj/lamp/proc/on_storm()
+\treturn
+
+/obj/lamp/proc/on_moved()
+\treturn
+
+/obj/lamp/proc/listen()
+\tRegisterSignal(SSdcs, COMSIG_GLOB_STORM, PROC_REF(on_storm))
+\tRegisterSignal(SStransport, COMSIG_TRANSPORT_MOVED, PROC_REF(on_moved))
+
+/proc/begin_storm(signal)
+\tSEND_GLOBAL_SIGNAL(COMSIG_GLOB_STORM, 5)
+\tSEND_GLOBAL_SIGNAL(get_signal(signal))
+
+/proc/move_tram()
+\tSEND_TRANSPORT_SIGNAL(COMSIG_TRANSPORT_MOVED)
+"""
+
+
+def test_global_and_transport_signals_reach_their_handlers(tmp_path) -> None:
+    paths = _indexed(tmp_path, {"code/signals.dm": GLOBAL_SIGNALS})
+
+    assert _rows(
+        paths, "SELECT signal, target_raw, line FROM signals WHERE kind = 'emit' ORDER BY line"
+    ) == [("COMSIG_GLOB_STORM", "SSdcs", 17), ("COMSIG_TRANSPORT_MOVED", "SStransport", 21)]
+    assert _links(paths) == {
+        ("/proc/begin_storm", "/obj/lamp/proc/on_storm"),
+        ("/proc/move_tram", "/obj/lamp/proc/on_moved"),
+    }
+    # A signal that is not a constant keeps its call site.
+    assert _resolution(paths, "SEND_GLOBAL_SIGNAL") == [(None, "macro")]
+
+
+def _links(paths: RepoPaths) -> set[tuple]:
+    return set(
+        _rows(
+            paths,
+            "SELECT s.path, c.callee_path FROM calls c JOIN symbols s ON s.id = c.caller_symbol_id "
+            "WHERE c.synthetic = 1",
+        )
+    )
+
+
+PARAM_SIGNALS = """\
+#define EMOTE_SPIN "spin"
+#define COMSIG_EMOTED(key) "emoted_[key]"
+
+/mob/proc/on_flip()
+\treturn
+
+/mob/proc/on_spin()
+\treturn
+
+/mob/proc/on_other()
+\treturn
+
+/mob/proc/listen(key)
+\tRegisterSignal(src, COMSIG_EMOTED("flip"), PROC_REF(on_flip))
+\tRegisterSignals(src, list(COMSIG_EMOTED( EMOTE_SPIN ), COMSIG_DEATH), PROC_REF(on_spin))
+\tRegisterSignal(src, COMSIG_EMOTED(key), PROC_REF(on_other))
+
+/mob/proc/emote(key)
+\tSEND_SIGNAL(src, COMSIG_EMOTED(key))
+
+/mob/proc/flip()
+\tSEND_SIGNAL(src, COMSIG_EMOTED("flip"))
+
+/mob/proc/spin()
+\tSEND_SIGNAL(src, COMSIG_EMOTED("spin"))
+"""
+
+
+def test_signals_with_an_argument_link_when_the_arguments_can_match(tmp_path) -> None:
+    paths = _indexed(tmp_path, {"code/signals.dm": PARAM_SIGNALS})
+
+    assert set(_rows(paths, "SELECT signal, handler_path FROM signals WHERE kind = 'register'")) == {
+        ('COMSIG_EMOTED("flip")', "/mob/proc/on_flip"),
+        ("COMSIG_EMOTED(EMOTE_SPIN)", "/mob/proc/on_spin"),
+        ("COMSIG_DEATH", "/mob/proc/on_spin"),
+        ("COMSIG_EMOTED(key)", "/mob/proc/on_other"),
+    }
+    assert _links(paths) == {
+        ("/mob/proc/emote", "/mob/proc/on_flip"),
+        ("/mob/proc/emote", "/mob/proc/on_spin"),
+        ("/mob/proc/emote", "/mob/proc/on_other"),
+        ("/mob/proc/flip", "/mob/proc/on_flip"),
+        ("/mob/proc/flip", "/mob/proc/on_other"),
+        ("/mob/proc/spin", "/mob/proc/on_spin"),
+        ("/mob/proc/spin", "/mob/proc/on_other"),
+    }
+
+
+def test_an_expression_is_not_a_signal_with_an_argument() -> None:
+    assert _signal_name("COMSIG_A(x) + COMSIG_B(y)") is None
+    assert _signal_name("get_signal(x)") is None
+    assert _signal_name('COMSIG_A(")", f(x))') == 'COMSIG_A(")", f(x))'
+    assert _signal_name("COMSIG_A(\n\tx,\n\ty)") == "COMSIG_A(x, y)"
