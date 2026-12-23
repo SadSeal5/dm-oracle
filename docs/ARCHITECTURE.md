@@ -713,8 +713,8 @@ compile. The exception is an ancestor of the ported symbol, which dispatch on
 `src` passes through. Synthetic signal edges are left out, since sending a
 signal needs no listener. The reverse is reported: a registered signal that
 nothing in the target sends compiles and never fires. That is claimed only when
-the source index knows a sender, because `SEND_SIGNAL` is the one send macro the
-parser records (`SEND_GLOBAL_SIGNAL` is not). Two checks hold on any repository: a repository ported
+the source index knows a sender, because a send through a var or an unknown
+macro is not recorded. Two checks hold on any repository: a repository ported
 onto itself reports nothing, and a proc that is identical in both forks should
 report nothing. On two PsychonautStation snapshots 16 months apart the first
 gives 0 procs, and the second 60 of 41,805. The ones looked at by hand were

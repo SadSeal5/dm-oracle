@@ -46,6 +46,11 @@ class MissingSignal:
     # handler never runs until something in the target sends the signal too.
     senders: tuple[str, ...] = ()
 
+    @property
+    def define(self) -> str:
+        """The macro behind the name: ``COMSIG_X`` for ``COMSIG_X(TOOL_WELDER)``."""
+        return self.name.partition("(")[0]
+
 
 def _split_member(path: str) -> tuple[str, str] | None:
     """``/obj/item/proc/foo`` → ``("/obj/item", "foo")``; a global proc's owner is ``/``."""
@@ -255,7 +260,7 @@ def missing_signals(
         FROM symbols s
         JOIN files f ON f.id = s.file_id
         JOIN signals g ON g.caller_symbol_id = s.id
-        WHERE {_scope(kind)} AND EXISTS (SELECT 1 FROM defines d WHERE d.name = g.signal)
+        WHERE {_scope(kind)}
         ORDER BY f.path, g.line, g.col, g.id
         """,
         (path,),
@@ -264,9 +269,15 @@ def missing_signals(
     for row in rows:
         uses.setdefault(row["signal"], set()).add(row["kind"])
 
+    def defines(conn: sqlite3.Connection, name: str) -> bool:
+        macro = name.partition("(")[0]
+        return conn.execute("SELECT 1 FROM defines WHERE name = ? LIMIT 1", (macro,)).fetchone() is not None
+
     out: list[MissingSignal] = []
     for name, kinds in uses.items():
-        defined = target_conn.execute("SELECT 1 FROM defines WHERE name = ? LIMIT 1", (name,)).fetchone() is not None
+        if not defines(source_conn, name):
+            continue
+        defined = defines(target_conn, name)
         senders: tuple[str, ...] = ()
         # A symbol that sends the signal itself brings its sender along.
         if "register" in kinds and "emit" not in kinds and not _senders(target_conn, name):
