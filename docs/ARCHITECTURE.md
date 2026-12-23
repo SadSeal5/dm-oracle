@@ -702,7 +702,8 @@ distinctive enough to claim one.
    has to be ported first.
 5. Find call sites in the target that would dispatch to the ported proc.
 6. Collect what the symbol itself uses (`port_deps.py`) and look each callee up
-   in the target.
+   in the target. Do the same for the signals it sends and registers: the
+   `#define` has to exist, and a registered signal needs a sender.
 
 Step 6 does not compare path strings. It walks the target's own type tree the
 way dispatch would, so a proc that moved to a parent type is not missing, only
@@ -710,7 +711,10 @@ different (`substituted_callees`). A callee on a type the target lacks is
 missing even when a base type has that proc, because a var of that type does not
 compile. The exception is an ancestor of the ported symbol, which dispatch on
 `src` passes through. Synthetic signal edges are left out, since sending a
-signal needs no listener. Two checks hold on any repository: a repository ported
+signal needs no listener. The reverse is reported: a registered signal that
+nothing in the target sends compiles and never fires. That is claimed only when
+the source index knows a sender, because `SEND_SIGNAL` is the one send macro the
+parser records (`SEND_GLOBAL_SIGNAL` is not). Two checks hold on any repository: a repository ported
 onto itself reports nothing, and a proc that is identical in both forks should
 report nothing. On two PsychonautStation snapshots 16 months apart the first
 gives 0 procs, and the second 60 of 41,805. The ones looked at by hand were

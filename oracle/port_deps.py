@@ -33,6 +33,20 @@ class Dependencies:
     substituted: list[tuple[str, str]] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class MissingSignal:
+    """A signal the source symbol uses that does not work in the target yet."""
+
+    name: str
+    # Whether the target has the ``#define``. Without it the body does not compile.
+    defined: bool
+    sends: bool
+    registers: bool
+    # Upstream procs that send it, for a signal the source symbol registers. The
+    # handler never runs until something in the target sends the signal too.
+    senders: tuple[str, ...] = ()
+
+
 def _split_member(path: str) -> tuple[str, str] | None:
     """``/obj/item/proc/foo`` → ``("/obj/item", "foo")``; a global proc's owner is ``/``."""
     for marker in ("/proc/", "/verb/"):
@@ -42,22 +56,28 @@ def _split_member(path: str) -> tuple[str, str] | None:
     return None
 
 
+def _scope(kind: str) -> str:
+    """SQL condition on ``symbols s`` for the bodies that come with the port.
+
+    Every declaration of the path counts (``#if`` branches, several files). A
+    type has no body of its own, so its bodies are those of its members.
+    """
+    return f"s.{'parent' if kind == 'type' else 'path'} = ? AND s.kind IN ('proc', 'verb')"
+
+
 def _references(conn: sqlite3.Connection, path: str, kind: str) -> list[sqlite3.Row]:
     """Resolved calls written in the body of *path*, in source order.
 
-    Every declaration of the path counts (``#if`` branches, several files). A
-    type has no body of its own, so its references are those of its members.
     Synthetic edges are left out: they lead from ``SEND_SIGNAL`` to whoever
     listens, and sending a signal works without any listener.
     """
-    column = "parent" if kind == "type" else "path"
     return conn.execute(
         f"""
         SELECT s.path AS caller_path, c.callee_raw, c.callee_path, c.resolution, c.kind
         FROM symbols s
         JOIN files f ON f.id = s.file_id
         JOIN calls c ON c.caller_symbol_id = s.id
-        WHERE s.{column} = ? AND s.kind IN ('proc', 'verb')
+        WHERE {_scope(kind)}
           AND c.synthetic = 0 AND c.callee_path IS NOT NULL
         ORDER BY f.path, c.line, c.col, c.id
         """,
@@ -190,4 +210,77 @@ def dependencies(
             out.missing.append(callee)
         elif found != callee:
             out.substituted.append((callee, found))
+    return out
+
+
+def _signal_spellings(conn: sqlite3.Connection, name: str) -> list[str]:
+    """*name* and the string it is defined as: both spellings reach the same handlers."""
+    spellings = [name]
+    for row in conn.execute("SELECT value FROM defines WHERE name = ?", (name,)):
+        value = (row["value"] or "").strip()
+        if len(value) > 2 and value[0] == value[-1] == '"' and value[1:-1] not in spellings:
+            spellings.append(value[1:-1])
+    return spellings
+
+
+def _senders(conn: sqlite3.Connection, name: str) -> list[sqlite3.Row]:
+    spellings = _signal_spellings(conn, name)
+    return conn.execute(
+        f"""
+        SELECT DISTINCT s.path
+        FROM signals g LEFT JOIN symbols s ON s.id = g.caller_symbol_id
+        WHERE g.kind = 'emit' AND g.signal IN ({",".join("?" for _ in spellings)})
+        ORDER BY s.path
+        """,
+        spellings,
+    ).fetchall()
+
+
+def missing_signals(
+    target_conn: sqlite3.Connection,
+    source_conn: sqlite3.Connection,
+    path: str,
+    kind: str,
+) -> list[MissingSignal]:
+    """Signals in the body of *path* that the target does not define or never sends.
+
+    Only names the source has a ``#define`` for are checked: a signal argument
+    can also be a local var or a string. "Never sends" is claimed only for a
+    signal the symbol registers, and only when the source index knows a sender
+    outside the ported code, because some send macros are not indexed.
+    """
+    rows = source_conn.execute(
+        f"""
+        SELECT g.signal, g.kind
+        FROM symbols s
+        JOIN files f ON f.id = s.file_id
+        JOIN signals g ON g.caller_symbol_id = s.id
+        WHERE {_scope(kind)} AND EXISTS (SELECT 1 FROM defines d WHERE d.name = g.signal)
+        ORDER BY f.path, g.line, g.col, g.id
+        """,
+        (path,),
+    ).fetchall()
+    uses: dict[str, set[str]] = {}
+    for row in rows:
+        uses.setdefault(row["signal"], set()).add(row["kind"])
+
+    out: list[MissingSignal] = []
+    for name, kinds in uses.items():
+        defined = target_conn.execute("SELECT 1 FROM defines WHERE name = ? LIMIT 1", (name,)).fetchone() is not None
+        senders: tuple[str, ...] = ()
+        # A symbol that sends the signal itself brings its sender along.
+        if "register" in kinds and "emit" not in kinds and not _senders(target_conn, name):
+            senders = tuple(
+                row["path"] for row in _senders(source_conn, name) if row["path"] and row["path"] != path
+            )
+        if not defined or senders:
+            out.append(
+                MissingSignal(
+                    name=name,
+                    defined=defined,
+                    sends="emit" in kinds,
+                    registers="register" in kinds,
+                    senders=senders,
+                )
+            )
     return out
