@@ -51,6 +51,28 @@ VAR_MODIFIERS = frozenset(
 # every byte offset and line number still matches the file on disk.
 _VAR_ACCESS_MACRO = re.compile(rb"(?m)^([ \t]*)VAR_(FINAL|PRIVATE|PROTECTED)(?=/)")
 
+# A proc header at column 0 whose type path has seven or more segments. The
+# grammar loses the body of such a proc: the proc keeps only its header line, or
+# disappears, sometimes together with the procs after it. The segments between
+# the root and the proc are captured so `_shorten_deep_headers` can join them.
+_PATH_SEGMENT = rb"(?!(?:proc|verb|var)\b)\w+"
+_DEEP_PROC_HEADER = re.compile(
+    rb"(?m)^(/" + _PATH_SEGMENT + rb"/)"
+    rb"((?:" + _PATH_SEGMENT + rb"/){5,}" + _PATH_SEGMENT + rb")"
+    rb"(?=/(?:(?:proc|verb)/)?\w+[ \t]*\()"
+)
+
+
+def _shorten_deep_headers(source: bytes) -> bytes:
+    """*source* with the inner slashes of deep proc headers replaced by ``_``.
+
+    ``/obj/a/b/c/d/e/f/Destroy()`` is parsed as ``/obj/a_b_c_d_e_f/Destroy()``,
+    which the grammar handles. Only the parser sees this text. The length does
+    not change, so every node offset is valid in the real source, and names are
+    read from there: the joined identifier reads back as ``a/b/c/d/e/f``.
+    """
+    return _DEEP_PROC_HEADER.sub(lambda m: m.group(1) + m.group(2).replace(b"/", b"_"), source)
+
 
 # `#define NAME value` and `#define NAME(params) value`. The name is a C-style
 # identifier; the parameter list cannot contain parentheses.
@@ -530,6 +552,8 @@ def _walk(
                 _first_child_of_type(child, {"subtype_definition"}) is not None
             )
 
+            parent_type = _add_joined_levels(child, source, current_type, out, lines, start)
+
             if not prefix and not is_root_segment:
                 own_end = _type_own_end(child)
                 if own_end is None:
@@ -546,7 +570,7 @@ def _walk(
                     kind="type",
                     path=path,
                     name=path.rstrip("/").rsplit("/", 1)[-1] or path,
-                    parent=current_type,
+                    parent=parent_type,
                     signature=None,
                     start_line=child.start_point[0] + 1,
                     end_line=span_end_line,
@@ -569,13 +593,13 @@ def _walk(
                     if parent_path and parent_path != path:
                         out.inherits.append((path, parent_path, 0))
                 out.declared_types.add(path)
-            elif prefix and current_type and not is_root_segment and path not in out.declared_types:
+            elif prefix and parent_type and not is_root_segment and path not in out.declared_types:
                 # A prefix-form chain (`/obj/item/shield/attack_self()`) still
                 # declares an implicit subtype: without the inheritance edge,
                 # the type is invisible to family-based queries even though
                 # the proc on it is indexed. A type that this file already
                 # declared keeps its original (possibly explicit) parent.
-                out.inherits.append((path, current_type, 0))
+                out.inherits.append((path, parent_type, 0))
                 out.declared_types.add(path)
 
             _walk(
@@ -967,6 +991,55 @@ def _type_body_text(node: Node, source: bytes) -> str:
         if child.type in {"var_definition", "var_assignment"}:
             parts.append(_text(child, source).strip())
     return "\n".join(part for part in parts if part)
+
+
+def _add_joined_levels(
+    node: Node,
+    source: bytes,
+    current_type: str | None,
+    out: ParsedFile,
+    lines: list[str],
+    start: int,
+) -> str | None:
+    """Index the levels inside a path segment joined by `_shorten_deep_headers`.
+
+    The grammar gives an ordinary chain one node per level, and each level above
+    the last becomes an implicit type. A joined segment is one node, so its
+    levels are added here. Returns the parent of the last level, which is
+    *current_type* when the segment was not joined.
+    """
+    ident = _first_child_of_type(node, {"identifier"})
+    if ident is None or b"/" not in source[ident.start_byte : ident.end_byte]:
+        return current_type
+    line = node.start_point[0] + 1
+    end = ident.start_byte
+    parent = current_type
+    for segment in _text(ident, source).split("/")[:-1]:
+        end += len(segment.encode("utf-8"))
+        path = _join_path(parent, segment)
+        out.symbols.append(
+            ParsedSymbol(
+                kind="type",
+                path=path,
+                name=segment,
+                parent=parent,
+                signature=None,
+                start_line=line,
+                end_line=line,
+                start_byte=start,
+                end_byte=end,
+                doc=_doc_comment(source, line, lines),
+                body="",
+                body_hash=hashlib.sha1(b"").hexdigest(),
+                node=node,
+            )
+        )
+        if parent:
+            out.inherits.append((path, parent, 0))
+        out.declared_types.add(path)
+        parent = path
+        end += 1  # the slash
+    return parent
 
 
 def _explicit_parent(node: Node, source: bytes) -> str | None:
@@ -1530,7 +1603,7 @@ def parse_source(
         source = _VAR_ACCESS_MACRO.sub(lambda m: m.group(1) + b"var/" + m.group(2).lower(), source)
         parsed.source = source
     try:
-        tree = make_parser().parse(source)
+        tree = make_parser().parse(_shorten_deep_headers(source))
         proc_paths: dict[int, str] = {}
         text = source.decode("utf-8", "replace")
         lines = text.splitlines()
