@@ -90,6 +90,9 @@ VERB_SEGMENT = "verb"
 # resolver knows which proc the macro declares (see `_record_macro_body`).
 MACRO_BODY_PREFIX = "/__macro__/"
 MACRO_BODY_FLAG = "macro"
+# A type that no file declares on a line of its own, only through its procs
+# (see `indexer._sync_implicit_types`).
+IMPLICIT_TYPE_FLAG = "implicit"
 
 
 def language() -> Language:

@@ -664,6 +664,15 @@ fix only the files it re-parses, so a v12 index is rebuilt.
 Schema v14 changes no table either. It marks the indexes that hold damaged
 declarations whole (§1).
 
+Schema v15 adds type rows with the flag `implicit`. `/obj/item/pen/sleepy/Initialize()`
+declares a type that may have no line of its own in any file. The row covers the
+type path in the first such proc header, in file order. It is written after
+dedupe (`_sync_implicit_types`), because only the whole index shows that no file
+declares the type, and it gives way as soon as one does. Without it, `new` on
+such a type stayed unresolved and `port` reported a missing owner. On
+PsychonautStation this adds 1,086 types, 310 of them declared by `ADMIN_VERB`
+bodies, and resolves the 33 `new` calls that were left.
+
 `run_index` first decides which files to parse (stat, then read and hash only
 what changed). With 64 or more to parse, it parses them in a fork-based
 process pool (`index --jobs`, default one per CPU up to 8) and writes the
