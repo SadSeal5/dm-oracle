@@ -522,6 +522,24 @@ In GitHub Actions:
 `--base` decides what to diff; `--base-rev` decides where the old file text
 comes from. They are usually the same ref.
 
+#### Checking a game's pull requests from here
+
+`.github/workflows/game-prs.yml` checks the open pull requests of
+PsychonautStationMy every hour, without a file in that repository. It runs
+
+```bash
+python -m oracle.pr_watch --game OWNER/GAME --reports OWNER/THIS --version V
+python -m oracle.pr_watch --game OWNER/GAME        # only print the report
+```
+
+The result is one issue in this repository, "Open game PRs: mistakes the compiler
+does not show". Its text has the findings of every open pull request and is
+rewritten on each run. A comment is added only for findings that are new. Closing
+the issue stops the comments, and disabling the workflow stops the checks. A run
+with no new push ends within seconds; otherwise every open pull request is checked
+again, which took 4 minutes for four. It needs the `gh` command, signed in. GitHub
+turns a schedule off when a public repository has no activity for 60 days.
+
 ### `context` / `symbol-context`
 
 The LLM-facing part. Produces a Markdown bundle with an index, file:line
@@ -657,6 +675,7 @@ oracle/
   signatures.py  call arguments against proc parameters, for `ci`
   needs.py       calls that leave out an argument their callee needs, for `ci`
   replaced.py    procs that never run because their file defines them again, for `ci`
+  pr_watch.py    `ci` over another repository's open pull requests, reported in an issue
   signal_info.py one signal: definition, senders, handlers
   ci.py          diff → changed symbols → impact → test suggestions
   context.py     token-budgeted context bundles
