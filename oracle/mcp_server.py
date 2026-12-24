@@ -367,6 +367,7 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
             "missing_types, missing_vars), signals undefined or never sent "
             "(missing_signals)? Procs defined elsewhere here are in "
             "substituted_callees, and procs whose parameters do not fit the call in changed_callees. "
+            "suspect_callees fit the call but may mean something else here (hints to check). "
             "changed_parents lists overrides whose parent proc takes other parameters here."
         )
     )

@@ -617,19 +617,19 @@ def port(
             console.print(f"    {escape(path)}")
         if len(report.missing_callees) > len(shown):
             console.print(f"    [dim]… {len(report.missing_callees) - len(shown)} more (use --json)[/]")
-    if report.changed_callees:
-        shown_changed = report.changed_callees[:20]
-        console.print(
-            f"  [yellow]different parameters[/] {len(report.changed_callees)} callee(s) "
-            f"that read the call differently in {report.target_name}:"
-        )
+    for heading, meaning, callees in (
+        ("different parameters", "that read the call differently", report.changed_callees),
+        ("worth checking", "that take the call but may mean something else", report.suspect_callees),
+    ):
+        if not callees:
+            continue
+        shown_changed = callees[:20]
+        console.print(f"  [yellow]{heading}[/] {len(callees)} callee(s) {meaning} in {report.target_name}:")
         for callee in shown_changed:
             console.print(f"    {escape(callee.target)}({escape(', '.join(callee.target_params))})")
             console.print(f"      [dim]{escape('; '.join(callee.problems))}[/]")
-        if len(report.changed_callees) > len(shown_changed):
-            console.print(
-                f"    [dim]… {len(report.changed_callees) - len(shown_changed)} more (use --json)[/]"
-            )
+        if len(callees) > len(shown_changed):
+            console.print(f"    [dim]… {len(callees) - len(shown_changed)} more (use --json)[/]")
     if report.changed_parents:
         shown_parents = report.changed_parents[:20]
         console.print(

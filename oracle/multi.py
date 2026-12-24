@@ -71,6 +71,16 @@ def record_dict(record: SymbolRecord) -> dict:
     }
 
 
+def _callee_dict(callee: port_deps.ChangedCallee) -> dict:
+    return {
+        "callee": callee.path,
+        "target": callee.target,
+        "source_params": list(callee.source_params),
+        "target_params": list(callee.target_params),
+        "problems": list(callee.problems),
+    }
+
+
 @dataclass
 class PortReport:
     symbol: str
@@ -98,6 +108,8 @@ class PortReport:
     substituted_callees: list[tuple[str, str]] = field(default_factory=list)
     # Callees that exist here but read the ported call's arguments differently.
     changed_callees: list[port_deps.ChangedCallee] = field(default_factory=list)
+    # Callees that take the call as it is, but may read a value of it differently.
+    suspect_callees: list[port_deps.ChangedCallee] = field(default_factory=list)
     # Ported overrides whose parent proc has other parameters here.
     changed_parents: list[port_deps.ChangedParent] = field(default_factory=list)
     # Signals the source symbol uses that the target does not define or never sends.
@@ -142,16 +154,8 @@ class PortReport:
             "substituted_callees": [
                 {"callee": callee, "target": found} for callee, found in self.substituted_callees
             ],
-            "changed_callees": [
-                {
-                    "callee": callee.path,
-                    "target": callee.target,
-                    "source_params": list(callee.source_params),
-                    "target_params": list(callee.target_params),
-                    "problems": list(callee.problems),
-                }
-                for callee in self.changed_callees
-            ],
+            "changed_callees": [_callee_dict(callee) for callee in self.changed_callees],
+            "suspect_callees": [_callee_dict(callee) for callee in self.suspect_callees],
             "changed_parents": [
                 {
                     "override": override.path,
@@ -551,6 +555,7 @@ def port(
     report.missing_callees = needs.callees
     report.substituted_callees = needs.substituted
     report.changed_callees = needs.changed
+    report.suspect_callees = needs.suspect
     report.changed_parents = needs.changed_parents
     report.missing_signals = needs.signals
     report.missing_defines = needs.defines
