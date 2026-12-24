@@ -1234,11 +1234,17 @@ _SIGNAL_NAME_RE = re.compile(r"\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b")
 # Public alias: the same ALL_CAPS pattern is used by context packing for
 # referenced-#define lookup, so the two must not drift.
 ALL_CAPS_WORD_RE = _SIGNAL_NAME_RE
+_QUOTED_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+# A signal macro with an argument: `COMSIG_ATOM_TOOL_ACT(TOOL_WELDER)`.
+PARAM_SIGNAL_RE = re.compile(r"^([A-Z][A-Z0-9_]*)\s*\((.*)\)$", re.DOTALL)
 _STR_SIGNAL_RE = re.compile(r'^\s*"([^"]+)"\s*$')
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_]\w*$")
 
 _REGISTER_FUNCS = {"registersignal", "registersignals"}
 _EMIT_FUNCS = {"send_signal"}
+# Macros that wrap SEND_SIGNAL with a fixed target and take the signal first:
+# `SEND_GLOBAL_SIGNAL(COMSIG_X, ...)` is `SEND_SIGNAL(SSdcs, COMSIG_X, ...)`.
+_FIXED_TARGET_EMITS = {"send_global_signal": "SSdcs", "send_transport_signal": "SStransport"}
 _CALLBACK_FUNCS = {"callback", "invoke", "invoke_async"}
 # Pure proc references: never calls of their own, only handled by the
 # enclosing RegisterSignal/CALLBACK/INVOKE node.
@@ -1304,7 +1310,9 @@ def _signal_name(arg: str) -> str | None:
 
     Accepts the macro name (``COMSIG_X``) or a string literal
     (``"comsig_x"``); the resolver aliases the two via the ``defines`` table,
-    since ``#define COMSIG_X "comsig_x"`` is the usual spelling.
+    since ``#define COMSIG_X "comsig_x"`` is the usual spelling. A macro with
+    an argument (``COMSIG_ATOM_TOOL_ACT(TOOL_WELDER)``) keeps it, with the
+    whitespace normalised.
     """
     text = (arg or "").strip()
     if not text:
@@ -1314,6 +1322,23 @@ def _signal_name(arg: str) -> str | None:
     match = _STR_SIGNAL_RE.match(text)
     if match:
         return match.group(1)
+    match = PARAM_SIGNAL_RE.match(text)
+    if match and _is_balanced(match.group(2)):
+        args = _split_args(f"({match.group(2)})")
+        return f"{match.group(1)}({', '.join(' '.join(item.split()) for item in args)})"
+    return None
+
+
+def _is_balanced(text: str) -> bool:
+    """False when a parenthesis closes one opened before ``text``: `a) + b(c`."""
+    depth = 0
+    for char in _QUOTED_RE.sub("", text):
+        depth += (char == "(") - (char == ")")
+        if depth < 0:
+            return False
+    return depth == 0
+
+
 def _signal_names(arg: str) -> list[str]:
     """Extract one or more signal constants from a RegisterSignal(s) argument."""
     text = (arg or "").strip()
@@ -1535,6 +1560,15 @@ def _indirect(
         if not signal:
             return False
         _record_signal(out, proc_paths, "emit", signal, target_raw, None, node)
+        return True
+
+    if recv_part is None and lowered in _FIXED_TARGET_EMITS:
+        signal = _signal_name(args[0]) if args else None
+        if not signal:
+            return False
+        _record_signal(
+            out, proc_paths, "emit", signal, _FIXED_TARGET_EMITS[lowered], None, node
+        )
         return True
 
     if lowered in _CALLBACK_FUNCS:

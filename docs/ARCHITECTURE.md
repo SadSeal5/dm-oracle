@@ -310,6 +310,13 @@ them in `collect_calls` and records the facts in the `signals` table:
   signal handlers. Macro names and string values are aliased through the
   `#define` table (`#define COMSIG_X "comsig_x"`). Handlers that only resolve
   by guessing (`ambiguous`/`virtual`/…) are deliberately not linked.
+  `SEND_GLOBAL_SIGNAL(SIGNAL)` and `SEND_TRANSPORT_SIGNAL(SIGNAL)` are the same
+  macro with a fixed target, so their rows carry `SSdcs` and `SStransport`.
+* A signal macro may take an argument: `COMSIG_ATOM_TOOL_ACT(TOOL_WELDER)`. The
+  `signals` row keeps the argument. Emissions and handlers are linked by macro
+  name, minus the pairs whose arguments are both fixed and differ: a sender of
+  `COMSIG_MOB_EMOTED(key)` reaches the handlers of `"flip"` and `"spin"`, a
+  sender of `COMSIG_MOB_EMOTED("flip")` only the first.
 * `CALLBACK(obj, PROC_REF(proc))`, `CALLBACK(obj, .proc)`,
   `CALLBACK(obj, "proc")`, `INVOKE_ASYNC`, `addtimer(CALLBACK(...))` — a
   `callback` edge composed with the receiver (`obj.proc`), so the edge
@@ -672,6 +679,10 @@ declares the type, and it gives way as soon as one does. Without it, `new` on
 such a type stayed unresolved and `port` reported a missing owner. On
 PsychonautStation this adds 1,086 types, 310 of them declared by `ADMIN_VERB`
 bodies, and resolves the 33 `new` calls that were left.
+
+Schema v16 changes no table. It marks the indexes that hold the signals sent
+through `SEND_GLOBAL_SIGNAL` and `SEND_TRANSPORT_SIGNAL` and the signals that
+take an argument (§4).
 
 `run_index` first decides which files to parse (stat, then read and hash only
 what changed). With 64 or more to parse, it parses them in a fork-based

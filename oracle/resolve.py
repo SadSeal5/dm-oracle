@@ -24,6 +24,7 @@ from . import rank, store
 from .parser import (
     MACRO_BODY_FLAG,
     MACRO_BODY_PREFIX,
+    PARAM_SIGNAL_RE,
     VAR_MODIFIERS,
     _split_args,
     parse_source,
@@ -925,6 +926,26 @@ def _signal_aliases(conn: sqlite3.Connection) -> tuple[dict[str, str], dict[str,
     return value_to_name, name_to_value
 
 
+# A signal argument with one fixed value: a constant, a literal or a type path.
+_FIXED_SIGNAL_ARG_RE = re.compile(r'^(?:[A-Z][A-Z0-9_]*|"[^"\[]*"|-?[\d.]+|/[\w/]+)$')
+
+
+def _same_signal_args(left: str, right: str, values: dict[str, str]) -> bool:
+    """Whether two argument lists of one signal macro can name the same signal.
+
+    ``COMSIG_MOB_EMOTED("flip")`` never reaches a handler of
+    ``COMSIG_MOB_EMOTED("spin")``. A variable can hold any value, so
+    ``COMSIG_MOB_EMOTED(emote.key)`` reaches both.
+    """
+    pairs = zip(_split_args(f"({left})"), _split_args(f"({right})"))
+    for a, b in pairs:
+        if a == b or not (_FIXED_SIGNAL_ARG_RE.match(a) and _FIXED_SIGNAL_ARG_RE.match(b)):
+            continue
+        if values.get(a, a.strip('"')) != values.get(b, b.strip('"')):
+            return False
+    return True
+
+
 def _link_signal_emissions(conn: sqlite3.Connection, resolver: Resolver) -> int:
     """Resolve signal handler targets and connect emissions to them.
 
@@ -939,10 +960,14 @@ def _link_signal_emissions(conn: sqlite3.Connection, resolver: Resolver) -> int:
     proc collapse to a single edge. Linking is repo-global per constant — a
     signal shared by unrelated types over-approximates reachability; the
     ``synthetic`` flag on the edge marks it as derived, not a direct call.
+    A signal macro with an argument (``COMSIG_ATOM_TOOL_ACT(tool)``) is linked
+    by macro name, minus the pairs whose arguments are fixed and differ.
     """
     conn.execute("UPDATE signals SET handler_path = NULL WHERE handler_path IS NOT NULL")
     value_to_name, name_to_value = _signal_aliases(conn)
     handlers_by_signal: dict[str, set[str]] = defaultdict(set)
+    # Signal macros with an argument: macro name -> {(argument text, handler)}.
+    param_handlers: dict[str, set[tuple[str, str]]] = defaultdict(set)
     handler_updates: list[tuple[str, int]] = []
     for row in conn.execute(
         """
@@ -956,6 +981,10 @@ def _link_signal_emissions(conn: sqlite3.Connection, resolver: Resolver) -> int:
         )
         if path and resolution in _CONFIDENT_RESOLUTIONS:
             handler_updates.append((path, int(row["id"])))
+            param = PARAM_SIGNAL_RE.match(row["signal"])
+            if param:
+                param_handlers[param.group(1)].add((param.group(2), path))
+                continue
             handlers_by_signal[row["signal"]].add(path)
             # A registration written with the string value ("comsig_x") also
             # answers emissions written with the macro name (COMSIG_X).
@@ -982,6 +1011,13 @@ def _link_signal_emissions(conn: sqlite3.Connection, resolver: Resolver) -> int:
         for alias in (name_to_value.get(signal), value_to_name.get(signal)):
             if alias:
                 handlers |= handlers_by_signal.get(alias, set())
+        param = PARAM_SIGNAL_RE.match(signal)
+        if param:
+            handlers |= {
+                path
+                for args, path in param_handlers.get(param.group(1), ())
+                if _same_signal_args(param.group(2), args, name_to_value)
+            }
         for handler in sorted(handlers):
             key = (caller_id, handler)
             if key in seen:
