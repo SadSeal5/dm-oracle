@@ -33,6 +33,7 @@ from .parser import (
     MACRO_BODY_FLAG, MACRO_BODY_PREFIX, ParsedFile, ParsedSymbol, _blank_block_comments, parse_source,
 )
 from .resolve import MacroProcs
+from .misplaced import TIMER, find_misplaced
 from .needs import Needs, merge_changes
 from .replaced import Replaced, find_replaced
 from .signatures import ChangedParams, Checker, Misfit, params_by_proc
@@ -1877,6 +1878,9 @@ def analyze_diff(
 
     arguments = argument_checker(conn, root, diffs, old_sources)
     needs = Needs(arguments)
+    misplaced = find_misplaced(arguments)
+    # The delay is also one argument too many for the callback: say it once.
+    timers = {(item.call.file, item.call.line) for item in misplaced if item.callee == TIMER}
     return CIReport(
         base_rev=base_rev,
         stale_files=stale,
@@ -1886,7 +1890,11 @@ def analyze_diff(
         unmapped=unmapped,
         parameters=merge_changes(arguments.run(), needs.left_behind()),
         misfits=sorted(
-            [*arguments.misfits(), *needs.misfits()],
+            [
+                *(item for item in arguments.misfits() if (item.call.file, item.call.line) not in timers),
+                *needs.misfits(),
+                *misplaced,
+            ],
             key=lambda item: (item.call.file, item.call.line, item.callee),
         ),
         replaced=find_replaced(arguments),

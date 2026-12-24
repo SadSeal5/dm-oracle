@@ -31,6 +31,7 @@ from urllib.parse import quote
 from . import ci, store
 from .config import RepoPaths
 from .indexer import run_index
+from .misplaced import CHECKED
 
 TITLE = "Open game PRs: mistakes the compiler does not show"
 BOT = "github-actions[bot]"
@@ -44,6 +45,7 @@ _SHA = re.compile(r"[0-9a-f]{40}")
 
 OLD_PARAMETERS = "still fits the old parameters"
 MISSING = "leaves out an argument"
+MISPLACED = "closes a parenthesis in the wrong place"
 EXTRA = "passes an argument its callee does not take (often harmless)"
 REMOVED = "calls something the PR removes"
 REPLACED = "is defined again in the same file"
@@ -90,7 +92,10 @@ def findings_of(report: ci.CIReport) -> list[Finding]:
             found.append(Finding(OLD_PARAMETERS, place.file, place.line, changed.path, "; ".join(place.problems)))
     for misfit in report.misfits:
         call = misfit.call
-        kind = MISSING if any(problem.startswith("leaves out") for problem in call.problems) else EXTRA
+        if misfit.callee in CHECKED:
+            kind = MISPLACED
+        else:
+            kind = MISSING if any(problem.startswith("leaves out") for problem in call.problems) else EXTRA
         found.append(Finding(kind, call.file, call.line, misfit.callee, "; ".join(call.problems)))
     for symbol in report.removed:
         for edge in symbol.callers:
@@ -98,7 +103,7 @@ def findings_of(report: ci.CIReport) -> list[Finding]:
             found.append(Finding(REMOVED, file, edge.line, symbol.path, f"called as {edge.callee_raw}"))
     for item in report.replaced:
         found.append(Finding(REPLACED, item.file, item.line, item.path, item.problem))
-    order = [MISSING, OLD_PARAMETERS, REMOVED, REPLACED, EXTRA]
+    order = [MISSING, MISPLACED, OLD_PARAMETERS, REMOVED, REPLACED, EXTRA]
     return sorted(set(found), key=lambda item: (order.index(item.kind), item.file, item.line, item.subject))
 
 

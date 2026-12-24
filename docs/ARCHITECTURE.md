@@ -916,6 +916,17 @@ reached, or a signal handler ends the callee first. Seven commits that fixed
 such a call were found among 120 random small fixes; run on the code before
 each of them, it names the call in five.
 
+**Parentheses in the wrong place.** `misplaced.py` looks at the text of two kinds
+of calls. An `addtimer` with no delay is reported when the last argument of its
+`CALLBACK` looks like one: a number, a unit such as `SECONDS`, or a name that ends
+in `time`, `delay` and the like. A timer without a delay is otherwise left alone,
+since it is how DM code waits for the next tick. In `istype`, `ispath` and
+`locate`, a type path followed by `||` or `&&` inside the parentheses is reported:
+a path is never null, so `/obj/a || /obj/b` is `/obj/a`. All of PsychonautStation
+has 7 such calls, and all 7 are mistakes. An eighth was fixed by its developers in
+d5d8abb2a. Four of the seven are not found by the argument count, because the
+callee takes the extra argument or is a builtin.
+
 **Procs that never run.** DM runs only the last definition of a proc, and the one
 before it when that calls `..()`. `replaced.py` lists a definition that a later
 one in the same file replaces without `..()`, when the diff touches either.

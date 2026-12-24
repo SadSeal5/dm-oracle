@@ -393,6 +393,16 @@ looked for in the calls the diff did not touch. `--fail-on-params` covers both.
     code/datums/elements/table_smash.dm:107  leaves out table, needed at code/datums/elements/table_smash.dm:177
 ```
 
+Two mistakes with a parenthesis are in it as well. `addtimer(CALLBACK(src,
+PROC_REF(stop), 5 SECONDS))` gives the delay to the callback, so the timer runs at
+once. `istype(thing, /obj/a || /obj/b)` tests only `/obj/a`; the same goes for
+`&&`, `ispath` and `locate`.
+
+```
+addtimer  code/modules/mob/living/basic/pets/orbie/orbie_ai.dm:164  has no delay: index * 0.5 SECONDS is inside CALLBACK(...)
+istype    code/modules/cargo/bounties/virus.dm:27  tests only /obj/item/reagent_containers: || is inside the parentheses, so the rest is ignored
+```
+
 DM also accepts a proc that is defined twice for one type, and runs only the last
 definition. "Procs defined again below" (`replaced` in `--json`)
 lists a definition the diff touches, or replaces, whose code is lost because the
@@ -585,6 +595,7 @@ oracle/
   arguments.py   call arguments and proc parameters, for `ci` and `signal`
   signatures.py  call arguments against proc parameters, for `ci`
   needs.py       calls that leave out an argument their callee needs, for `ci`
+  misplaced.py   a delay or type test on the wrong side of a parenthesis, for `ci`
   replaced.py    procs that never run because their file defines them again, for `ci`
   pr_watch.py    `ci` over another repository's open pull requests, reported in an issue
   signal_info.py one signal: definition, senders, handlers
