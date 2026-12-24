@@ -794,6 +794,9 @@ distinctive enough to claim one.
    hands the arguments on, unless the nearest `New` names more than the location.
    An override that takes fewer parameters than its parent is given the parent's
    for the rest: `..()` still passes every argument up.
+   `AddComponent` and `AddElement` hand their arguments to a proc of the type they
+   name. No call edge records that, so `_COMPONENT_CALLS` lists the proc that
+   reads them. `RemoveElement` is left out: most elements ignore its arguments.
 
 Step 6 does not compare path strings. It walks the target's own type tree the
 way dispatch would, so a proc that moved to a parent type is not missing, only

@@ -311,8 +311,11 @@ does not catch them. A parameter that was only renamed is not reported for a
 positional argument. The arguments a `CALLBACK` or `INVOKE_ASYNC` stores,
 `new /type(...)` and `..()` are checked the same way. A bare `..()` passes on
 the proc's own parameters, and `new` of an atom is compared with `Initialize`,
-or with `New` where that names more than the location. Calls through `arglist()`
-and a bare `new(...)` whose type is not declared on the same line are not checked.
+or with `New` where that names more than the location. `AddComponent`,
+`AddComponentFrom` and `LoadComponent` are compared with the component's
+`Initialize`, `AddElement` and `AddElementTrait` with the element's `Attach`.
+Calls through `arglist()` and a bare `new(...)` whose type is not declared on the
+same line are not checked.
 
 **Missing signals** are the signals the upstream body sends or registers that
 the target has no `#define` for, and the ones it registers that nothing in the

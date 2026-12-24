@@ -323,24 +323,43 @@ def _call_problems(arguments: list[str], source: _Signature, target: _Signature)
     return problems
 
 
+def _arguments(text: str, opening: int) -> list[str] | None:
+    """The arguments between the parenthesis at *opening* and its partner."""
+    close = _matching_paren(text, opening)
+    if close is None:
+        return None
+    # A backslash joins two lines. Left in, it hides the name of a named argument.
+    arguments = _split_args(text[opening:close + 1].replace("\\\n", " "))
+    if arguments and not arguments[-1]:
+        # A comma behind the last argument.
+        arguments.pop()
+    return arguments
+
+
+def _nearest_proc(conn: sqlite3.Connection, type_path: str, name: str) -> str | None:
+    """The definition of the proc *name* that an instance of *type_path* runs."""
+    for ancestor in store.inheritance_chain(conn, type_path):
+        path = f"{ancestor}/proc/{name}"
+        if conn.execute("SELECT 1 FROM symbols WHERE path = ? LIMIT 1", (path,)).fetchone():
+            return path
+    return None
+
+
+def _is_ported(callee: str, path: str, kind: str) -> bool:
+    """Whether *callee* comes along with the port of *path*."""
+    return callee == path or (kind == "type" and callee.startswith(f"{path}/proc/"))
+
+
 def _constructor(conn: sqlite3.Connection, type_path: str) -> str | None:
     """The proc that reads the arguments of ``new type_path(...)``.
 
     That is ``New``. An atom's ``New`` seldom names more than the location, and
     ``/atom/New`` hands the rest on to ``Initialize(mapload, ...)`` in SS13 code.
     """
-    chain = store.inheritance_chain(conn, type_path)
-
-    def nearest(name: str) -> str | None:
-        for ancestor in chain:
-            path = f"{ancestor}/proc/{name}"
-            if conn.execute("SELECT 1 FROM symbols WHERE path = ? LIMIT 1", (path,)).fetchone():
-                return path
-        return None
-
-    new = nearest("New")
-    if "/atom" in chain and (new is None or len(_params(conn, new) or ()) <= 1):
-        return nearest("Initialize") or new
+    new = _nearest_proc(conn, type_path, "New")
+    if new is None or len(_params(conn, new) or ()) <= 1:
+        if "/atom" in store.inheritance_chain(conn, type_path):
+            return _nearest_proc(conn, type_path, "Initialize") or new
     return new
 
 
@@ -367,10 +386,9 @@ def _written_calls(
     for hit, text in symbols:
         for match in _CALL.finditer(text):
             word, type_path = match.group(1), match.group(2)
-            close = _matching_paren(text, match.end() - 1)
-            if close is None:
+            arguments = _arguments(text, match.end() - 1)
+            if arguments is None:
                 continue
-            arguments = _split_args(text[match.end() - 1:close + 1])
             if type_path or word == "new":
                 if type_path is None:
                     declared = _TYPED_NEW.search(text, 0, match.start())
@@ -378,10 +396,7 @@ def _written_calls(
                 if not type_path or not target.has_type(type_path):
                     continue
                 callee, found = _constructor(source_conn, type_path), _constructor(target.conn, type_path)
-                if callee is None or found is None:
-                    continue
-                if callee == path or (kind == "type" and callee.startswith(f"{path}/proc/")):
-                    # Comes along with the port.
+                if callee is None or found is None or _is_ported(callee, path, kind):
                     continue
                 if arguments and callee.endswith("/Initialize"):
                     # The location; `Initialize` gets `mapload` in its place.
@@ -411,6 +426,46 @@ def _written_calls(
                 yield callee, found, arguments
 
 
+def _handed_on(name: str, arguments: list[str]) -> list[tuple[str, str, list[str]]]:
+    """``(type, proc name, arguments)`` for what ``AddComponent`` and its relatives call.
+
+    They hand the arguments behind the type path on to a proc of that type.
+    Empty for any other *name*, and when the type is not written as a path.
+    """
+    skipped, procs = _COMPONENT_CALLS.get(name, (0, ()))
+    if len(arguments) <= skipped or not _PATH_LITERAL.fullmatch(arguments[skipped]):
+        return []
+    # `first` stands for what is put in front: the element's target.
+    return [(arguments[skipped], proc, [*first, *arguments[skipped + 1:]]) for proc, first in procs]
+
+
+def _component_calls(
+    target: _Target,
+    source_conn: sqlite3.Connection,
+    symbols: list[tuple[query.SymbolHit, str]],
+    path: str,
+    kind: str,
+) -> Iterator[tuple[str, str, list[str]]]:
+    """Like `_written_calls`, for ``AddComponent(/datum/component/x, ...)`` and its relatives.
+
+    The call graph has no edge from the caller to the proc that reads the arguments.
+    """
+    for _hit, text in symbols:
+        for match in _CALL.finditer(text):
+            if match.group(1) not in _COMPONENT_CALLS:
+                continue
+            written = _arguments(text, match.end() - 1) or []
+            for type_path, name, arguments in _handed_on(match.group(1), written):
+                if not target.has_type(type_path):
+                    continue
+                callee = _nearest_proc(source_conn, type_path, name)
+                found = _nearest_proc(target.conn, type_path, name)
+                if callee is None or found is None or _is_ported(callee, path, kind):
+                    continue
+                if not any(argument.startswith("arglist(") for argument in arguments):
+                    yield callee, found, arguments
+
+
 def _changed_callees(
     target: _Target,
     source_conn: sqlite3.Connection,
@@ -422,7 +477,11 @@ def _changed_callees(
     """Callees that exist in the target but read the ported call's arguments differently."""
     signatures: dict[tuple[str, str], tuple[_Signature, _Signature] | None] = {}
     problems: dict[tuple[str, str], dict[str, None]] = {}
-    for callee, found, arguments in _written_calls(target, source_conn, symbols, providers, path, kind):
+    calls = [
+        *_written_calls(target, source_conn, symbols, providers, path, kind),
+        *_component_calls(target, source_conn, symbols, path, kind),
+    ]
+    for callee, found, arguments in calls:
         key = (callee, found)
         if key not in signatures:
             before, after = _signature(source_conn, callee), _signature(target.conn, found)
@@ -523,6 +582,15 @@ _CALL = re.compile(r"(?<!\w)(?:(\.\.|[A-Za-z_]\w*)|new\s*((?:/\w+)+))\s*\(")
 # The declaration a bare `new(` takes its type from.
 _TYPED_NEW = re.compile(r"\b(var/(?:\w+/)+(\w+))\s*=\s*$")
 _CALLBACKS = frozenset({"CALLBACK", "INVOKE_ASYNC"})
+# How many arguments stand before the type path, and the procs of that type that
+# read the ones behind it, each with the arguments it is given in front of them.
+_COMPONENT_CALLS: dict[str, tuple[int, tuple[tuple[str, tuple[str, ...]], ...]]] = {
+    "AddComponent": (0, (("Initialize", ()),)),
+    "LoadComponent": (0, (("Initialize", ()),)),
+    "AddComponentFrom": (1, (("Initialize", ()), ("on_source_add", ("",)))),
+    "AddElement": (0, (("Attach", ("",)),)),
+    "AddElementTrait": (2, (("Attach", ("",)),)),
+}
 _PROC_REFERENCE = re.compile(r"\b(?:TYPE_|GLOBAL_)?PROC_REF\s*\((?:[^(),]+,)?\s*(\w+)\s*\)")
 _WORD = re.compile(r"[A-Za-z_]\w*")
 # An absolute path literal, not the division in `a/b` or the tail of `foo()/2`.
