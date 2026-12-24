@@ -994,9 +994,25 @@ reached, or a signal handler ends the callee first. Seven commits that fixed
 such a call were found among 120 random small fixes; run on the code before
 each of them, it names the call in five.
 
+**Procs that never run.** DM runs only the last definition of a proc, and the one
+before it when that calls `..()`. `replaced.py` lists a definition that a later
+one in the same file replaces without `..()`, when the diff touches either.
+Bodies that only return a constant are left out, and so are the two branches of
+an `#if`. Definitions in two files are left out as well: which one is last
+depends on the `.dme`, and a fork can replace a proc from another file on
+purpose. In all of PsychonautStation this lists 13 definitions. In 11 of them
+working code is lost; in the other two both versions do the same.
+
+The opposite case is listed too: a header with no body above a definition that
+calls `..()`. That call ends in the empty one and returns null, so the parent
+never runs. BYOND 516 confirms it. PsychonautStation has none; a ported vampire
+spell had one, and refused every target. An earlier definition that has a body
+but no `..()` is not listed, since leaving the parent out can be meant.
+
 `--fail-on-affected` turns the report into a gate: exit 1 if the affected set
 is non-empty, counted before `--limit` cuts it. `--fail-on-unmapped` does the
-same for unmapped changes, and `--fail-on-params` for the three argument checks.
+same for unmapped changes, and `--fail-on-params` for the three argument checks
+and `--fail-on-replaced` for procs that never run.
 
 No list is cut silently. The walk goes on past `--limit` (up to 5,000
 affected symbols), test suggestions past their 10 (up to 200), removed symbols

@@ -34,6 +34,7 @@ from .parser import (
 )
 from .resolve import MacroProcs
 from .needs import Needs, merge_changes
+from .replaced import Replaced, find_replaced
 from .signatures import ChangedParams, Checker, Misfit, params_by_proc
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -172,6 +173,8 @@ class CIReport:
     parameters: list[ChangedParams] = field(default_factory=list)
     # Calls in the diff that pass arguments their callee does not take.
     misfits: list[Misfit] = field(default_factory=list)
+    # Definitions that never run, because the same file defines the proc again.
+    replaced: list[Replaced] = field(default_factory=list)
     affected: dict[str, Affected] = field(default_factory=dict)
     tests: list[TestSuggestion] = field(default_factory=list)
     # Limits that cut the analysis short. Reported, never silent.
@@ -241,6 +244,7 @@ class CIReport:
             "unmapped": [item.to_dict() for item in self.unmapped],
             "parameters": [item.to_dict() for item in self.parameters],
             "misfits": [item.to_dict() for item in self.misfits],
+            "replaced": [item.to_dict() for item in self.replaced],
             "affected": [
                 {
                     "path": item.symbol.path,
@@ -1885,6 +1889,7 @@ def analyze_diff(
             [*arguments.misfits(), *needs.misfits()],
             key=lambda item: (item.call.file, item.call.line, item.callee),
         ),
+        replaced=find_replaced(arguments),
         affected=shown,
         tests=tests,
         notes=notes,

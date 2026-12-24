@@ -472,6 +472,19 @@ looked for in the calls the diff did not touch. `--fail-on-params` covers both.
     code/datums/elements/table_smash.dm:107  leaves out table, needed at code/datums/elements/table_smash.dm:177
 ```
 
+DM also accepts a proc that is defined twice for one type, and runs only the last
+definition. "Procs defined again below" (`replaced` in `--json`)
+lists a definition the diff touches, or replaces, whose code is lost because the
+last one in the file does not call `..()`. Most often a proc was copied and its
+path left as it was. `--fail-on-replaced` exits 1 when the list is not empty.
+
+```
+/datum/voice_of_god_command/walk/proc/execute  code/datums/voice_of_god_command.dm:355  never runs, replaced by line 364
+```
+
+An empty header left above the real definition is listed too: the `..()` of the
+last one ends there, returns null, and the parent proc never runs.
+
 A changed `var` line on a type seeds only the procs that mention that var as a
 whole word: on the type, on its subtypes, and, for an override such as
 `force = 20`, on the ancestors that declare it. Procs elsewhere that read the
@@ -643,6 +656,7 @@ oracle/
   multi.py       cross-fork diff and port reports
   signatures.py  call arguments against proc parameters, for `ci`
   needs.py       calls that leave out an argument their callee needs, for `ci`
+  replaced.py    procs that never run because their file defines them again, for `ci`
   signal_info.py one signal: definition, senders, handlers
   ci.py          diff → changed symbols → impact → test suggestions
   context.py     token-budgeted context bundles
