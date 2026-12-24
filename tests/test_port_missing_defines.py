@@ -343,3 +343,21 @@ def test_the_text_report_says_where_the_target_keeps_a_file_local_macro(tmp_path
     )
 
     assert "target has it only inside code/tap.dm" in " ".join(text.split())
+
+
+def test_a_subtype_is_not_part_of_its_parent_type(tmp_path: Path) -> None:
+    payload = _port(
+        tmp_path,
+        "#define USED 1\n#define ONLY_SUBTYPE 2\n"
+        "/obj/item/gun\n\tvar/shots = USED\n"
+        "/obj/item/gun/proc/upgrade()\n\treturn new /obj/item/gun/better(src)\n"
+        "/obj/item/gun/better\n\tshots = ONLY_SUBTYPE\n"
+        "/obj/item/gun/unrelated\n\tshots = ONLY_SUBTYPE\n",
+        "/obj/item\n",
+        "/obj/item/gun",
+    )
+
+    assert _names(payload) == ["USED"]
+    # Only the subtype that a member of the ported type names.
+    assert payload["missing_types"] == ["/obj/item/gun/better"]
+    assert payload["source_members"] == 2

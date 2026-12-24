@@ -451,7 +451,7 @@ def _call_sites(
 
 
 def _member_count(conn: sqlite3.Connection, type_path: str) -> int:
-    row = conn.execute("SELECT COUNT(*) AS n FROM symbols WHERE parent = ?", (type_path,)).fetchone()
+    row = conn.execute("SELECT COUNT(*) AS n FROM symbols WHERE parent = ? AND kind != 'type'", (type_path,)).fetchone()
     return int(row["n"]) if row else 0
 
 

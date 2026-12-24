@@ -309,7 +309,7 @@ otherwise every `turn_on()` in the tree would match, which is noise.
 
 It also lists **missing callees**: the procs, verbs, registered handlers
 (`PROC_REF`) that the upstream body uses and the target has no answer for. Those references would not compile after the port.
-For a type, the bodies of all its members are checked. A callee counts as
+For a type, the bodies of all its members are checked, but not its subtypes. A callee counts as
 available when the target reaches it through a parent type, as a verb instead of
 a proc, as a global proc or as a macro. When it lives somewhere else than
 upstream, it is listed as a **different definition**: the call compiles, and it
