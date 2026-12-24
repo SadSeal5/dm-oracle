@@ -333,8 +333,10 @@ paths and vars the body uses and the target does not have. Each define comes wit
 the upstream file and line, so it can be copied over. A var is looked up on the
 type of its receiver. When that type is unknown, the var is listed only if one
 upstream type declares it and no target type has a var of that name. Globals show
-up as `GLOB.name` and subsystems as `SSname`. Only direct use is listed: a macro
-that itself needs another missing macro shows up once the first one is ported.
+up as `GLOB.name` and subsystems as `SSname`. A missing macro is followed: the
+missing macros in its own body are listed too, with the macro that needs them
+(`used_by`), and so are the types, procs, globals and subsystems. Vars that a
+macro reads from one of its arguments are not checked.
 
 When the exact path is gone but the body survives elsewhere, `port` reports
 `renamed` with the new path instead of `missing`, and searches call sites under

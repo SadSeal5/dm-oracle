@@ -173,7 +173,7 @@ class PortReport:
                 for signal in self.missing_signals
             ],
             "missing_defines": [
-                {"name": define.name, "file": define.file, "line": define.line}
+                {"name": define.name, "file": define.file, "line": define.line, "used_by": define.used_by}
                 for define in self.missing_defines
             ],
             "missing_types": list(self.missing_types),
