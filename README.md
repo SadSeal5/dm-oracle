@@ -181,11 +181,10 @@ oracle -r <repo> mcp --print-config  # JSON snippet for an MCP client
 oracle -r <repo> mcp --no-auto-refresh  # answer from the index as built
 ```
 
-Exposes fourteen tools over the Model Context Protocol: `oracle_stats`,
+Exposes thirteen tools over the Model Context Protocol: `oracle_stats`,
 `oracle_find`, `oracle_search`, `oracle_show`, `oracle_members`,
 `oracle_outline`, `oracle_callers`, `oracle_callees`, `oracle_impact`,
-`oracle_overrides`, `oracle_signal`, `oracle_port`, `oracle_ci`,
-`oracle_context`.
+`oracle_overrides`, `oracle_signal`, `oracle_ci`, `oracle_context`.
 Structured tools return JSON; `oracle_context` returns a Markdown bundle.
 
 `oracle_search` ranks two or more plain words ("set a mob on fire") by how well
@@ -280,15 +279,14 @@ so the senders are the ones to trust. A handler's parameters that no sender fill
 are marked "never passed". The string value (`atom_attackby`) works as a name
 too, and an unknown name lists similar ones.
 
-### `diff` / `port`
+### `diff`
 
-Compare this fork with another fork — the porting workflow.
+Compare this fork with another fork.
 
 ```bash
-oracle -r <repo> diff /path/to/other-fork                 # port candidates
+oracle -r <repo> diff /path/to/other-fork                 # only in the other fork
 oracle -r <repo> diff /path/to/other-fork --only changed  # diverged definitions
 oracle -r <repo> diff /path/to/other-fork --kind proc --limit 100
-oracle -r <repo> port /obj/item/proc/some_proc --from /path/to/other-fork
 ```
 
 `diff` compares canonical paths and answers four questions at once: symbols
@@ -299,86 +297,9 @@ the body and changes the name, so the signature is useless as a key; the body
 hash is the only thing that survives. Pairs are only claimed when the match is
 unique on both sides and the body spans at least three lines, which keeps the
 trivial `return` procs from pairing with each other. `--only missing` (the
-default) is the port candidate list; `--only renamed` is the move list.
+default) lists what this fork does not have; `--only renamed` is the move list.
 
-`port` shows the upstream source, whether the target already has the symbol,
-whether the signature or body diverged, whether the owner type exists at all,
-and **call sites on the same type family** in the target — the places that
-would start dispatching to the ported proc. Bare name matches are filtered out;
-otherwise every `turn_on()` in the tree would match, which is noise.
-
-It also lists **missing callees**: the procs, verbs, registered handlers
-(`PROC_REF`) that the upstream body uses and the target has no answer for. Those references would not compile after the port.
-For a type, the bodies of all its members are checked, but not its subtypes. A callee counts as
-available when the target reaches it through a parent type, as a verb instead of
-a proc, as a global proc or as a macro. When it lives somewhere else than
-upstream, it is listed as a **different definition**: the call compiles, and it
-may do something else. Only calls the upstream index resolved are checked, so
-unknown names are not reported, and neither are the listeners of a signal the
-body sends. `--json` returns both lists in full, as `missing_callees` and
-`substituted_callees`.
-
-**Different parameters** (`changed_callees`) are callees the target has, but
-whose parameters do not fit the call the upstream body writes: a named argument
-the target does not know, a positional argument that lands on another parameter,
-or more arguments than the target takes. All of these compile, so the compiler
-does not catch them. A parameter that was only renamed is not reported for a
-positional argument. The arguments a `CALLBACK` or `INVOKE_ASYNC` stores, `new
-/type(...)` and `..()` are checked the same way. `new` of an atom is compared
-with `Initialize`, or with `New` where that names more than the location.
-`AddComponent`, `AddComponentFrom` and `LoadComponent` are compared with the
-component's `Initialize`, `AddElement` and `AddElementTrait` with the element's
-`Attach`. Calls through `arglist()` and a bare `new(...)` whose type is not
-declared on the same line are not checked.
-
-**Worth checking** (`suspect_callees`) are callees that take the call as it is,
-where the same call may do something else. An argument lands in a parameter with
-another name (`gib(FALSE)` was `no_brain`, here it is `drop_bitflags`), or an
-argument the call leaves out has another default here (`explosion` without
-`flame_range`: `0` there, `null` here). These are hints, not errors. A parameter
-counts as renamed, and is not listed, when both declared types are related or one
-name contains the other. Defaults are compared by value, so `20` and `2 SECONDS`
-are equal. A `null` argument counts as left out, because DM then uses the default.
-
-**Different parent** (`changed_parents`) is about an override, or the overrides
-of a ported type. The target calls them with the arguments of the proc they
-override there. A parameter that would receive another value, or that the parent
-does not have, is listed when the override reads it. When the target has no
-parent proc at all, the upstream one is listed under the missing callees, because
-an override of nothing does not compile.
-
-**Missing signals** are the signals the upstream body sends or registers that
-the target has no `#define` for, and the ones it registers that nothing in the
-target sends. The second kind compiles and then never fires, so the report names
-the upstream procs that send it (`missing_signals` in `--json`).
-
-**Missing defines**, **missing types** and **missing vars** are the macros, type
-paths and vars the body uses and the target does not have. Each define comes with
-the upstream file and line, so it can be copied over. A macro that the target
-defines in another file and undefines again at that file's end counts as missing,
-and the report names the file (`only_in`). A var is looked up on the
-type of its receiver. When that type is unknown, the var is listed only if one
-upstream type declares it and no target type has a var of that name. Globals show
-up as `GLOB.name` and subsystems as `SSname`. A missing macro is followed: the
-missing macros in its own body are listed too, with the macro that needs them
-(`used_by`), and so are the types, procs, globals and subsystems. Vars that a
-macro reads from one of its arguments are not checked.
-
-**Missing files** (`missing_files`) are the icons, sounds and other files the code
-names that only the upstream repository has. When the target has the same content
-somewhere else, or exactly one file with that name, the report says where. **Tgui
-windows** (`tgui_windows`) are the interfaces the code opens that the target lacks,
-or has with other content (`differs`). Neither is checked when the target checkout
-has no such folder. Icon states inside a file both repositories have, and the
-components a window imports, are not checked.
-
-When the exact path is gone but the body survives elsewhere, `port` reports
-`renamed` with the new path instead of `missing`, and searches call sites under
-the new name and owner. The same uniqueness rule as `diff` applies: one
-same-body candidate in the target, and a body of at least three lines.
-
-Both commands need the other fork indexed first
-(`oracle -r /path/to/other-fork index`).
+The other fork has to be indexed first (`oracle -r /path/to/other-fork index`).
 
 Real numbers, one 1.25M-line fork against another: 64,037 shared procs, 4,463
 changed, 3,079 only upstream, 1,070 only here, 16 renamed, in about 2 s. The
@@ -630,17 +551,6 @@ and hid their names and comments, so the questions could not borrow words from
 either. Tune on the first; the second is frozen, so report its total and do not
 read its misses. On PsychonautStation they score recall@5 63% and 62%.
 
-`port` has its own labelled sets. `evals/make_port_eval.py` takes two snapshots of
-a repository and samples procs that use names the older one never mentions, plus
-control procs that are identical in both. `evals/port_eval.py` then measures how
-many of those names `port` reports, and for how many controls it raises a false
-alarm. The labels come from the source text, not from the index. On two
-PsychonautStation commits 16 months apart (the script's docstring has them),
-`port_dev` scores 98.4% recall and the frozen `port_test` 97.9%, both with no
-false alarm in 200 controls. Vars are the weakest part (95% and 91%): those declared
-in the body of a `SUBSYSTEM_DEF` are not in the index. The labels cover only names
-that are certainly missing, so this does not measure precision on the rest of the report.
-
 The one remaining miss is `"explosion damage"` → `/atom/proc/ex_act`. Both
 rankers prefer `/datum/corpse_damage/cause_of_death/explosion`; the vector
 model puts `ex_act` outside its top 20. Natural-language phrasings do improve —
@@ -671,7 +581,8 @@ oracle/
   rank.py        ranking of natural-language questions
   query.py       find / search / hybrid search / callers / impact / overrides
   embed.py       model2vec embeddings, cosine scan, weighted RRF fusion
-  multi.py       cross-fork diff and port reports
+  multi.py       cross-fork diff
+  arguments.py   call arguments and proc parameters, for `ci` and `signal`
   signatures.py  call arguments against proc parameters, for `ci`
   needs.py       calls that leave out an argument their callee needs, for `ci`
   replaced.py    procs that never run because their file defines them again, for `ci`
@@ -706,10 +617,9 @@ most often matter in practice:
    hybrid retrieval, gold-set comparison.
 2. ~~**Local variable typing**~~ — done: `var/type/name` and `for(var/type/X in ...)`
    feed receiver inference.
-3. ~~**MCP server**~~ — done: fourteen tools over stdio.
-4. ~~**Multi-repo mode**~~ — done: `diff` and `port` compare two forks'
-   indexes, with type-scoped call-site suggestions. Each fork keeps its own
-   database because DM paths collide across forks.
+3. ~~**MCP server**~~ — done: thirteen tools over stdio.
+4. ~~**Multi-repo mode**~~ — done: `diff` compares two forks' indexes. Each fork
+   keeps its own database because DM paths collide across forks.
 5. ~~**Change impact in CI**~~ — done: `oracle ci` maps a diff to changed
    symbols, expands the reverse call graph and suggests unit tests.
 6. ~~**Rename detection**~~ — done: `diff` pairs same-body symbols across
@@ -728,5 +638,5 @@ python -m pytest -q
 ```
 
 The tests live in `tests/`, one file per layer or review wave: parser, resolver,
-query, embeddings, MCP, cross-fork diff and port, CI, incremental indexing,
+query, embeddings, MCP, cross-fork diff, CI, incremental indexing,
 context budgets, the eval harness, the preprocessor, and the CLI's output.

@@ -1,11 +1,10 @@
 ﻿from __future__ import annotations
 
 import sqlite3
-from pathlib import Path
 
 import pytest
 
-from helpers import add_call, add_symbol
+from helpers import add_symbol
 from oracle import multi, store
 
 
@@ -111,104 +110,6 @@ def test_diff_detects_signature_only_changes(conn: sqlite3.Connection) -> None:
     other.close()
 
 
-def test_port_reports_missing_symbol_and_owner(
-    conn: sqlite3.Connection, tmp_path: Path
-) -> None:
-    target_file = _repo(conn, "code/target.dm")
-    add_symbol(conn, target_file, "type", "/obj/item")
-
-    source = sqlite3.connect(":memory:")
-    source.row_factory = sqlite3.Row
-    store.init_schema(source)
-    source_file = _repo(source, "code/source.dm")
-    add_symbol(source, source_file, "type", "/obj/item")
-    add_symbol(
-        source, source_file, "proc", "/obj/item/proc/special_act",
-        parent="/obj/item", signature="special_act()", body_hash="eee",
-    )
-
-    report = multi.port(conn, tmp_path, source, tmp_path, "/obj/item/proc/special_act",
-                        source_name="upstream", target_name="here")
-    assert report.status == "missing"
-    assert report.owner == "/obj/item"
-    assert report.owner_missing is False
-    assert report.source is not None
-    assert report.source.signature == "special_act()"
-    source.close()
-
-
-def test_port_flags_missing_owner_type(
-    conn: sqlite3.Connection, tmp_path: Path
-) -> None:
-    source = sqlite3.connect(":memory:")
-    source.row_factory = sqlite3.Row
-    store.init_schema(source)
-    source_file = _repo(source, "code/source.dm")
-    add_symbol(source, source_file, "proc", "/obj/machinery/gun/proc/fire",
-               parent="/obj/machinery/gun", signature="fire()", body_hash="fff")
-
-    report = multi.port(conn, tmp_path, source, tmp_path, "/obj/machinery/gun/proc/fire",
-                        source_name="upstream", target_name="here")
-    assert report.status == "missing"
-    assert report.owner == "/obj/machinery/gun"
-    assert report.owner_missing is True
-    source.close()
-
-
-def test_port_call_sites_are_scoped_to_the_type_family(
-    conn: sqlite3.Connection, tmp_path: Path
-) -> None:
-    target_file = _repo(conn, "code/target.dm")
-    add_symbol(conn, target_file, "type", "/obj/item")
-    add_symbol(conn, target_file, "type", "/obj/item/weapon", parent="/obj/item")
-    add_symbol(conn, target_file, "type", "/obj/machinery")
-    item_proc = add_symbol(
-        conn, target_file, "proc", "/obj/item/proc/use_item", parent="/obj/item",
-        signature="use_item()", body_hash="1",
-    )
-    weapon_proc = add_symbol(
-        conn, target_file, "proc", "/obj/item/weapon/proc/swing", parent="/obj/item/weapon",
-        signature="swing()", body_hash="2",
-    )
-    machine_proc = add_symbol(
-        conn, target_file, "proc", "/obj/machinery/proc/process", parent="/obj/machinery",
-        signature="process()", body_hash="3",
-    )
-    store.insert_inherits(conn, target_file, [("/obj/item/weapon", "/obj/item", 0)])
-    add_call(conn, target_file, item_proc, "special_act", line=10)
-    add_call(conn, target_file, weapon_proc, "item.special_act", line=20)
-    add_call(conn, target_file, machine_proc, "special_act", line=30)
-    conn.commit()
-
-    source = sqlite3.connect(":memory:")
-    source.row_factory = sqlite3.Row
-    store.init_schema(source)
-    source_file = _repo(source, "code/source.dm")
-    add_symbol(source, source_file, "proc", "/obj/item/proc/special_act",
-               parent="/obj/item", signature="special_act()", body_hash="4")
-
-    report = multi.port(conn, tmp_path, source, tmp_path, "/obj/item/proc/special_act",
-                        source_name="upstream", target_name="here")
-    callers = {edge.caller_path for edge in report.target_callers}
-    assert callers == {"/obj/item/proc/use_item", "/obj/item/weapon/proc/swing"}
-    source.close()
-
-
-
-def test_port_global_proc_has_no_owner_type(conn: sqlite3.Connection, tmp_path: Path) -> None:
-    source = sqlite3.connect(":memory:")
-    source.row_factory = sqlite3.Row
-    store.init_schema(source)
-    source_file = _repo(source, "code/source.dm")
-    add_symbol(source, source_file, "proc", "/proc/explosion", signature="explosion()", body_hash="ggg")
-
-    report = multi.port(conn, tmp_path, source, tmp_path, "/proc/explosion",
-                        source_name="upstream", target_name="here")
-    assert report.owner == "/"
-    # A global proc has no owner type, so there is nothing to port first.
-    assert report.owner_missing is False
-    source.close()
-
 def _renamed_pair(
     left: sqlite3.Connection, right: sqlite3.Connection, **overrides
 ) -> None:
@@ -224,7 +125,7 @@ def _renamed_pair(
     )
 
 
-def test_diff_reports_a_rename_instead_of_two_port_candidates(
+def test_diff_reports_a_rename_instead_of_two_missing_symbols(
     conn: sqlite3.Connection,
 ) -> None:
     other = sqlite3.connect(":memory:")
@@ -238,7 +139,7 @@ def test_diff_reports_a_rename_instead_of_two_port_candidates(
     pair = report.renamed[0]
     assert pair.left.path == "/obj/item/proc/old_name"
     assert pair.right.path == "/obj/item/proc/new_name"
-    # A rename is not a port candidate on either side.
+    # A rename is not missing on either side.
     assert report.only_left == []
     assert report.only_right == []
     assert report.counts["proc"]["renamed"] == 1
@@ -302,75 +203,3 @@ def test_diff_does_not_pair_across_kinds(conn: sqlite3.Connection) -> None:
 
     assert report.renamed == []
     other.close()
-
-
-def test_port_follows_a_rename_in_the_target(
-    conn: sqlite3.Connection, tmp_path: Path
-) -> None:
-    target_file = _repo(conn, "code/target.dm")
-    add_symbol(conn, target_file, "type", "/obj/item")
-    add_symbol(
-        conn, target_file, "proc", "/obj/item/proc/new_name", parent="/obj/item",
-        signature="new_name()", body_hash="same", start_line=10, end_line=20,
-    )
-    caller = add_symbol(
-        conn, target_file, "proc", "/obj/item/proc/caller", parent="/obj/item",
-        signature="caller()", body_hash="caller", start_line=30, end_line=40,
-    )
-    add_call(conn, target_file, caller, "new_name", line=35)
-    conn.commit()
-
-    source = sqlite3.connect(":memory:")
-    source.row_factory = sqlite3.Row
-    store.init_schema(source)
-    source_file = _repo(source, "code/source.dm")
-    add_symbol(
-        source, source_file, "proc", "/obj/item/proc/old_name", parent="/obj/item",
-        signature="old_name()", body_hash="same", start_line=10, end_line=20,
-    )
-
-    report = multi.port(
-        conn, tmp_path, source, tmp_path, "/obj/item/proc/old_name",
-        source_name="upstream", target_name="here",
-    )
-
-    # The path is gone, but the body is not: this is a rename, not a port.
-    assert report.status == "renamed"
-    assert report.target is None
-    assert report.renamed_to is not None
-    assert report.renamed_to.path == "/obj/item/proc/new_name"
-    # Call sites must be searched under the new name, not the old one.
-    assert [edge.caller_path for edge in report.target_callers] == ["/obj/item/proc/caller"]
-    source.close()
-
-
-def test_port_does_not_guess_between_two_same_body_candidates(
-    conn: sqlite3.Connection, tmp_path: Path
-) -> None:
-    target_file = _repo(conn, "code/target.dm")
-    add_symbol(conn, target_file, "type", "/obj/item")
-    for name in ("first", "second"):
-        add_symbol(
-            conn, target_file, "proc", f"/obj/item/proc/{name}", parent="/obj/item",
-            signature=f"{name}()", body_hash="same", start_line=10, end_line=20,
-        )
-    conn.commit()
-
-    source = sqlite3.connect(":memory:")
-    source.row_factory = sqlite3.Row
-    store.init_schema(source)
-    source_file = _repo(source, "code/source.dm")
-    add_symbol(
-        source, source_file, "proc", "/obj/item/proc/old_name", parent="/obj/item",
-        signature="old_name()", body_hash="same", start_line=10, end_line=20,
-    )
-
-    report = multi.port(
-        conn, tmp_path, source, tmp_path, "/obj/item/proc/old_name",
-        source_name="upstream", target_name="here",
-    )
-
-    # Two identical bodies in the target: picking one would be a guess.
-    assert report.status == "missing"
-    assert report.renamed_to is None
-    source.close()

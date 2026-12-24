@@ -115,7 +115,7 @@ def _clamp(limit: int) -> int:
 # set already prevents cycles, so the cap only bounds memory. It used to be
 # 5,000, which silently truncated `/datum` (18,917 descendants), `/obj`
 # (18,192) and `/obj/item` (11,639) on a large SS13 fork — exactly the families
-# `port` and `ci` use to filter call sites.
+# `ci` uses to filter call sites.
 _FAMILY_LIMIT = 200_000
 
 
@@ -655,11 +655,6 @@ def get_symbol(conn: sqlite3.Connection, path: str) -> list[SymbolHit]:
         (f"%/{escaped}",),
     ).fetchall()
     return [_row_to_hit(row) for row in rows]
-
-
-def symbol_by_id(conn: sqlite3.Connection, symbol_id: int) -> SymbolHit | None:
-    row = conn.execute(_SYMBOL_SELECT + " WHERE s.id = ?", (symbol_id,)).fetchone()
-    return _row_to_hit(row) if row else None
 
 
 def source_span(

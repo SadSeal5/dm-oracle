@@ -37,8 +37,7 @@ read [RISKS.md](RISKS.md).
 
 ## D3. One database per fork
 
-- **Chosen:** each fork keeps its own database. Cross-fork commands (`diff`,
-  `port`) open two databases.
+- **Chosen:** each fork keeps its own database. `diff` opens two databases.
 - **Considered:** one database with a repository column; `ATTACH`.
 - **Why:** DM paths collide across forks (the same `/obj/item/proc/attack_self`
   can mean different things in two forks), so one merged namespace would make
@@ -95,10 +94,10 @@ read [RISKS.md](RISKS.md).
   on the other side, the match is unique on both sides, and the body is at
   least three lines.
 - **Considered:** fuzzy body matching; name similarity.
-- **Why:** a wrong rename pairing sends a port to the wrong proc. A missed
+- **Why:** a wrong rename pairing points at the wrong proc. A missed
   rename costs only one extra missing entry.
-- **Reverse if:** ports with small edits are common enough that the missed
-  renames dominate the port list.
+- **Reverse if:** renames with small edits are common enough that they
+  dominate the list of missing symbols.
 
 ## D8. Build defines: opt-in preprocessing, stored in the index
 
@@ -125,3 +124,15 @@ read [RISKS.md](RISKS.md).
   reach an unauthenticated port can read all of it.
 - **Reverse if:** authenticated transport support lands in the MCP library we
   depend on, and users ask for it routinely.
+
+## D10. No `port` command: this is a tool that finds bugs
+
+- **Chosen:** `port`, which listed what a symbol from another fork needs here,
+  is removed. `diff` stays, because comparing two forks is useful without it.
+- **Considered:** keeping it as it was; extending it to follow whole chains of
+  missing symbols.
+- **Why:** the project's aim is to find the bugs that the DM compiler does not
+  show. One feature (3,489 lines) was ported twice, with `port` and without it,
+  and `port` did not make it faster. The compiler names most of what it listed.
+- **Reverse if:** porting becomes a goal again. The last version is in commit
+  7fd3436.

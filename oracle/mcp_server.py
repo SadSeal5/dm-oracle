@@ -22,7 +22,6 @@ import json
 import os
 import sqlite3
 from contextlib import contextmanager
-from pathlib import Path
 from typing import Iterator
 
 from mcp.server.mcpserver import MCPServer
@@ -30,7 +29,7 @@ from mcp.server.mcpserver import MCPServer
 from . import __version__
 from . import ci as ci_mod
 from . import context as context_mod
-from . import embed, indexer, multi, query, signal_info, store, untrusted
+from . import embed, indexer, query, signal_info, store, untrusted
 from .config import RepoPaths
 
 
@@ -357,58 +356,6 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
                 ],
                 indent=2,
             )
-
-    @_tool(
-        description=(
-            "What porting a symbol from another indexed fork involves: is it "
-            "missing/changed/renamed here, where would it be called from, "
-            "does its owner type exist, and what does it use that is absent here: "
-            "procs (missing_callees), macros, types and vars (missing_defines, "
-            "missing_types, missing_vars), signals undefined or never sent "
-            "(missing_signals), icons and sounds (missing_files), tgui interfaces (tgui_windows)? Procs defined elsewhere here are in "
-            "substituted_callees, and procs whose parameters do not fit the call in changed_callees. "
-            "suspect_callees fit the call but may mean something else here (hints to check). "
-            "changed_parents lists overrides whose parent proc takes other parameters here."
-        )
-    )
-    def oracle_port(
-        symbol_path: str,
-        source_root: str,
-        include_source: bool = False,
-    ) -> str:
-        try:
-            source_paths = RepoPaths.discover(source_root)
-        except OSError as exc:
-            return json.dumps({"error": str(exc)})
-        if not source_paths.db_path.exists():
-            return json.dumps(
-                {"error": f"no index at {source_paths.db_path}; "
-                          f"run `oracle -r {source_root} index` first"}
-            )
-        with db() as conn:
-            source_conn = store.connect_readonly(source_paths.db_path)
-            try:
-                old = store.is_old_index(source_conn)
-                if old is not None:
-                    return json.dumps(
-                        {
-                            "error": f"source index uses schema v{old}, need v{store.SCHEMA_VERSION}; "
-                                     f"run `oracle -r {source_root} index --force`"
-                        }
-                    )
-                report = multi.port(
-                    conn,
-                    root,
-                    source_conn,
-                    source_paths.root,
-                    symbol_path,
-                    source_name=source_paths.root.name,
-                    target_name=Path(root).name,
-                )
-            finally:
-                source_conn.close()
-
-        return json.dumps(report.to_dict(include_source=include_source), indent=2)
 
     @_tool(
         description=(

@@ -6,9 +6,8 @@ makes a single merged index a bad idea — every symbol would become ambiguous
 and every query would need a repo prefix.
 
 So each fork keeps its own database (``<repo>/.oracle/oracle.db``) and this
-module compares two of them. That is what porting between forks actually needs:
-which procs exist only upstream, which ones diverged, and where a ported proc
-would be called from in the target tree.
+module compares two of them: which symbols exist on one side only, which ones
+diverged, and which ones moved to another path.
 """
 
 from __future__ import annotations
@@ -16,9 +15,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from dataclasses import dataclass, field
-from pathlib import Path
 
-from . import port_deps, port_files, query
 
 DEFAULT_KINDS = ("proc", "type")
 
@@ -40,7 +37,7 @@ class SymbolRecord:
 
 @dataclass(frozen=True)
 class Rename:
-    """The same body under a new path — a rename, not a port candidate."""
+    """The same body under a new path — a rename, not a missing symbol."""
 
     left: SymbolRecord
     right: SymbolRecord
@@ -59,143 +56,6 @@ class DiffReport:
     @property
     def shared(self) -> int:
         return sum(row["shared"] for row in self.counts.values())
-
-
-def record_dict(record: SymbolRecord) -> dict:
-    return {
-        "path": record.path,
-        "kind": record.kind,
-        "signature": record.signature,
-        "file": record.file,
-        "line": record.start_line,
-    }
-
-
-def _callee_dict(callee: port_deps.ChangedCallee) -> dict:
-    return {
-        "callee": callee.path,
-        "target": callee.target,
-        "source_params": list(callee.source_params),
-        "target_params": list(callee.target_params),
-        "problems": list(callee.problems),
-    }
-
-
-@dataclass
-class PortReport:
-    symbol: str
-    source_name: str
-    target_name: str
-    status: str
-    source: SymbolRecord | None = None
-    target: SymbolRecord | None = None
-    renamed_to: SymbolRecord | None = None
-    source_code: str = ""
-    target_code: str = ""
-    signature_changed: bool = False
-    body_changed: bool = False
-    owner: str | None = None
-    owner_missing: bool = False
-    target_callers: list[query.CallEdge] = field(default_factory=list)
-    source_callees: list[query.CallEdge] = field(default_factory=list)
-    # Procs, verbs and registered handlers the source symbol uses and the target
-    # has no answer for. Porting the symbol alone leaves these references
-    # dangling. For a type, those of all its members.
-    missing_callees: list[str] = field(default_factory=list)
-    # (source path, target path) of callees the target does not define there but
-    # answers from elsewhere, usually a parent type. The call compiles, and it
-    # may run different code than upstream.
-    substituted_callees: list[tuple[str, str]] = field(default_factory=list)
-    # Callees that exist here but read the ported call's arguments differently.
-    changed_callees: list[port_deps.ChangedCallee] = field(default_factory=list)
-    # Callees that take the call as it is, but may read a value of it differently.
-    suspect_callees: list[port_deps.ChangedCallee] = field(default_factory=list)
-    # Ported overrides whose parent proc has other parameters here.
-    changed_parents: list[port_deps.ChangedParent] = field(default_factory=list)
-    # Signals the source symbol uses that the target does not define or never sends.
-    missing_signals: list[port_deps.MissingSignal] = field(default_factory=list)
-    # Macros, types and vars it uses that the target does not have either.
-    missing_defines: list[port_deps.MissingDefine] = field(default_factory=list)
-    missing_types: list[str] = field(default_factory=list)
-    missing_vars: list[str] = field(default_factory=list)
-    # Files it names that the target lacks, and tgui windows to bring along.
-    missing_files: list[port_files.MissingFile] = field(default_factory=list)
-    tgui_windows: list[port_files.Window] = field(default_factory=list)
-    source_members: int = 0
-    target_members: int = 0
-
-    def to_dict(self, include_source: bool = True) -> dict:
-        return {
-            "symbol": self.symbol,
-            "status": self.status,
-            "source": record_dict(self.source) if self.source else None,
-            "target": record_dict(self.target) if self.target else None,
-            "renamed_to": record_dict(self.renamed_to) if self.renamed_to else None,
-            "signature_changed": self.signature_changed,
-            "body_changed": self.body_changed,
-            "owner": self.owner,
-            "owner_missing": self.owner_missing,
-            "source_members": self.source_members,
-            "target_members": self.target_members,
-            "target_callers": [
-                {
-                    "caller": edge.caller_path,
-                    "file": edge.caller_file,
-                    "line": edge.caller_line,
-                    "resolution": edge.resolution,
-                }
-                for edge in self.target_callers
-            ],
-            "source_callees": [
-                {
-                    "callee": edge.callee_path or edge.callee_raw,
-                    "resolution": edge.resolution,
-                }
-                for edge in self.source_callees
-            ],
-            "missing_callees": list(self.missing_callees),
-            "substituted_callees": [
-                {"callee": callee, "target": found} for callee, found in self.substituted_callees
-            ],
-            "changed_callees": [_callee_dict(callee) for callee in self.changed_callees],
-            "suspect_callees": [_callee_dict(callee) for callee in self.suspect_callees],
-            "changed_parents": [
-                {
-                    "override": override.path,
-                    "parent": override.parent,
-                    "params": list(override.params),
-                    "parent_params": list(override.parent_params),
-                    "problems": list(override.problems),
-                }
-                for override in self.changed_parents
-            ],
-            "missing_signals": [
-                {
-                    "signal": signal.name,
-                    "defined": signal.defined,
-                    "sends": signal.sends,
-                    "registers": signal.registers,
-                    "senders": list(signal.senders),
-                }
-                for signal in self.missing_signals
-            ],
-            "missing_defines": [
-                {
-                    "name": define.name, "file": define.file, "line": define.line, "used_by": define.used_by,
-                    "only_in": define.only_in,
-                }
-                for define in self.missing_defines
-            ],
-            "missing_types": list(self.missing_types),
-            "missing_vars": list(self.missing_vars),
-            "missing_files": [
-                {"path": file.path, "here": file.here, "identical": file.identical} for file in self.missing_files
-            ],
-            "tgui_windows": [
-                {"name": window.name, "file": window.file, "differs": window.differs} for window in self.tgui_windows
-            ],
-            "source_code": self.source_code if include_source else "",
-        }
 
 
 def load_records(conn: sqlite3.Connection, kinds: tuple[str, ...] = DEFAULT_KINDS) -> dict[str, SymbolRecord]:
@@ -316,11 +176,11 @@ def diff(
 ) -> DiffReport:
     """Compare two indexes by canonical path.
 
-    ``only_right`` is the porting list: symbols that exist in the other fork but
-    not here. ``changed`` means both sides define the path, but the body hash or
-    the signature differs. ``renamed`` pairs a path that only exists on one side
+    ``only_right`` lists the symbols that exist in the other fork but not here.
+    ``changed`` means both sides define the path, but the body hash or the
+    signature differs. ``renamed`` pairs a path that only exists on one side
     with a path that only exists on the other when the body is identical, so a
-    moved proc is not reported as a port candidate twice.
+    moved proc is not reported as missing on both sides.
     """
     left = load_records(left_conn, kinds)
     right = load_records(right_conn, kinds)
@@ -353,228 +213,4 @@ def diff(
     report.changed.sort(key=lambda pair: pair[0].path)
     _detect_renames(report, counts)
     report.counts = counts
-    return report
-
-
-def _record_for(conn: sqlite3.Connection, symbol: str) -> tuple[SymbolRecord | None, query.SymbolHit | None]:
-    hits = query.get_symbol(conn, symbol)
-    if not hits:
-        return None, None
-    hit = hits[0]
-    row = conn.execute(
-        """
-        SELECT s.path, s.kind, s.signature, s.body_hash,
-               s.start_line, s.end_line, f.path AS file
-        FROM symbols s JOIN files f ON f.id = s.file_id
-        WHERE s.path = ? ORDER BY s.id LIMIT 1
-        """,
-        (hit.path,),
-    ).fetchone()
-    if row is None:
-        return None, hit
-    return (
-        SymbolRecord(
-            path=row["path"],
-            kind=row["kind"],
-            signature=row["signature"],
-            body_hash=row["body_hash"],
-            file=row["file"],
-            start_line=int(row["start_line"]),
-            end_line=int(row["end_line"]),
-        ),
-        hit,
-    )
-
-
-def _owner(path: str) -> str:
-    """``/obj/item/proc/foo`` → ``/obj/item``; a type path is its own owner."""
-    for marker in ("/proc/", "/var/", "/verb/"):
-        if marker in path:
-            # A global proc has no owner type; `/` is the global root.
-            return path.split(marker, 1)[0] or "/"
-    return path
-
-
-def _call_sites(
-    conn: sqlite3.Connection,
-    path: str,
-    name: str,
-    owner: str,
-    limit: int = 50,
-) -> list[query.CallEdge]:
-    """Call sites that could reach this symbol once it is ported.
-
-    A bare name match is not enough — every `turn_on()` in the tree would
-    qualify. So matches are restricted to callers whose owner type is the
-    symbol's owner or a descendant of it, which is the set that would actually
-    dispatch to the ported proc.
-    """
-    family = query.type_family(conn, owner)
-    escaped_name = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    rows = conn.execute(
-        """
-        SELECT cs.path AS caller_path, cs.parent AS caller_parent,
-               cf.path AS caller_file, cs.start_line AS caller_line,
-               c.callee_raw, c.callee_path, c.resolution, c.line
-        FROM calls c
-        LEFT JOIN symbols cs ON cs.id = c.caller_symbol_id
-        LEFT JOIN files cf ON cf.id = cs.file_id
-        WHERE c.callee_path = ? OR c.callee_raw = ? OR c.callee_raw LIKE ? ESCAPE '\\'
-        ORDER BY c.id
-        LIMIT 4000
-        """,
-        (path, name, f"%.{escaped_name}"),
-    ).fetchall()
-
-    edges: list[query.CallEdge] = []
-    for row in rows:
-        if row["callee_path"] == path:
-            keep = True
-        else:
-            keep = row["caller_parent"] in family or row["caller_path"] == owner
-        if not keep:
-            continue
-        edges.append(
-            query.CallEdge(
-                caller_path=row["caller_path"],
-                caller_file=row["caller_file"],
-                caller_line=row["caller_line"],
-                callee_raw=row["callee_raw"],
-                callee_path=row["callee_path"],
-                resolution=row["resolution"],
-                line=int(row["line"]),
-            )
-        )
-        if len(edges) >= limit:
-            break
-    return edges
-
-
-def _member_count(conn: sqlite3.Connection, type_path: str) -> int:
-    row = conn.execute("SELECT COUNT(*) AS n FROM symbols WHERE parent = ? AND kind != 'type'", (type_path,)).fetchone()
-    return int(row["n"]) if row else 0
-
-
-def _find_rename(conn: sqlite3.Connection, record: SymbolRecord) -> SymbolRecord | None:
-    """The same body under a different path in *conn*, if the match is unique.
-
-    This is the single-symbol form of `_detect_renames`: a proc that was moved
-    or renamed in the other fork is not missing, it just lives elsewhere.
-    """
-    if _rename_key(record) is None:
-        return None
-    rows = conn.execute(
-        """
-        SELECT s.path, s.kind, s.signature, s.body_hash,
-               s.start_line, s.end_line, f.path AS file
-        FROM symbols s JOIN files f ON f.id = s.file_id
-        WHERE s.kind = ? AND s.body_hash = ? AND s.path != ?
-        ORDER BY s.path, s.id
-        """,
-        (record.kind, record.body_hash, record.path),
-    ).fetchall()
-    unique: dict[str, SymbolRecord] = {}
-    for row in rows:
-        unique.setdefault(
-            row["path"],
-            SymbolRecord(
-                path=row["path"],
-                kind=row["kind"],
-                signature=row["signature"],
-                body_hash=row["body_hash"],
-                file=row["file"],
-                start_line=int(row["start_line"]),
-                end_line=int(row["end_line"]),
-            ),
-        )
-    # Two same-body symbols in the target are not distinctive enough to claim
-    # that either one is the renamed original.
-    if len(unique) != 1:
-        return None
-    return next(iter(unique.values()))
-
-
-def port(
-    target_conn: sqlite3.Connection,
-    target_root: Path,
-    source_conn: sqlite3.Connection,
-    source_root: Path,
-    symbol: str,
-    source_name: str,
-    target_name: str,
-) -> PortReport:
-    """Describe what porting ``symbol`` from one fork into another involves."""
-    report = PortReport(symbol=symbol, source_name=source_name, target_name=target_name, status="unknown")
-
-    source_record, source_hit = _record_for(source_conn, symbol)
-    target_record, target_hit = _record_for(target_conn, symbol)
-
-    report.source = source_record
-    report.target = target_record
-    if source_record is None:
-        report.status = "missing-upstream"
-        return report
-
-    if source_hit is not None:
-        report.source_code = query.source_span(source_root, source_hit)
-    if target_hit is not None:
-        report.target_code = query.source_span(target_root, target_hit)
-
-    if target_record is None:
-        renamed = _find_rename(target_conn, source_record)
-        if renamed is not None:
-            # The symbol is not missing, it was moved: report the new path and
-            # look for call sites under the new name.
-            report.renamed_to = renamed
-            report.status = "renamed"
-            _renamed_record, renamed_hit = _record_for(target_conn, renamed.path)
-            if renamed_hit is not None:
-                report.target_code = query.source_span(target_root, renamed_hit)
-        else:
-            report.status = "missing"
-    else:
-        report.signature_changed = source_record.signature != target_record.signature
-        report.body_changed = source_record.body_hash != target_record.body_hash
-        report.status = "changed" if (report.signature_changed or report.body_changed) else "identical"
-
-    # A rename changes both the name and (usually) the owner, so call-site
-    # matching has to follow the target path rather than the source one.
-    effective = report.renamed_to or target_record
-    if effective is not None:
-        name = effective.path.rsplit("/", 1)[-1]
-        owner = _owner(effective.path)
-    else:
-        name = source_record.path.rsplit("/", 1)[-1]
-        owner = _owner(source_record.path)
-    report.owner = owner
-    report.owner_missing = (
-        owner not in ("/", source_record.path)
-        and target_conn.execute("SELECT 1 FROM symbols WHERE path = ? LIMIT 1", (owner,)).fetchone()
-        is None
-    )
-    report.target_callers = _call_sites(
-        target_conn, effective.path if effective else source_record.path, name, owner, limit=50
-    )
-
-    if source_hit is not None:
-        report.source_callees = query.callees(source_conn, source_hit.id, limit=100)
-    needs = port_deps.dependencies(
-        target_conn, target_root, source_conn, source_root, source_record.path, source_record.kind
-    )
-    report.missing_callees = needs.callees
-    report.substituted_callees = needs.substituted
-    report.changed_callees = needs.changed
-    report.suspect_callees = needs.suspect
-    report.changed_parents = needs.changed_parents
-    report.missing_signals = needs.signals
-    report.missing_defines = needs.defines
-    report.missing_types = needs.types
-    report.missing_vars = needs.vars
-    report.missing_files = needs.files
-    report.tgui_windows = needs.windows
-
-    if source_record.kind == "type":
-        report.source_members = _member_count(source_conn, source_record.path)
-        report.target_members = _member_count(target_conn, effective.path) if effective else 0
-
     return report

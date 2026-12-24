@@ -246,7 +246,6 @@ def test_mcp_exposes_the_phase2_tools(tmp_path: Path) -> None:
     names = {tool.name for tool in tools}
     assert {
         "oracle_outline",
-        "oracle_port",
         "oracle_ci",
         "oracle_overrides",
     } <= names

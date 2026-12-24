@@ -79,11 +79,3 @@ def code_only(text: str) -> str:
                 strings[-1] = (closing, depth - 1)
             out.append(token)
     return "".join(out)
-
-
-_DIRECTIVE = re.compile(r"^[ \t]*#(?:\\\n|[^\n])*", re.M)
-
-
-def without_directives(code: str) -> str:
-    """*code* without preprocessor lines: ``#ifdef X`` does not need ``X`` to exist."""
-    return _DIRECTIVE.sub("", code)

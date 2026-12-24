@@ -14,8 +14,7 @@ from dataclasses import dataclass, replace
 from typing import Iterator
 
 from . import store
-from .port_deps import _NAMED, _split_member
-from .port_meaning import parameters
+from .arguments import _NAMED, _split_member, parameters
 from .resolve import _MacroTable
 from .signatures import _ARGS, ChangedParams, Checker, FileCode, Mismatch, Misfit, Params, _called_name, _passed
 

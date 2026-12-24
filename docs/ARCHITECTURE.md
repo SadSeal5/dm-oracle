@@ -694,7 +694,7 @@ declares a type that may have no line of its own in any file. The row covers the
 type path in the first such proc header, in file order. It is written after
 dedupe (`_sync_implicit_types`), because only the whole index shows that no file
 declares the type, and it gives way as soon as one does. Without it, `new` on
-such a type stayed unresolved and `port` reported a missing owner. On
+such a type stayed unresolved. On
 PsychonautStation this adds 1,086 types, 310 of them declared by `ADMIN_VERB`
 bodies, and resolves the 33 `new` calls that were left.
 
@@ -750,8 +750,8 @@ a repo qualifier to stay meaningful. Instead each fork keeps its own index and
 `diff` loads `path → (kind, signature, body_hash)` for procs and types from
 both indexes and classifies each path as shared, only-left, only-right or
 changed. `body_hash` is the SHA-1 of the proc body computed by the parser, so
-whitespace-level edits count as changes; that is intentional for porting, where
-you want to see divergence, not a semantic diff. For a type, the body is its
+whitespace-level edits count as changes; that is intentional: the
+point is to see divergence, not a semantic diff. For a type, the body is its
 direct `var` declarations (including `parent_type`), so a changed default shows
 up as a changed type instead of an always-empty body.
 
@@ -763,89 +763,11 @@ the leftover `only_left`/`only_right` records by `(kind, body_hash)` and pairs
 them when the match is unique on both sides and the body spans at least three
 lines. The span guard matters: without it, every `return` proc in the tree
 shares a hash and the pairing would be arbitrary. A pair is moved out of the
-port-candidate lists, so a refactor shows up once instead of twice.
+only-left and only-right lists, so a refactor shows up once instead of twice.
 
 The same body in two places is not a rename, and the uniqueness requirement is
 what rejects it: two candidates on either side means the body is not
 distinctive enough to claim one.
-
-`port` answers a narrower question: what happens if I copy this symbol over?
-
-1. Look the symbol up in the source fork; if it is absent, stop.
-2. Look it up in the target fork and compare signature and body hash.
-3. If the path is absent, look for the same body under a different path. A
-   unique match is a rename: report the new path and continue with it, because
-   the symbol does not need to be ported at all.
-4. Check whether the owner type exists in the target at all — if not, the type
-   has to be ported first.
-5. Find call sites in the target that would dispatch to the ported proc.
-6. Collect what the symbol itself uses (`port_deps.py`) and look each callee up
-   in the target. Do the same for the signals it sends and registers: the
-   `#define` has to exist, and a registered signal needs a sender. Macros and
-   type paths are read from the source text (`dm_text.py` drops comments and
-   strings but keeps `[embedded code]`), because the index does not record where
-   they are used. Vars are read from the text as well, and each access chain
-   (`a.b.c`) is followed through the declared types. The body of a missing macro
-   is searched the same way, until no body names another one. Its parameters and
-   names joined with `##` do not count as uses. A macro counts as present only if
-   the ported code can see it: when the last directive for it in every defining
-   file is an `#undef`, it exists only for code that goes into one of those files
-   (the file of the same name, or one where the target keeps the symbol or its
-   type). A macro that some other file undefines still counts as present, because
-   that depends on the include order.
-   `port_files.py` checks the files. A string is a path when the source repository
-   has a file there, so text that only looks like one is not reported. A tgui
-   window is a string that names an interface file, in a proc that mentions
-   `datum/tgui` or in a var such as `tgui_id` or `ui_name`.
-7. For a callee the target does have, compare the arguments of each written call
-   with the target's parameter names and order. Comparing the two signatures
-   alone would report every added optional parameter.
-   `CALLBACK` and `INVOKE_ASYNC` arguments, `new` and `..()` count as written
-   calls. For an atom `new` is compared with `Initialize`, because `/atom/New`
-   hands the arguments on, unless the nearest `New` names more than the location.
-   An override that takes fewer parameters than its parent is given the parent's
-   for the rest: `..()` still passes every argument up.
-   `AddComponent` and `AddElement` hand their arguments to a proc of the type they
-   name. No call edge records that, so `_COMPONENT_CALLS` lists the proc that
-   reads them. `RemoveElement` is left out: most elements ignore its arguments.
-   Calls that do fit go through `port_meaning.py`, which looks for a value that
-   ends up in an unrelated parameter and for a changed default of an argument the
-   call leaves out. DM replaces a `null` argument with the default (checked with
-   BYOND 516), so an override without a default has the one of its parent proc.
-   Measured from June 2023 to December 2026 of the same fork, on every second
-   proc: 417 entries in 394 of 23,029 procs, from 52,880 calls. Of 36 argument notes picked at random and
-   read by hand, 30 were a real change and 6 a rename.
-8. For an override, compare its parameters with the nearest parent proc in the
-   target. Positions are matched through the upstream parent, so a parameter with
-   a name of its own is not a difference. Only parameters the body reads count.
-   `New`, `Initialize`, `Attach` and the like are left out: their arguments come
-   from the code that creates the type. For those a bare `..()` is checked in
-   step 7 instead.
-
-Step 6 does not compare path strings. It walks the target's own type tree the
-way dispatch would, so a proc that moved to a parent type is not missing, only
-different (`substituted_callees`). A callee on a type the target lacks is
-missing even when a base type has that proc, because a var of that type does not
-compile. The exception is an ancestor of the ported symbol, which dispatch on
-`src` passes through. Synthetic signal edges are left out, since sending a
-signal needs no listener. The reverse is reported: a registered signal that
-nothing in the target sends compiles and never fires. That is claimed only when
-the source index knows a sender, because a send through a var or an unknown
-macro is not recorded. Two checks hold on any repository: a repository ported
-onto itself reports nothing, and a proc that is identical in both forks should
-report nothing. On two PsychonautStation snapshots 16 months apart the first
-gives 0 procs, and the second 60 of 41,805. The ones looked at by hand were
-receivers whose declared type changed, and target files the parser could not read.
-
-Step 5 is the interesting one. Matching `callee_raw` by name alone is useless:
-every `turn_on()` in the tree matches. So the search is restricted to callers
-whose owner type is the symbol's owner or one of its descendants, using the
-`inherits` table to expand the family. That is the set of call sites that would
-actually resolve to the ported proc. After a rename both the name and the owner
-come from the target path, so the family is the new one. The family walk is
-cycle-safe, so its only bound is memory; the cap is 200,000 rather than the
-5,000 that used to truncate `/datum` (18,917 descendants), `/obj` (18,192) and
-`/obj/item` (11,639) on a large fork.
 
 ## 10. Change impact
 
@@ -950,7 +872,7 @@ cycle-safe, so its only bound is memory; the cap is 200,000 rather than the
 proc in the changed files with those the index has now. The old ones come from
 the old file (`--base-rev`) or from the removed lines. For a proc whose list
 changed it reads the arguments of every call that reaches it, with the same
-helpers as `port` (`port_deps._call_problems`), and reports those that fitted
+helpers in `arguments.py` (`_call_problems`), and reports those that fitted
 the old list and do not fit the new one. A call inside a hunk is skipped: its
 author had the new list in view. Overrides are compared with the definition they
 override, by position, and only a mismatch that the diff introduced is reported.
@@ -1071,8 +993,7 @@ those the comment gives another number than the code passes.
   `server.call_tool`.
 * Multi-repo tests build two in-memory indexes and assert the diff buckets,
   signature-only changes, rename pairing (and its trivial-body and
-  ambiguous-body guards), owner-type detection, type-scoped call sites, and
-  `port` following a rename to the target's new name and owner.
+  ambiguous-body guards).
 * CI tests feed a synthetic patch through the parser, assert hunk-to-symbol
   mapping (including deletion anchoring), transitive expansion with roots, both
   test-suggestion paths, and the deleted-file path end to end: index, remove the
@@ -1109,7 +1030,6 @@ those the comment gives another number than the code passes.
 * Cross-fork diff is path-based: a rename is only detected when the body is
   byte-identical and the pairing is unique; a rename *with* edits still appears
   as one missing plus one extra.
-* `port` copies nothing; it reports. Applying the patch is still manual.
 * `ci` maps hunks by line number, so the index must describe the new side of
   the diff. `stale_files` compares the SHA-1 of each changed file with the
   index and reports a mismatch (or a deleted file still indexed) instead of
