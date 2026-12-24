@@ -308,8 +308,11 @@ whose parameters do not fit the call the upstream body writes: a named argument
 the target does not know, a positional argument that lands on another parameter,
 or more arguments than the target takes. All of these compile, so the compiler
 does not catch them. A parameter that was only renamed is not reported for a
-positional argument, and calls through `arglist()`, `CALLBACK` and `new` are not
-checked.
+positional argument. The arguments a `CALLBACK` or `INVOKE_ASYNC` stores,
+`new /type(...)` and `..()` are checked the same way. A bare `..()` passes on
+the proc's own parameters, and `new` of an atom is compared with `Initialize`,
+or with `New` where that names more than the location. Calls through `arglist()`
+and a bare `new(...)` whose type is not declared on the same line are not checked.
 
 **Missing signals** are the signals the upstream body sends or registers that
 the target has no `#define` for, and the ones it registers that nothing in the

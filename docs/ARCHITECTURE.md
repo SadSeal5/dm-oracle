@@ -789,6 +789,11 @@ distinctive enough to claim one.
 7. For a callee the target does have, compare the arguments of each written call
    with the target's parameter names and order. Comparing the two signatures
    alone would report every added optional parameter.
+   `CALLBACK` and `INVOKE_ASYNC` arguments, `new` and `..()` count as written
+   calls. For an atom `new` is compared with `Initialize`, because `/atom/New`
+   hands the arguments on, unless the nearest `New` names more than the location.
+   An override that takes fewer parameters than its parent is given the parent's
+   for the rest: `..()` still passes every argument up.
 
 Step 6 does not compare path strings. It walks the target's own type tree the
 way dispatch would, so a proc that moved to a parent type is not missing, only

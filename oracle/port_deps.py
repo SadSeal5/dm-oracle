@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -177,10 +178,6 @@ class _Target:
                 return ENGINE
         return None
 
-    def is_open_ended(self, path: str) -> bool:
-        """Whether a proc reads arguments beyond its named parameters (``foo(a, ...)``)."""
-        return self._exists("symbols WHERE path = ? AND signature LIKE '%...%'", path)
-
     def expands(self, name: str) -> bool:
         """Whether a use of the source's macro *name* works here, as a macro or as a proc."""
         return self.has_define(name) or self.on_chain([*self.own_chain, "/"], name) is not None
@@ -269,29 +266,149 @@ def _params(conn: sqlite3.Connection, path: str) -> tuple[str, ...] | None:
 _NAMED = re.compile(r"\s*(\w+)\s*=(?!=)")
 
 
-def _call_problems(arguments: list[str], source: tuple[str, ...], target: tuple[str, ...], open_ended: bool) -> list[str]:
-    """Why a call written for *source* parameters does not fit *target* parameters.
+@dataclass(frozen=True)
+class _Signature:
+    own: tuple[str, ...]
+    # `own`, continued by the parameters its ancestors take beyond that. An
+    # override with a shorter list still hands every argument on in `..()`.
+    reachable: tuple[str, ...]
+    open_ended: bool
+
+
+def _signature(conn: sqlite3.Connection, path: str) -> _Signature | None:
+    """The parameters of the proc *path*, or None when they are not clear."""
+    member = _split_member(path)
+    own = _params(conn, path)
+    if member is None or own is None:
+        return None
+    reachable = own
+    open_ended = False
+    for ancestor in store.inheritance_chain(conn, member[0]):
+        prefix = "" if ancestor == "/" else ancestor
+        for segment in ("proc", "verb"):
+            row = conn.execute(
+                "SELECT path, MAX(signature LIKE '%...%') AS open FROM symbols WHERE path = ? GROUP BY path",
+                (f"{prefix}/{segment}/{member[1]}",),
+            ).fetchone()
+            if row is None:
+                continue
+            open_ended = open_ended or bool(row["open"]) and row["path"] == path
+            reachable += (_params(conn, row["path"]) or ())[len(reachable):]
+    return _Signature(own, reachable, open_ended)
+
+
+def _call_problems(arguments: list[str], source: _Signature, target: _Signature) -> list[str]:
+    """Why a call written for the *source* parameters does not fit the *target* ones.
 
     A parameter that only changed its name is not a problem for a positional
     argument. One that sits at another position is: the value lands elsewhere.
     """
     problems: list[str] = []
     positional = 0
+    before, after = source.reachable, target.reachable
     for argument in arguments:
         named = _NAMED.match(argument)
         if named:
             name = named.group(1)
-            if name in source and name not in target:
+            if name in source.own and name not in target.own:
                 problems.append(f"no parameter {name}")
             continue
-        if argument and positional < len(source) and positional < len(target):
-            meant, gets = source[positional], target[positional]
-            if meant != gets and (meant in target or gets in source):
+        if argument not in ("", "null") and positional < len(before) and positional < len(after):
+            meant, gets = before[positional], after[positional]
+            if meant != gets and (meant in after or gets in before):
                 problems.append(f"argument {positional + 1} is {gets}, was {meant}")
         positional += 1
-    if len(target) < positional <= len(source) and not open_ended:
-        problems.append(f"takes {len(target)} arguments, the call passes {positional}")
+    if len(after) < positional <= len(before) and not target.open_ended:
+        problems.append(f"takes {len(after)} arguments, the call passes {positional}")
     return problems
+
+
+def _constructor(conn: sqlite3.Connection, type_path: str) -> str | None:
+    """The proc that reads the arguments of ``new type_path(...)``.
+
+    That is ``New``. An atom's ``New`` seldom names more than the location, and
+    ``/atom/New`` hands the rest on to ``Initialize(mapload, ...)`` in SS13 code.
+    """
+    chain = store.inheritance_chain(conn, type_path)
+
+    def nearest(name: str) -> str | None:
+        for ancestor in chain:
+            path = f"{ancestor}/proc/{name}"
+            if conn.execute("SELECT 1 FROM symbols WHERE path = ? LIMIT 1", (path,)).fetchone():
+                return path
+        return None
+
+    new = nearest("New")
+    if "/atom" in chain and (new is None or len(_params(conn, new) or ()) <= 1):
+        return nearest("Initialize") or new
+    return new
+
+
+def _written_calls(
+    target: _Target,
+    source_conn: sqlite3.Connection,
+    symbols: list[tuple[query.SymbolHit, str]],
+    providers: dict[str, str | None],
+    path: str,
+    kind: str,
+) -> Iterator[tuple[str, str, list[str]]]:
+    """``(callee, the proc the target runs, arguments)`` for the calls in *symbols*.
+
+    Covers plain calls, ``..()``, ``new`` with a known type, and the arguments a
+    ``CALLBACK`` or ``INVOKE_ASYNC`` stores for its proc.
+    """
+    edges: dict[tuple[int, int, str, str], set[str]] = {}
+    for row in _references(source_conn, path, kind):
+        name = row["callee_raw"]
+        if name not in store.PARENT_CALLS:
+            name = name.rsplit("/", 1)[-1].rsplit(".", 1)[-1]
+        edges.setdefault((row["caller_id"], row["line"], name, row["kind"]), set()).add(row["callee_path"])
+
+    for hit, text in symbols:
+        for match in _CALL.finditer(text):
+            word, type_path = match.group(1), match.group(2)
+            close = _matching_paren(text, match.end() - 1)
+            if close is None:
+                continue
+            arguments = _split_args(text[match.end() - 1:close + 1])
+            if type_path or word == "new":
+                if type_path is None:
+                    declared = _TYPED_NEW.search(text, 0, match.start())
+                    type_path = declared and _declared_type(declared.group(1), declared.group(2))
+                if not type_path or not target.has_type(type_path):
+                    continue
+                callee, found = _constructor(source_conn, type_path), _constructor(target.conn, type_path)
+                if callee is None or found is None:
+                    continue
+                if callee == path or (kind == "type" and callee.startswith(f"{path}/proc/")):
+                    # Comes along with the port.
+                    continue
+                if arguments and callee.endswith("/Initialize"):
+                    # The location; `Initialize` gets `mapload` in its place.
+                    arguments[0] = ""
+            else:
+                edge_kind = "call"
+                if word in _CALLBACKS:
+                    reference = _PROC_REFERENCE.search(arguments[1]) if len(arguments) > 1 else None
+                    if reference is None:
+                        continue
+                    word, edge_kind, arguments = reference.group(1), "callback", arguments[2:]
+                line = hit.start_line + text.count("\n", 0, match.start())
+                callees = edges.get((hit.id, line, word, edge_kind))
+                # Two same-named calls on one line that reach different procs
+                # cannot be told apart.
+                if callees is None or len(callees) != 1:
+                    continue
+                (callee,) = callees
+                answer = providers.get(callee)
+                if answer is None:
+                    continue
+                found = answer
+                if word in store.PARENT_CALLS and not arguments:
+                    # A bare `..()` hands on the arguments of the proc itself.
+                    arguments = list(_params(source_conn, hit.path) or ())
+            if not any(argument.startswith("arglist(") for argument in arguments):
+                yield callee, found, arguments
 
 
 def _changed_callees(
@@ -303,44 +420,22 @@ def _changed_callees(
     kind: str,
 ) -> list[ChangedCallee]:
     """Callees that exist in the target but read the ported call's arguments differently."""
-    lines: dict[tuple[int, int, str], set[str]] = {}
-    for row in _references(source_conn, path, kind):
-        if row["kind"] == "call" and row["callee_raw"] not in store.PARENT_CALLS:
-            name = row["callee_raw"].rsplit("/", 1)[-1].rsplit(".", 1)[-1]
-            lines.setdefault((row["caller_id"], row["line"], name), set()).add(row["callee_path"])
-
-    signatures: dict[str, tuple[tuple[str, ...], tuple[str, ...], bool] | None] = {}
-    problems: dict[str, dict[str, None]] = {}
-    for hit, text in symbols:
-        for match in _CALL.finditer(text):
-            callees = lines.get((hit.id, hit.start_line + text.count("\n", 0, match.start()), match.group(1)))
-            # Two same-named calls on one line that reach different procs
-            # cannot be told apart.
-            if callees is None or len(callees) != 1:
-                continue
-            (callee,) = callees
-            found = providers.get(callee)
-            if found is None or _split_member(found) is None:
-                continue
-            if callee not in signatures:
-                before, after = _params(source_conn, callee), _params(target.conn, found)
-                signatures[callee] = None if before is None or after is None or before == after else (
-                    before, after, target.is_open_ended(found)
-                )
-            signature = signatures[callee]
-            close = _matching_paren(text, match.end() - 1) if signature else None
-            if signature is None or close is None:
-                continue
-            arguments = _split_args(text[match.end() - 1:close + 1])
-            if any(argument.startswith("arglist(") for argument in arguments):
-                continue
-            for problem in _call_problems(arguments, *signature):
-                problems.setdefault(callee, {})[problem] = None
+    signatures: dict[tuple[str, str], tuple[_Signature, _Signature] | None] = {}
+    problems: dict[tuple[str, str], dict[str, None]] = {}
+    for callee, found, arguments in _written_calls(target, source_conn, symbols, providers, path, kind):
+        key = (callee, found)
+        if key not in signatures:
+            before, after = _signature(source_conn, callee), _signature(target.conn, found)
+            signatures[key] = (before, after) if before and after else None
+        pair = signatures[key]
+        if pair is not None:
+            for problem in _call_problems(arguments, *pair):
+                problems.setdefault(key, {})[problem] = None
     out: list[ChangedCallee] = []
-    for callee, found_problems in problems.items():
-        signature, found = signatures[callee], providers[callee]
-        if signature is not None and found is not None:
-            out.append(ChangedCallee(callee, found, signature[0], signature[1], tuple(found_problems)))
+    for (callee, found), found_problems in problems.items():
+        pair = signatures[callee, found]
+        if pair is not None:
+            out.append(ChangedCallee(callee, found, pair[0].reachable, pair[1].reachable, tuple(found_problems)))
     return out
 
 
@@ -423,7 +518,12 @@ def _missing_signals(
     return out
 
 
-_CALL = re.compile(r"(?<!\w)([A-Za-z_]\w*)\s*\(")
+# `name(`, `..(`, `new(` or `new /type(`; the type path is the second group.
+_CALL = re.compile(r"(?<!\w)(?:(\.\.|[A-Za-z_]\w*)|new\s*((?:/\w+)+))\s*\(")
+# The declaration a bare `new(` takes its type from.
+_TYPED_NEW = re.compile(r"\b(var/(?:\w+/)+(\w+))\s*=\s*$")
+_CALLBACKS = frozenset({"CALLBACK", "INVOKE_ASYNC"})
+_PROC_REFERENCE = re.compile(r"\b(?:TYPE_|GLOBAL_)?PROC_REF\s*\((?:[^(),]+,)?\s*(\w+)\s*\)")
 _WORD = re.compile(r"[A-Za-z_]\w*")
 # An absolute path literal, not the division in `a/b` or the tail of `foo()/2`.
 _PATH_LITERAL = re.compile(r"(?<![\w/.)\]])((?:/[A-Za-z_]\w*)+)")
