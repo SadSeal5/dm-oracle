@@ -33,6 +33,7 @@ from .parser import (
     MACRO_BODY_FLAG, MACRO_BODY_PREFIX, ParsedFile, ParsedSymbol, _blank_block_comments, parse_source,
 )
 from .resolve import MacroProcs
+from .signatures import ChangedParams, Checker, params_by_proc
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _DIFF_GIT = re.compile(r"^diff --git a/(.+?) b/(.+)$")
@@ -166,6 +167,8 @@ class CIReport:
     changed: list[query.SymbolHit] = field(default_factory=list)
     removed: list[RemovedSymbol] = field(default_factory=list)
     unmapped: list[Unmapped] = field(default_factory=list)
+    # Procs whose parameters changed while some calls or overrides kept the old ones.
+    parameters: list[ChangedParams] = field(default_factory=list)
     affected: dict[str, Affected] = field(default_factory=dict)
     tests: list[TestSuggestion] = field(default_factory=list)
     # Limits that cut the analysis short. Reported, never silent.
@@ -233,6 +236,7 @@ class CIReport:
                 for symbol in self.removed
             ],
             "unmapped": [item.to_dict() for item in self.unmapped],
+            "parameters": [item.to_dict() for item in self.parameters],
             "affected": [
                 {
                     "path": item.symbol.path,
@@ -875,6 +879,44 @@ def removed_symbols(
             conn, symbol, family=families.get(owner, set())
         )
     return removed
+
+
+def changed_params(
+    conn: sqlite3.Connection,
+    root: Path,
+    diffs: list[FileDiff],
+    old_sources: dict[str, str] | None = None,
+) -> list[ChangedParams]:
+    """Procs whose parameters changed, with the calls and overrides that did not follow.
+
+    Without *old_sources* the old parameters come from the removed lines, so
+    only a header with its whole path on one line is seen.
+    """
+    sources = old_sources or {}
+    defines = _index_defines(conn)
+    before: dict[str, tuple[str, ...]] = {}
+    touched: dict[str, list[tuple[int, int]]] = {}
+    for file_diff in diffs:
+        if file_diff.deleted:
+            continue
+        # A pure deletion sits between two lines, so only a call around it is touched.
+        touched.setdefault(file_diff.path, []).extend(
+            hunk.new_range if hunk.new_count > 0 else (hunk.new_start + 1, hunk.new_start)
+            for hunk in file_diff.hunks
+        )
+        text = sources.get(file_diff.path)
+        if text is None:
+            text = "\n".join(
+                line
+                for hunk in file_diff.hunks
+                for line in hunk.removed
+                if line.startswith("/") and "(" in line
+            )
+        if text.strip():
+            old_path = file_diff.old_path or file_diff.path
+            parsed = parse_source(text.encode("utf-8"), old_path, defines)
+            before.update(params_by_proc(parsed.params))
+    return Checker(conn, root, before, touched).run()
 
 
 def _materialized(parsed: ParsedFile, macro_procs: MacroProcs | None) -> list[ParsedSymbol]:
@@ -1810,6 +1852,7 @@ def analyze_diff(
         changed=changed,
         removed=removed,
         unmapped=unmapped,
+        parameters=changed_params(conn, root, diffs, old_sources),
         affected=shown,
         tests=tests,
         notes=notes,

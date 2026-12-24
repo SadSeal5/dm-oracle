@@ -756,6 +756,11 @@ def ci(
         "--fail-on-unmapped",
         help="Exit with status 1 when changed code belongs to no indexed symbol.",
     ),
+    fail_on_params: bool = typer.Option(
+        False,
+        "--fail-on-params",
+        help="Exit with status 1 when a call or override still fits a proc's old parameters.",
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
 ) -> None:
     """List what a diff affects and which unit tests to run."""
@@ -830,7 +835,9 @@ def ci(
             sink.print(f"[yellow]incomplete:[/] {escape(note)}")
 
     failed = bool(
-        (fail_on_affected and report.affected_total) or (fail_on_unmapped and report.unmapped)
+        (fail_on_affected and report.affected_total)
+        or (fail_on_unmapped and report.unmapped)
+        or (fail_on_params and report.parameters)
     )
     if as_json:
         console.print_json(json.dumps(report.to_dict()))
@@ -914,6 +921,32 @@ def ci(
                 f"[yellow]not analysed:[/] {unknown:,} of these belong to no indexed symbol and "
                 "declare no name to look for, so what they affect is unknown"
             )
+
+    left_behind = [
+        (item, kind, place)
+        for item in report.parameters
+        for kind, places in (("call in", item.calls), ("override", item.overrides))
+        for place in places
+    ]
+    if left_behind:
+        table = Table(title="old parameters still in use", header_style="bold")
+        table.add_column("proc", overflow="fold")
+        table.add_column("used by", overflow="fold")
+        table.add_column("where", style="dim", overflow="fold")
+        table.add_column("problem", overflow="fold")
+        for item, kind, place in left_behind[:15]:
+            problems = "; ".join(place.problems[:3])
+            if len(place.problems) > 3:
+                problems += f"; {len(place.problems) - 3} more"
+            table.add_row(
+                f"[cyan]{escape(item.path)}[/]",
+                escape(f"{kind} {place.path or 'a var or macro'}"),
+                escape(f"{place.file}:{place.line}"),
+                f"[red]{escape(problems)}[/]",
+            )
+        console.print(table)
+        if len(left_behind) > 15:
+            console.print(f"[dim]… {len(left_behind) - 15:,} more (use --json)[/]")
 
     if ordered:
         table = Table(title="affected downstream", header_style="bold")
