@@ -304,6 +304,11 @@ unknown names are not reported, and neither are the listeners of a signal the
 body sends. `--json` returns both lists in full, as `missing_callees` and
 `substituted_callees`.
 
+**Missing signals** are the signals the upstream body sends or registers that
+the target has no `#define` for, and the ones it registers that nothing in the
+target sends. The second kind compiles and then never fires, so the report names
+the upstream procs that send it (`missing_signals` in `--json`).
+
 When the exact path is gone but the body survives elsewhere, `port` reports
 `renamed` with the new path instead of `missing`, and searches call sites under
 the new name and owner. The same uniqueness rule as `diff` applies: one

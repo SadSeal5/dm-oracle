@@ -617,6 +617,21 @@ def port(
             console.print(f"    {escape(path)}")
         if len(report.missing_callees) > len(shown):
             console.print(f"    [dim]… {len(report.missing_callees) - len(shown)} more (use --json)[/]")
+    if report.missing_signals:
+        shown_signals = report.missing_signals[:20]
+        console.print(
+            f"  [yellow]missing signals[/] {len(report.missing_signals)} not working in {report.target_name} yet:"
+        )
+        for signal in shown_signals:
+            notes = [] if signal.defined else ["no #define"]
+            if signal.senders:
+                more = f" and {len(signal.senders) - 1} more" if len(signal.senders) > 1 else ""
+                notes.append(f"never sent, upstream sends it from {signal.senders[0]}{more}")
+            console.print(f"    {escape(signal.name)}: {escape('; '.join(notes))}")
+        if len(report.missing_signals) > len(shown_signals):
+            console.print(
+                f"    [dim]… {len(report.missing_signals) - len(shown_signals)} more (use --json)[/]"
+            )
     if report.substituted_callees:
         shown_pairs = report.substituted_callees[:10]
         console.print(

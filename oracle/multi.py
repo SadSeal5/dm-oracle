@@ -96,6 +96,8 @@ class PortReport:
     # answers from elsewhere, usually a parent type. The call compiles, and it
     # may run different code than upstream.
     substituted_callees: list[tuple[str, str]] = field(default_factory=list)
+    # Signals the source symbol uses that the target does not define or never sends.
+    missing_signals: list[port_deps.MissingSignal] = field(default_factory=list)
     source_members: int = 0
     target_members: int = 0
 
@@ -131,6 +133,16 @@ class PortReport:
             "missing_callees": list(self.missing_callees),
             "substituted_callees": [
                 {"callee": callee, "target": found} for callee, found in self.substituted_callees
+            ],
+            "missing_signals": [
+                {
+                    "signal": signal.name,
+                    "defined": signal.defined,
+                    "sends": signal.sends,
+                    "registers": signal.registers,
+                    "senders": list(signal.senders),
+                }
+                for signal in self.missing_signals
             ],
             "source_code": self.source_code if include_source else "",
         }
@@ -499,6 +511,9 @@ def port(
     needs = port_deps.dependencies(target_conn, source_conn, source_record.path, source_record.kind)
     report.missing_callees = needs.missing
     report.substituted_callees = needs.substituted
+    report.missing_signals = port_deps.missing_signals(
+        target_conn, source_conn, source_record.path, source_record.kind
+    )
 
     if source_record.kind == "type":
         report.source_members = _member_count(source_conn, source_record.path)
