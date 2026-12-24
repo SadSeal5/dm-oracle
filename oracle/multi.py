@@ -173,7 +173,10 @@ class PortReport:
                 for signal in self.missing_signals
             ],
             "missing_defines": [
-                {"name": define.name, "file": define.file, "line": define.line, "used_by": define.used_by}
+                {
+                    "name": define.name, "file": define.file, "line": define.line, "used_by": define.used_by,
+                    "only_in": define.only_in,
+                }
                 for define in self.missing_defines
             ],
             "missing_types": list(self.missing_types),
@@ -543,7 +546,7 @@ def port(
     if source_hit is not None:
         report.source_callees = query.callees(source_conn, source_hit.id, limit=100)
     needs = port_deps.dependencies(
-        target_conn, source_conn, source_root, source_record.path, source_record.kind
+        target_conn, target_root, source_conn, source_root, source_record.path, source_record.kind
     )
     report.missing_callees = needs.callees
     report.substituted_callees = needs.substituted
