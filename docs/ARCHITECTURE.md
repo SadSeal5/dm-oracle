@@ -772,6 +772,9 @@ distinctive enough to claim one.
    strings but keeps `[embedded code]`), because the index does not record where
    they are used. Vars are read from the text as well, and each access chain
    (`a.b.c`) is followed through the declared types.
+7. For a callee the target does have, compare the arguments of each written call
+   with the target's parameter names and order. Comparing the two signatures
+   alone would report every added optional parameter.
 
 Step 6 does not compare path strings. It walks the target's own type tree the
 way dispatch would, so a proc that moved to a parent type is not missing, only

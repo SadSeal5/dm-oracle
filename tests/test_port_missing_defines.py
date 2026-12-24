@@ -156,11 +156,11 @@ def test_the_text_output_lists_defines_and_types(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("text", "code"),
     [
-        ('a("x // y [b("in [c[1]]")] z") // d\ne', "a( b( c[1]  )  ) \ne"),
-        ('{"many\n [f()] "quoted"\n"} + g()', "\n f() \n  + g()"),
+        ('a("x // y [b("in [c[1]]")] z") // d\ne', "a( b( c[1]  \"\")  \"\") \ne"),
+        ('{"many\n [f()] "quoted"\n"} + g()', "\n f() \n \"\" + g()"),
         ("a /* b /* c */ d\n */ e", "a \n e"),
-        ("icon('a//b.dmi')", "icon( )"),
-        (r'"it is \"q\" \[n]" + a', "  + a"),
+        ("icon('a//b.dmi')", 'icon( "")'),
+        (r'"it is \"q\" \[n]" + a', ' "" + a'),
         ('"never closed\nb()', "\nb()"),
     ],
     ids=["nested embeds", "document string", "nested comment", "resource", "escapes", "unbalanced quote"],

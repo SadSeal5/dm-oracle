@@ -96,6 +96,8 @@ class PortReport:
     # answers from elsewhere, usually a parent type. The call compiles, and it
     # may run different code than upstream.
     substituted_callees: list[tuple[str, str]] = field(default_factory=list)
+    # Callees that exist here but read the ported call's arguments differently.
+    changed_callees: list[port_deps.ChangedCallee] = field(default_factory=list)
     # Signals the source symbol uses that the target does not define or never sends.
     missing_signals: list[port_deps.MissingSignal] = field(default_factory=list)
     # Macros, types and vars it uses that the target does not have either.
@@ -137,6 +139,16 @@ class PortReport:
             "missing_callees": list(self.missing_callees),
             "substituted_callees": [
                 {"callee": callee, "target": found} for callee, found in self.substituted_callees
+            ],
+            "changed_callees": [
+                {
+                    "callee": callee.path,
+                    "target": callee.target,
+                    "source_params": list(callee.source_params),
+                    "target_params": list(callee.target_params),
+                    "problems": list(callee.problems),
+                }
+                for callee in self.changed_callees
             ],
             "missing_signals": [
                 {
@@ -523,6 +535,7 @@ def port(
     )
     report.missing_callees = needs.callees
     report.substituted_callees = needs.substituted
+    report.changed_callees = needs.changed
     report.missing_signals = needs.signals
     report.missing_defines = needs.defines
     report.missing_types = needs.types

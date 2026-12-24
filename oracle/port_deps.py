@@ -16,7 +16,14 @@ from pathlib import Path
 
 from . import query, store
 from .dm_text import code_only, without_directives
-from .resolve import BUILTIN_TYPE_PROCS, BUILTIN_TYPES, ENGINE_PARENT_PROCS, _declared_type
+from .parser import _split_args
+from .resolve import (
+    BUILTIN_TYPE_PROCS,
+    BUILTIN_TYPES,
+    ENGINE_PARENT_PROCS,
+    _declared_type,
+    _matching_paren,
+)
 
 # Resolutions that picked a proc by its name alone. The receiver's type is not
 # known, so such a callee is missing only when the target has no proc of that
@@ -55,6 +62,17 @@ class MissingDefine:
     line: int
 
 
+@dataclass(frozen=True)
+class ChangedCallee:
+    """A callee the target has, with parameters that do not fit the source's call."""
+
+    path: str
+    target: str
+    source_params: tuple[str, ...]
+    target_params: tuple[str, ...]
+    problems: tuple[str, ...]
+
+
 @dataclass
 class Dependencies:
     # Procs, verbs and handlers the target cannot provide, in first-use order.
@@ -62,6 +80,7 @@ class Dependencies:
     # (callee path, what the target runs instead): the call compiles, but the
     # definition the source reaches does not exist in the target.
     substituted: list[tuple[str, str]] = field(default_factory=list)
+    changed: list[ChangedCallee] = field(default_factory=list)
     signals: list[MissingSignal] = field(default_factory=list)
     # Macros other than the signals above.
     defines: list[MissingDefine] = field(default_factory=list)
@@ -96,7 +115,8 @@ def _references(conn: sqlite3.Connection, path: str, kind: str) -> list[sqlite3.
     """
     return conn.execute(
         f"""
-        SELECT s.path AS caller_path, c.callee_raw, c.callee_path, c.resolution, c.kind
+        SELECT s.id AS caller_id, s.path AS caller_path,
+               c.callee_raw, c.callee_path, c.resolution, c.kind, c.line
         FROM symbols s
         JOIN files f ON f.id = s.file_id
         JOIN calls c ON c.caller_symbol_id = s.id
@@ -157,6 +177,10 @@ class _Target:
                 return ENGINE
         return None
 
+    def is_open_ended(self, path: str) -> bool:
+        """Whether a proc reads arguments beyond its named parameters (``foo(a, ...)``)."""
+        return self._exists("symbols WHERE path = ? AND signature LIKE '%...%'", path)
+
     def expands(self, name: str) -> bool:
         """Whether a use of the source's macro *name* works here, as a macro or as a proc."""
         return self.has_define(name) or self.on_chain([*self.own_chain, "/"], name) is not None
@@ -194,13 +218,13 @@ class _Target:
         return found
 
 
-def _missing_callees(
+def _providers(
     target: _Target,
     source_conn: sqlite3.Connection,
     path: str,
     kind: str,
-) -> tuple[list[str], list[tuple[str, str]]]:
-    """Callees the target lacks, and those it answers with another definition.
+) -> dict[str, str | None]:
+    """What the target runs for each callee, None when it has no answer.
 
     Only references the source index resolved to a definition of its own are
     checked, so engine procs and unknown names never appear. The symbol itself,
@@ -223,9 +247,101 @@ def _missing_callees(
         found = target.provider(row)
         if callee not in providers or found is None:
             providers[callee] = found
-    missing = [callee for callee, found in providers.items() if found is None]
-    substituted = [(callee, found) for callee, found in providers.items() if found and found != callee]
-    return missing, substituted
+    return providers
+
+
+def _params(conn: sqlite3.Connection, path: str) -> tuple[str, ...] | None:
+    """Parameter names of the proc *path*, or None when its declarations disagree."""
+    lists: dict[int, list[str]] = {}
+    for row in conn.execute(
+        "SELECT file_id, name, position FROM params WHERE proc_path = ? ORDER BY file_id, position, id", (path,)
+    ):
+        names = lists.setdefault(row["file_id"], [])
+        if row["position"] != len(names) + 1:
+            return None
+        names.append(row["name"])
+    distinct = {tuple(names) for names in lists.values()}
+    if len(distinct) > 1:
+        return None
+    return distinct.pop() if distinct else ()
+
+
+_NAMED = re.compile(r"\s*(\w+)\s*=(?!=)")
+
+
+def _call_problems(arguments: list[str], source: tuple[str, ...], target: tuple[str, ...], open_ended: bool) -> list[str]:
+    """Why a call written for *source* parameters does not fit *target* parameters.
+
+    A parameter that only changed its name is not a problem for a positional
+    argument. One that sits at another position is: the value lands elsewhere.
+    """
+    problems: list[str] = []
+    positional = 0
+    for argument in arguments:
+        named = _NAMED.match(argument)
+        if named:
+            name = named.group(1)
+            if name in source and name not in target:
+                problems.append(f"no parameter {name}")
+            continue
+        if argument and positional < len(source) and positional < len(target):
+            meant, gets = source[positional], target[positional]
+            if meant != gets and (meant in target or gets in source):
+                problems.append(f"argument {positional + 1} is {gets}, was {meant}")
+        positional += 1
+    if len(target) < positional <= len(source) and not open_ended:
+        problems.append(f"takes {len(target)} arguments, the call passes {positional}")
+    return problems
+
+
+def _changed_callees(
+    target: _Target,
+    source_conn: sqlite3.Connection,
+    symbols: list[tuple[query.SymbolHit, str]],
+    providers: dict[str, str | None],
+    path: str,
+    kind: str,
+) -> list[ChangedCallee]:
+    """Callees that exist in the target but read the ported call's arguments differently."""
+    lines: dict[tuple[int, int, str], set[str]] = {}
+    for row in _references(source_conn, path, kind):
+        if row["kind"] == "call" and row["callee_raw"] not in store.PARENT_CALLS:
+            name = row["callee_raw"].rsplit("/", 1)[-1].rsplit(".", 1)[-1]
+            lines.setdefault((row["caller_id"], row["line"], name), set()).add(row["callee_path"])
+
+    signatures: dict[str, tuple[tuple[str, ...], tuple[str, ...], bool] | None] = {}
+    problems: dict[str, dict[str, None]] = {}
+    for hit, text in symbols:
+        for match in _CALL.finditer(text):
+            callees = lines.get((hit.id, hit.start_line + text.count("\n", 0, match.start()), match.group(1)))
+            # Two same-named calls on one line that reach different procs
+            # cannot be told apart.
+            if callees is None or len(callees) != 1:
+                continue
+            (callee,) = callees
+            found = providers.get(callee)
+            if found is None or _split_member(found) is None:
+                continue
+            if callee not in signatures:
+                before, after = _params(source_conn, callee), _params(target.conn, found)
+                signatures[callee] = None if before is None or after is None or before == after else (
+                    before, after, target.is_open_ended(found)
+                )
+            signature = signatures[callee]
+            close = _matching_paren(text, match.end() - 1) if signature else None
+            if signature is None or close is None:
+                continue
+            arguments = _split_args(text[match.end() - 1:close + 1])
+            if any(argument.startswith("arglist(") for argument in arguments):
+                continue
+            for problem in _call_problems(arguments, *signature):
+                problems.setdefault(callee, {})[problem] = None
+    out: list[ChangedCallee] = []
+    for callee, found_problems in problems.items():
+        signature, found = signatures[callee], providers[callee]
+        if signature is not None and found is not None:
+            out.append(ChangedCallee(callee, found, signature[0], signature[1], tuple(found_problems)))
+    return out
 
 
 def _signal_spellings(conn: sqlite3.Connection, name: str) -> list[str]:
@@ -307,6 +423,7 @@ def _missing_signals(
     return out
 
 
+_CALL = re.compile(r"(?<!\w)([A-Za-z_]\w*)\s*\(")
 _WORD = re.compile(r"[A-Za-z_]\w*")
 # An absolute path literal, not the division in `a/b` or the tail of `foo()/2`.
 _PATH_LITERAL = re.compile(r"(?<![\w/.)\]])((?:/[A-Za-z_]\w*)+)")
@@ -536,12 +653,13 @@ def dependencies(
     symbols = _source_code(source_conn, source_root, path, kind)
     code = "\n".join(text for _hit, text in symbols)
 
-    callees, substituted = _missing_callees(target, source_conn, path, kind)
+    providers = _providers(target, source_conn, path, kind)
     signals = _missing_signals(target_conn, source_conn, path, kind)
     undefined = {signal.define for signal in signals if not signal.defined}
     return Dependencies(
-        callees=callees,
-        substituted=substituted,
+        callees=[callee for callee, found in providers.items() if found is None],
+        substituted=[(callee, found) for callee, found in providers.items() if found and found != callee],
+        changed=_changed_callees(target, source_conn, symbols, providers, path, kind),
         signals=signals,
         defines=_missing_defines(target, source_conn, code, undefined),
         types=_missing_types(target, source, source_conn, code, path, kind),
