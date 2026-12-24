@@ -774,8 +774,11 @@ _DEFINED_HERE = re.compile(r"^\s*#\s*define\s+(\w+)", re.M)
 
 
 def _source_code(conn: sqlite3.Connection, root: Path, path: str, kind: str) -> list[tuple[query.SymbolHit, str]]:
-    """Each symbol that comes with the port, and its code without comments and string contents."""
-    condition = "path = ? OR parent = ?" if kind == "type" else "path = ?"
+    """Each symbol that comes with the port, and its code without comments and string contents.
+
+    A type brings its members. Its subtypes are separate types, although they name it as parent too.
+    """
+    condition = "path = ? OR (parent = ? AND kind != 'type')" if kind == "type" else "path = ?"
     ids = conn.execute(
         f"SELECT id FROM symbols WHERE {condition} ORDER BY file_id, start_line, id",
         (path, path) if kind == "type" else (path,),
