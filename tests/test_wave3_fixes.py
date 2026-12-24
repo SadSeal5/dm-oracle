@@ -723,6 +723,16 @@ def test_mcp_port_ci_and_search_contracts(
     )
     port_payload = json.loads(res_port.content[0].text)
     assert port_payload["status"] == "missing"
+    assert "chain" not in port_payload
+
+    # 3. The full chain, on request
+    res_chain = asyncio.run(
+        server.call_tool(
+            "oracle_port",
+            {"symbol_path": "/datum/proc/upstream_only", "source_root": str(source), "chain": True},
+        )
+    )
+    assert json.loads(res_chain.content[0].text)["chain"]["not_followed"] == 0
     assert "return 7" in port_payload["source_code"]
 
     # 3. oracle_ci base_rev, stale_files, include_synthetic, unknown base_rev

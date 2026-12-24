@@ -289,6 +289,7 @@ oracle -r <repo> diff /path/to/other-fork                 # port candidates
 oracle -r <repo> diff /path/to/other-fork --only changed  # diverged definitions
 oracle -r <repo> diff /path/to/other-fork --kind proc --limit 100
 oracle -r <repo> port /obj/item/proc/some_proc --from /path/to/other-fork
+oracle -r <repo> port /datum/antagonist/some_feature --from /path/to/other-fork --chain
 ```
 
 `diff` compares canonical paths and answers four questions at once: symbols
@@ -373,6 +374,19 @@ windows** (`tgui_windows`) are the interfaces the code opens that the target lac
 or has with other content (`differs`). Neither is checked when the target checkout
 has no such folder. Icon states inside a file both repositories have, and the
 components a window imports, are not checked.
+
+**The full chain** (`--chain`, `chain` in `--json`): the lists above name what the
+symbol itself uses. A piece copied from there needs pieces of its own, so
+`--chain` goes on until nothing is missing and lists everything by upstream
+file, with the files the target does not have marked. The rest of the report
+stays the same. The search stops at a piece the target has under another name and
+lists the pair instead: `adjust_fire_loss` where the target has `adjustFireLoss`,
+or `/obj/item/organ/stomach` where it has `/obj/item/organ/internal/stomach`. A var
+or proc that subtypes in the target already declare is listed as well, because DM
+does not accept both declarations. Only what is missing is followed, so changed
+parameters inside the chain need a `port` of that piece. A large feature may need
+hundreds of pieces from a fork that is years apart; `--chain-limit` (300) caps how
+many are searched, and the report says how many were left.
 
 When the exact path is gone but the body survives elsewhere, `port` reports
 `renamed` with the new path instead of `missing`, and searches call sites under
@@ -632,6 +646,7 @@ oracle/
   query.py       find / search / hybrid search / callers / impact / overrides
   embed.py       model2vec embeddings, cosine scan, weighted RRF fusion
   multi.py       cross-fork diff and port reports
+  port_chain.py  everything a port needs in turn (`port --chain`)
   signatures.py  call arguments against proc parameters, for `ci`
   signal_info.py one signal: definition, senders, handlers
   ci.py          diff → changed symbols → impact → test suggestions

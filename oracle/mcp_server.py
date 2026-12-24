@@ -30,7 +30,7 @@ from mcp.server.mcpserver import MCPServer
 from . import __version__
 from . import ci as ci_mod
 from . import context as context_mod
-from . import embed, indexer, multi, query, signal_info, store, untrusted
+from . import embed, indexer, multi, port_chain, query, signal_info, store, untrusted
 from .config import RepoPaths
 
 
@@ -368,13 +368,17 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
             "(missing_signals), icons and sounds (missing_files), tgui interfaces (tgui_windows)? Procs defined elsewhere here are in "
             "substituted_callees, and procs whose parameters do not fit the call in changed_callees. "
             "suspect_callees fit the call but may mean something else here (hints to check). "
-            "changed_parents lists overrides whose parent proc takes other parameters here."
+            "changed_parents lists overrides whose parent proc takes other parameters here. "
+            "With chain=true, `chain` lists everything the missing pieces need in turn, by "
+            "source file; pieces the target has under another name are in its `renamed`. "
+            "That can be long for a large feature."
         )
     )
     def oracle_port(
         symbol_path: str,
         source_root: str,
         include_source: bool = False,
+        chain: bool = False,
     ) -> str:
         try:
             source_paths = RepoPaths.discover(source_root)
@@ -404,11 +408,13 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
                     symbol_path,
                     source_name=source_paths.root.name,
                     target_name=Path(root).name,
+                    chain_limit=port_chain.DEFAULT_LIMIT if chain else 0,
                 )
             finally:
                 source_conn.close()
 
-        return json.dumps(report.to_dict(include_source=include_source), indent=2)
+        # A chain has hundreds of short entries, and indentation doubles their size.
+        return json.dumps(report.to_dict(include_source=include_source), indent=None if chain else 2)
 
     @_tool(
         description=(

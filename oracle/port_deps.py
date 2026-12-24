@@ -201,6 +201,22 @@ class _Macros:
         return row["path"] if row is not None else ""
 
 
+def exists(conn: sqlite3.Connection, sql: str, *args: str) -> bool:
+    """Whether ``FROM`` *sql* has a row."""
+    return conn.execute(f"SELECT 1 FROM {sql} LIMIT 1", args).fetchone() is not None
+
+
+def has_type(conn: sqlite3.Connection, path: str) -> bool:
+    """Whether *path* is a type in the index, also one that only its members declare."""
+    return (
+        path == "/"
+        or path in BUILTIN_TYPES
+        or path in store.BUILTIN_PARENTS
+        or path == "/datum"
+        or exists(conn, "symbols WHERE path = ? OR parent = ?", path, path)
+    )
+
+
 class _Target:
     """Lookups in the target index, with the symbol about to be ported in mind."""
 
@@ -217,17 +233,10 @@ class _Target:
         self.source_chain = store.inheritance_chain(source_conn, owner)
 
     def _exists(self, sql: str, *args: str) -> bool:
-        return self.conn.execute(f"SELECT 1 FROM {sql} LIMIT 1", args).fetchone() is not None
+        return exists(self.conn, sql, *args)
 
     def has_type(self, path: str) -> bool:
-        """Whether *path* is a type here, also one that only its members declare."""
-        return (
-            path == "/"
-            or path in BUILTIN_TYPES
-            or path in store.BUILTIN_PARENTS
-            or path == "/datum"
-            or self._exists("symbols WHERE path = ? OR parent = ?", path, path)
-        )
+        return has_type(self.conn, path)
 
     def has_proc_named(self, name: str) -> bool:
         return self._exists("symbols WHERE name = ? AND kind IN ('proc', 'verb')", name)
@@ -1153,4 +1162,25 @@ def dependencies(
         vars=_missing_vars(target, source_conn, symbols, macro_code, path, kind),
         files=port_files.missing_files(source_root, target_root, raw),
         windows=port_files.windows(source_root, target_root, raw),
+    )
+
+
+def text_dependencies(
+    target_conn: sqlite3.Connection,
+    target_root: Path,
+    source_conn: sqlite3.Connection,
+    source_root: Path,
+    code: str,
+    file: str,
+) -> Dependencies:
+    """What a piece of *code* outside any proc uses: the first value of a var or a global."""
+    target = _Target(target_conn, source_conn, "/", _Macros(target_conn, target_root, {file}))
+    source = _Target(source_conn, source_conn, "/", _Macros(source_conn, source_root, {file}))
+    defines, macro_code = _missing_defines(target, source, code, set())
+    code = f"{code}\n{macro_code}"
+    return Dependencies(
+        callees=_missing_macro_callees(target, source, code),
+        defines=defines,
+        types=_missing_types(target, source, source_conn, code, "", "proc"),
+        vars=_missing_vars(target, source_conn, [], code, "", "proc"),
     )

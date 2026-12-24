@@ -19,7 +19,7 @@ from . import context as context_mod
 from . import embed as embed_mod
 from . import eval as eval_mod
 from . import multi
-from . import query, store
+from . import port_chain, query, store
 from .config import RepoPaths
 from .indexer import print_report, run_index
 
@@ -535,6 +535,56 @@ def diff(
             console.print(f"[dim]… {len(report.renamed) - limit:,} more (use --limit)[/]")
 
 
+def _print_chain(report: multi.PortReport, chain: port_chain.Chain) -> None:
+    """The full chain by source file, because that is how it gets copied."""
+    files = chain.by_file()
+    if not files:
+        console.print("  [green]full chain[/] nothing is missing")
+    else:
+        new = sum(file not in report.chain_target_files for file, _pieces in files)
+        console.print(
+            f"  [yellow]full chain[/] {len(chain.pieces)} missing piece(s) from {len(files)} "
+            f"{report.source_name} file(s), {new} of them not in {report.target_name}:"
+        )
+    for file, pieces in files:
+        note = "" if file in report.chain_target_files else " [cyan](new file)[/]"
+        console.print(f"    [bold]{escape(file or 'unknown file')}[/]{note}")
+        names = ", ".join(piece.name for piece in pieces[:6])
+        more = f" [dim]… {len(pieces) - 6} more (use --json)[/]" if len(pieces) > 6 else ""
+        console.print(f"      {escape(names)}{more}")
+    if chain.not_followed:
+        console.print(
+            f"    [red]cut off:[/] {chain.not_followed} of these were not searched any further, "
+            "raise --chain-limit to go on"
+        )
+    clashes = [piece for piece in chain.pieces if piece.also_in]
+    file_lines = [file.path for file in chain.files]
+    for heading, lines in (
+        (
+            f"other name here[/] {len(chain.renamed)} not followed, use the name {report.target_name} has",
+            [f"{item.name} → {item.here}" for item in chain.renamed],
+        ),
+        (
+            f"declared below[/] {len(clashes)} that subtypes in {report.target_name} declare too, "
+            "DM allows only one",
+            [
+                f"{piece.name}: {piece.also_in[0]}"
+                + (f" and {len(piece.also_in) - 1} more" if len(piece.also_in) > 1 else "")
+                for piece in clashes
+            ],
+        ),
+        (f"files of the chain[/] {len(file_lines)} not in {report.target_name}", file_lines),
+        (f"tgui windows of the chain[/] {len(chain.windows)}", [window.name for window in chain.windows]),
+    ):
+        if not lines:
+            continue
+        console.print(f"  [yellow]{heading}:")
+        for line in lines[:20]:
+            console.print(f"    {escape(line)}")
+        if len(lines) > 20:
+            console.print(f"    [dim]… {len(lines) - 20} more (use --json)[/]")
+
+
 @app.command()
 def port(
     ctx: typer.Context,
@@ -548,6 +598,12 @@ def port(
         help="Indexed repository to port from.",
     ),
     show_source: bool = typer.Option(True, "--source/--no-source", help="Print the source."),
+    chain: bool = typer.Option(
+        False, "--chain", help="Also list what the missing pieces need in turn, by source file."
+    ),
+    chain_limit: int = typer.Option(
+        port_chain.DEFAULT_LIMIT, "--chain-limit", min=1, help="Missing pieces that --chain searches at most."
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
 ) -> None:
     """Inspect what porting a symbol from another fork involves."""
@@ -562,6 +618,7 @@ def port(
         symbol,
         source_name=source_paths.root.name,
         target_name=paths.root.name,
+        chain_limit=chain_limit if chain else 0,
     )
 
     if as_json:
@@ -702,6 +759,8 @@ def port(
             console.print(
                 f"    [dim]… {len(report.substituted_callees) - len(shown_pairs)} more (use --json)[/]"
             )
+    if report.chain is not None:
+        _print_chain(report, report.chain)
 
     if report.target_callers:
         table = Table(

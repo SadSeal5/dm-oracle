@@ -837,6 +837,24 @@ report nothing. On two PsychonautStation snapshots 16 months apart the first
 gives 0 procs, and the second 60 of 41,805. The ones looked at by hand were
 receivers whose declared type changed, and target files the parser could not read.
 
+`port --chain` repeats step 6 for every missing piece, breadth first, until
+nothing new turns up (`port_chain.py`). A missing type counts as one piece with
+all its members, and its missing ancestors join it, because DM creates an unknown
+parent type without members. The step that keeps the list usable is where it
+stops: a proc or var that differs only in case and underscores from one the
+target has on the same type family, or a type whose path is the target's with
+steps left out, is a rename. That holds only when the source no longer has the
+target's name. Without the stop, `adjust_fire_loss` pulls in the whole damage
+system of the source. Compiled with BYOND 516 on the August 2025 snapshot: 63
+types that did not exist there were copied over with their chains, 1,354
+declarations and 341 macros. The names still undefined after that were the listed
+renames, one macro that the target keeps to the file the code belongs in, and one
+var that a macro reads from its argument and that several types declare. Clashes
+are looked up for single vars and procs only: a new type that declares again what
+its parent in the target has is not noted, which happened for 2 of the 63. For 200 such types the median
+chain has 4 pieces and the longest 155, in 5.5 seconds. From June 2023, 4 of 80 hit the
+limit of 300 searched pieces.
+
 Step 5 is the interesting one. Matching `callee_raw` by name alone is useless:
 every `turn_on()` in the tree matches. So the search is restricted to callers
 whose owner type is the symbol's owner or one of its descendants, using the

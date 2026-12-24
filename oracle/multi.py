@@ -18,7 +18,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import port_deps, port_files, query
+from . import port_chain, port_deps, port_files, query
 
 DEFAULT_KINDS = ("proc", "type")
 
@@ -81,6 +81,43 @@ def _callee_dict(callee: port_deps.ChangedCallee) -> dict:
     }
 
 
+def _file_dict(file: port_files.MissingFile) -> dict:
+    return {"path": file.path, "here": file.here, "identical": file.identical}
+
+
+def _window_dict(window: port_files.Window) -> dict:
+    return {"name": window.name, "file": window.file, "differs": window.differs}
+
+
+def _chain_dict(chain: port_chain.Chain, target_files: set[str]) -> dict:
+    return {
+        "files": [
+            {
+                "file": file,
+                "in_target": file in target_files,
+                "pieces": [
+                    {
+                        "name": piece.name,
+                        "kind": piece.kind,
+                        "line": piece.line,
+                        "needed_by": piece.needed_by,
+                        "depth": piece.depth,
+                        "also_in": list(piece.also_in),
+                    }
+                    for piece in pieces
+                ],
+            }
+            for file, pieces in chain.by_file()
+        ],
+        "renamed": [
+            {"name": item.name, "target": item.here, "needed_by": item.needed_by} for item in chain.renamed
+        ],
+        "missing_files": [_file_dict(file) for file in chain.files],
+        "tgui_windows": [_window_dict(window) for window in chain.windows],
+        "not_followed": chain.not_followed,
+    }
+
+
 @dataclass
 class PortReport:
     symbol: str
@@ -121,11 +158,15 @@ class PortReport:
     # Files it names that the target lacks, and tgui windows to bring along.
     missing_files: list[port_files.MissingFile] = field(default_factory=list)
     tgui_windows: list[port_files.Window] = field(default_factory=list)
+    # The missing pieces, what those need in turn, and so on. Only on request.
+    chain: port_chain.Chain | None = None
+    # Source files of the chain that the target has under the same path.
+    chain_target_files: set[str] = field(default_factory=set)
     source_members: int = 0
     target_members: int = 0
 
     def to_dict(self, include_source: bool = True) -> dict:
-        return {
+        out = {
             "symbol": self.symbol,
             "status": self.status,
             "source": record_dict(self.source) if self.source else None,
@@ -188,14 +229,13 @@ class PortReport:
             ],
             "missing_types": list(self.missing_types),
             "missing_vars": list(self.missing_vars),
-            "missing_files": [
-                {"path": file.path, "here": file.here, "identical": file.identical} for file in self.missing_files
-            ],
-            "tgui_windows": [
-                {"name": window.name, "file": window.file, "differs": window.differs} for window in self.tgui_windows
-            ],
+            "missing_files": [_file_dict(file) for file in self.missing_files],
+            "tgui_windows": [_window_dict(window) for window in self.tgui_windows],
             "source_code": self.source_code if include_source else "",
         }
+        if self.chain is not None:
+            out["chain"] = _chain_dict(self.chain, self.chain_target_files)
+        return out
 
 
 def load_records(conn: sqlite3.Connection, kinds: tuple[str, ...] = DEFAULT_KINDS) -> dict[str, SymbolRecord]:
@@ -502,8 +542,13 @@ def port(
     symbol: str,
     source_name: str,
     target_name: str,
+    chain_limit: int = 0,
 ) -> PortReport:
-    """Describe what porting ``symbol`` from one fork into another involves."""
+    """Describe what porting ``symbol`` from one fork into another involves.
+
+    With a *chain_limit* the report also has the full chain, for which at most
+    that many missing pieces are searched.
+    """
     report = PortReport(symbol=symbol, source_name=source_name, target_name=target_name, status="unknown")
 
     source_record, source_hit = _record_for(source_conn, symbol)
@@ -572,6 +617,15 @@ def port(
     report.missing_vars = needs.vars
     report.missing_files = needs.files
     report.tgui_windows = needs.windows
+    if chain_limit > 0:
+        report.chain = port_chain.chain(
+            target_conn, target_root, source_conn, source_root, source_record.path, source_record.kind, needs, chain_limit
+        )
+        report.chain_target_files = {
+            file
+            for file, _pieces in report.chain.by_file()
+            if port_deps.exists(target_conn, "files WHERE path = ?", file)
+        }
 
     if source_record.kind == "type":
         report.source_members = _member_count(source_conn, source_record.path)
