@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Mapping, Sequence
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 # `..()` invokes the parent implementation of the current proc, while `.()`
 # is self-recursion. One definition shared by the resolver, `query.overrides`,

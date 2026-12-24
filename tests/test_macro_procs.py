@@ -12,7 +12,7 @@ from oracle import ci, query, store
 from oracle.config import RepoPaths
 from oracle.indexer import run_index
 from oracle.parser import MACRO_BODY_PREFIX, parse_source
-from oracle.resolve import MacroProcs, _trailing_proc_header
+from oracle.resolve import MacroProcs, _trailing_declaration
 
 # Shaped like tgstation's code/__DEFINES/admin_verb.dm and verb.dm.
 DEFINES = """\
@@ -129,14 +129,31 @@ def _calls(conn, caller: str) -> list[tuple[str, str | None, str]]:
     ]
 
 
-def test_trailing_proc_header_takes_only_a_bodiless_last_declaration() -> None:
-    assert _trailing_proc_header("/t { x = 1; }; /t/proc/a() { b(); }; /t/c(client/user)") == (
+def test_only_a_bodiless_last_declaration_counts() -> None:
+    assert _trailing_declaration("/t { x = 1; }; /t/proc/a() { b(); }; /t/c(client/user)") == (
         "/t/c(client/user)"
     )
-    # A macro that ends in a braced proc or a type path declares no body.
-    assert _trailing_proc_header("/t/proc/a() { b(); }") is None
-    assert _trailing_proc_header("var/global/x; /datum/controller/subsystem/x") is None
-    assert _trailing_proc_header("/t/c(a) + 1") is None
+    bodies = {
+        "PROC(x)": "/t/proc/a() { b(); }; /t/x/c(client/user)",
+        "TYPE(x)": "var/global/x; /datum/subsystem/x/New() { a(); } /datum/subsystem/x",
+        "BRACED(x)": "/t/proc/a() { b(); }",
+        "SUM(x)": "/t/c(a) + 1",
+        "ONE_SEGMENT(x)": "a(); /x",
+        "EMPTY(x)": "",
+    }
+    declared = {}
+    for macro, body in bodies.items():
+        name = macro.split("(")[0]
+        found = MacroProcs([{"name": name, "value": f"(x) {body}"}]).target(name, "x")
+        declared[name] = (found.kind, found.path, found.name, found.parent) if found else None
+    assert declared == {
+        "PROC": ("proc", "/t/x/proc/c", "c", "/t/x"),
+        "TYPE": ("type", "/datum/subsystem/x", "x", "/datum/subsystem"),
+        "BRACED": None,
+        "SUM": None,
+        "ONE_SEGMENT": None,
+        "EMPTY": None,
+    }
 
 
 def test_admin_verb_body_becomes_the_proc_its_macro_declares(tmp_path) -> None:
@@ -198,7 +215,8 @@ def test_macros_that_declare_no_proc_leave_their_body_unowned(tmp_path) -> None:
     conn = store.connect(paths.db_path)
     try:
         assert not conn.execute(
-            "SELECT 1 FROM symbols WHERE flags = 'macro' AND name IN ('SUBSYSTEM_DEF', 'UNKNOWN_MACRO')"
+            "SELECT 1 FROM symbols WHERE flags = 'macro' AND name IN ('SUBSYSTEM_DEF', 'UNKNOWN_MACRO') "
+            "OR path LIKE '%macro\\_\\_/%' ESCAPE '\\'"
         ).fetchone()
         # Their calls are kept, without a caller, as before.
         orphans = conn.execute(
@@ -206,7 +224,9 @@ def test_macros_that_declare_no_proc_leave_their_body_unowned(tmp_path) -> None:
             "WHERE f.path = 'code/game.dm' AND c.caller_symbol_id IS NULL ORDER BY c.line"
         ).fetchall()
         assert [row["callee_raw"] for row in orphans] == ["list", "log_admin"]
-        macro_procs = conn.execute("SELECT COUNT(*) FROM symbols WHERE flags = 'macro'").fetchone()[0]
+        macro_procs = conn.execute(
+            "SELECT COUNT(*) FROM symbols WHERE flags = 'macro' AND kind != 'type'"
+        ).fetchone()[0]
         assert macro_procs == 3
     finally:
         conn.close()
@@ -292,7 +312,8 @@ def test_macro_proc_target_uses_the_parser_canonical_form(tmp_path) -> None:
         assert (target.kind, target.path, target.parent) == (
             "proc", "/mob/proc/__gvb_ping_verb", "/mob"
         )
-        assert procs.target("SUBSYSTEM_DEF", "tgui") is None
+        subsystem = procs.target("SUBSYSTEM_DEF", "tgui")
+        assert (subsystem.kind, subsystem.path) == ("type", "/datum/controller/subsystem/tgui")
         assert procs.target("ADMIN_VERB", "too, few") is None
     finally:
         conn.close()

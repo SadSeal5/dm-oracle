@@ -705,22 +705,8 @@ def _walk(
             ident = _first_child_of_type(child, {"identifier"})
             if ident is None:
                 continue
-            name = _text(ident, source).strip()
-            path = _join_path(current_type, f"{VAR_SEGMENT}/{name}")
             out.symbols.append(
-                ParsedSymbol(
-                    kind="var",
-                    path=path,
-                    name=name,
-                    parent=current_type,
-                    signature=_text(child, source).strip().split("\n", 1)[0][:240],
-                    start_line=child.start_point[0] + 1,
-                    end_line=child.end_point[0] + 1,
-                    start_byte=child.start_byte,
-                    end_byte=child.end_byte,
-                    flags="assignment",
-                    body_hash=_var_hash(child, source),
-                )
+                _assigned_var(child, _text(ident, source).strip(), current_type, source)
             )
             continue
 
@@ -868,6 +854,23 @@ def _scan_defines(text: str) -> list[tuple[str, str | None, int]]:
     return defines
 
 
+def _assigned_var(node: Node, name: str, owner: str, source: bytes) -> ParsedSymbol:
+    """The symbol of a type member such as `name = "torch"`, which sets an inherited var."""
+    return ParsedSymbol(
+        kind="var",
+        path=_join_path(owner, f"{VAR_SEGMENT}/{name}"),
+        name=name,
+        parent=owner,
+        signature=_text(node, source).strip().split("\n", 1)[0][:240],
+        start_line=node.start_point[0] + 1,
+        end_line=node.end_point[0] + 1,
+        start_byte=node.start_byte,
+        end_byte=node.end_byte,
+        flags="assignment",
+        body_hash=_var_hash(node, source),
+    )
+
+
 def _record_macro_call(node: Node, block: Node | None, source: bytes, out: ParsedFile) -> None:
     name_node = _first_child_of_type(node, {"identifier"})
     args_node = _first_child_of_type(node, {"argument_list"})
@@ -909,8 +912,12 @@ def _record_macro_body(
     `#define` that usually lives in another file. The body is recorded here
     under a provisional path (flag `macro`) so its calls, locals and
     narrowings have an owner; once the whole index is known, the resolver
-    expands the macro and either renames the symbol to the proc the expansion
-    declares or drops it (`resolve.materialize_macro_procs`).
+    expands the macro and either renames the symbol to the proc or type the
+    expansion declares or drops it (`resolve.materialize_macro_procs`).
+
+    `SUBSYSTEM_DEF(air)` ends in a type path instead, and its body holds that
+    type's vars. They are recorded too, as members of the provisional path, and
+    go when it turns out to be a proc.
     """
     name_node = _first_child_of_type(node, {"identifier"})
     if name_node is None or _first_child_of_type(node, {"argument_list"}) is None:
@@ -942,6 +949,13 @@ def _record_macro_body(
     # Keyed by the block, not the call: a call at byte 0 of the file would
     # share its start with the root node and claim every call in the file.
     proc_paths[block.start_byte] = path
+    for member in _named_children(block):
+        if member.type in VAR_NODES:
+            _walk(block, source, path, out, proc_paths, lines, children_override=[member])
+        elif member.type == "assignment_expression":
+            target = member.child_by_field_name("left") or member.children[0]
+            if target.type == "identifier":
+                out.symbols.append(_assigned_var(member, _text(target, source), path, source))
     out.locals.extend(_extract_locals(block, source, path))
     out.narrowings.extend(_extract_narrowings(block, source, path))
 

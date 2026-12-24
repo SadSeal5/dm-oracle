@@ -231,7 +231,7 @@ indented body, so the typed vars declared there become vars of that type.
 Before this, the 3,000+ `SSfoo.bar()` and `GLOB.x.bar()` calls on tgstation
 were name-only guesses (`virtual`/`ambiguous`).
 
-### Procs declared by macros
+### Procs and types declared by macros
 
 tgstation writes its verbs as a macro call followed by an indented body:
 
@@ -260,12 +260,23 @@ declaration of that proc would: `/datum/admin_verb/game_panel/proc/__avd_do_verb
 with `user` a `/client`. The symbol keeps the invocation as its signature
 (`ADMIN_VERB(game_panel, R_ADMIN, "Game Panel", …)`) and the comment above the
 call as its doc, so the verb's name and description are searchable. A body
-whose macro ends in anything else (`SUBSYSTEM_DEF`, `GLOBAL_LIST_INIT`, an
-unknown macro) is dropped, and its calls go back to having no caller.
+whose macro ends in anything else (`GLOBAL_LIST_INIT`, an unknown macro) is
+dropped, and its calls go back to having no caller.
 Nothing about `ADMIN_VERB` or `GAME_VERB` is hard-coded.
 
+`SUBSYSTEM_DEF(air)` ends in a type path, `/datum/controller/subsystem/air`, and
+the indented lines are that type's vars. The parser cannot tell the two apart,
+so it also records the vars of every macro body under the provisional path. When
+the tail is a type path the row becomes a type with flag `macro` and the vars
+become its members; when it is a proc they are dropped, because there they are
+locals. The step runs before type dedupe, so the row competes with ordinary
+declarations of the type. On PsychonautStation this adds 143 subsystems and their
+1,389 vars. A plain text scan finds 1,390; the other one is the block form of
+`VAR_PRIVATE`.
+
 This runs over the whole index on every resolve, so editing the `#define`
-renames the procs on the next refresh. `ci` names a removed macro body the
+renames the procs and types on the next refresh. A body that was dropped comes
+back only when its own file is parsed again. `ci` names a removed macro body the
 same way, from the old file's text.
 
 On tgstation 461 bodies become procs (`ADMIN_VERB` 278, `GAME_VERB` 47,
@@ -694,6 +705,9 @@ take an argument (§4).
 Schema v17 changes no table. It marks the indexes that hold the signals sent by
 adding or removing a trait (§4).
 
+Schema v18 changes no table. It marks the indexes that hold the types and vars
+declared by macros such as `SUBSYSTEM_DEF` (§4).
+
 `run_index` first decides which files to parse (stat, then read and hash only
 what changed). With 64 or more to parse, it parses them in a fork-based
 process pool (`index --jobs`, default one per CPU up to 8) and writes the
@@ -969,9 +983,9 @@ file.
   body, and only a bodiless trailing header is matched. Inside `ADMIN_VERB` and
   `GAME_VERB` bodies (§4), locals declared by in-body macros
   (`VERB_ARG_TYPED(target, ..., /mob)`) are not typed.
-* Macro-declared procs have no `/datum/admin_verb/x` type symbol and no
-  symbol for the braced verb of the expansion (`/client/proc/__avd_x`). The
-  owner's ancestors still come from its path.
+* The braced parts of an expansion have no symbols: the verb of an `ADMIN_VERB`
+  (`/client/proc/__avd_x`), the vars of its `/datum/admin_verb/x` block, or the
+  `New()` of a `SUBSYSTEM_DEF`.
 * A `var` block (`var` on its own line, names indented below) yields only its
   first var.
 * `new mat.sheet_type(loc)` with a type held in a var is recorded as an

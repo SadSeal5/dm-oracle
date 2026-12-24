@@ -30,7 +30,7 @@ from pathlib import Path
 from . import query, store
 from .define_users import UserFinder, Users, declared_name
 from .parser import (
-    MACRO_BODY_FLAG, ParsedFile, ParsedSymbol, _blank_block_comments, parse_source,
+    MACRO_BODY_FLAG, MACRO_BODY_PREFIX, ParsedFile, ParsedSymbol, _blank_block_comments, parse_source,
 )
 from .resolve import MacroProcs
 
@@ -880,18 +880,27 @@ def removed_symbols(
 def _materialized(parsed: ParsedFile, macro_procs: MacroProcs | None) -> list[ParsedSymbol]:
     """The parsed symbols, with each macro body named as the index names it.
 
-    A removed `ADMIN_VERB(...)` body is the proc its macro declares; a body
-    whose macro declares none is not a symbol (see `materialize_macro_procs`).
+    A removed `ADMIN_VERB(...)` body is the proc its macro declares, and a
+    removed `SUBSYSTEM_DEF(...)` body a type with its vars. A body whose macro
+    declares neither is not a symbol (see `materialize_macro_procs`).
     """
     invocations = {line: (name, args) for name, args, line, _vars in parsed.macro_calls}
     symbols: list[ParsedSymbol] = []
+    types: dict[str, str] = {}  # provisional path -> the type it turned out to be
     for symbol in parsed.symbols:
         if symbol.flags != MACRO_BODY_FLAG:
+            if (symbol.parent or "").startswith(MACRO_BODY_PREFIX):
+                if symbol.parent not in types:
+                    continue
+                symbol.parent = types[symbol.parent]
+                symbol.path = f"{symbol.parent}/var/{symbol.name}"
             symbols.append(symbol)
             continue
         invocation = invocations.get(symbol.start_line)
         target = macro_procs.target(*invocation) if macro_procs and invocation else None
         if target is not None:
+            if target.kind == "type":
+                types[symbol.path] = target.path
             symbol.kind, symbol.path, symbol.name = target.kind, target.path, target.name
             symbols.append(symbol)
     return symbols
