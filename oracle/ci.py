@@ -33,6 +33,7 @@ from .parser import (
     MACRO_BODY_FLAG, MACRO_BODY_PREFIX, ParsedFile, ParsedSymbol, _blank_block_comments, parse_source,
 )
 from .resolve import MacroProcs
+from .needs import Needs, merge_changes
 from .signatures import ChangedParams, Checker, Misfit, params_by_proc
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -1871,6 +1872,7 @@ def analyze_diff(
             )
 
     arguments = argument_checker(conn, root, diffs, old_sources)
+    needs = Needs(arguments)
     return CIReport(
         base_rev=base_rev,
         stale_files=stale,
@@ -1878,8 +1880,11 @@ def analyze_diff(
         changed=changed,
         removed=removed,
         unmapped=unmapped,
-        parameters=arguments.run(),
-        misfits=arguments.misfits(),
+        parameters=merge_changes(arguments.run(), needs.left_behind()),
+        misfits=sorted(
+            [*arguments.misfits(), *needs.misfits()],
+            key=lambda item: (item.call.file, item.call.line, item.callee),
+        ),
         affected=shown,
         tests=tests,
         notes=notes,

@@ -456,11 +456,21 @@ a proc header with its full path on one line is compared.
     code/datums/components/life_link.dm:126  argument 2 is hud_icon, was hud_state
 ```
 
-Calls the diff wrote or changed are checked as well: "arguments the callee does
-not take" (`misfits` in `--json`) lists those that pass too many arguments, or a
-named one that does not exist. BYOND drops the extra ones without a word. A
+Calls the diff wrote or changed are checked as well: "arguments that do not fit
+the callee" (`misfits` in `--json`) lists those that pass too many arguments, or
+a named one that does not exist. BYOND drops the extra ones without a word. A
 callee that has `...` in its header or uses `args` takes anything, and an
-override with a longer list counts too. `--fail-on-params` covers this list as well.
+override with a longer list counts too.
+
+The same list has the calls that leave out an argument the callee needs, one it
+reads a var or calls a proc of before testing it. BYOND passes `null`, and the
+callee stops with a runtime error. A needed parameter that the diff adds is also
+looked for in the calls the diff did not touch. `--fail-on-params` covers both.
+
+```
+/datum/element/table_smash/proc/tablelimbsmash
+    code/datums/elements/table_smash.dm:107  leaves out table, needed at code/datums/elements/table_smash.dm:177
+```
 
 A changed `var` line on a type seeds only the procs that mention that var as a
 whole word: on the type, on its subtypes, and, for an override such as
@@ -632,6 +642,7 @@ oracle/
   embed.py       model2vec embeddings, cosine scan, weighted RRF fusion
   multi.py       cross-fork diff and port reports
   signatures.py  call arguments against proc parameters, for `ci`
+  needs.py       calls that leave out an argument their callee needs, for `ci`
   signal_info.py one signal: definition, senders, handlers
   ci.py          diff → changed symbols → impact → test suggestions
   context.py     token-budgeted context bundles
