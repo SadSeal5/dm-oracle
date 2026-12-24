@@ -293,8 +293,7 @@ would start dispatching to the ported proc. Bare name matches are filtered out;
 otherwise every `turn_on()` in the tree would match, which is noise.
 
 It also lists **missing callees**: the procs, verbs, registered handlers
-(`PROC_REF`) and types created with `new` that the upstream body uses and the
-target has no answer for. Those references would not compile after the port.
+(`PROC_REF`) that the upstream body uses and the target has no answer for. Those references would not compile after the port.
 For a type, the bodies of all its members are checked. A callee counts as
 available when the target reaches it through a parent type, as a verb instead of
 a proc, as a global proc or as a macro. When it lives somewhere else than
@@ -308,6 +307,14 @@ body sends. `--json` returns both lists in full, as `missing_callees` and
 the target has no `#define` for, and the ones it registers that nothing in the
 target sends. The second kind compiles and then never fires, so the report names
 the upstream procs that send it (`missing_signals` in `--json`).
+
+**Missing defines**, **missing types** and **missing vars** are the macros, type
+paths and vars the body uses and the target does not have. Each define comes with
+the upstream file and line, so it can be copied over. A var is looked up on the
+type of its receiver. When that type is unknown, the var is listed only if one
+upstream type declares it and no target type has a var of that name. Globals show
+up as `GLOB.name` and subsystems as `SSname`. Only direct use is listed: a macro
+that itself needs another missing macro shows up once the first one is ported.
 
 When the exact path is gone but the body survives elsewhere, `port` reports
 `renamed` with the new path instead of `missing`, and searches call sites under
@@ -502,6 +509,17 @@ closest to a real question. `evals/sample_blind.py` picked the procs at random
 and hid their names and comments, so the questions could not borrow words from
 either. Tune on the first; the second is frozen, so report its total and do not
 read its misses. On PsychonautStation they score recall@5 63% and 62%.
+
+`port` has its own labelled sets. `evals/make_port_eval.py` takes two snapshots of
+a repository and samples procs that use names the older one never mentions, plus
+control procs that are identical in both. `evals/port_eval.py` then measures how
+many of those names `port` reports, and for how many controls it raises a false
+alarm. The labels come from the source text, not from the index. On two
+PsychonautStation commits 16 months apart (the script's docstring has them),
+`port_dev` scores 98.4% recall and the frozen `port_test` 97.9%, both with no
+false alarm in 200 controls. Vars are the weakest part (95% and 91%): those declared
+in the body of a `SUBSYSTEM_DEF` are not in the index. The labels cover only names
+that are certainly missing, so this does not measure precision on the rest of the report.
 
 The one remaining miss is `"explosion damage"` → `/atom/proc/ex_act`. Both
 rankers prefer `/datum/corpse_damage/cause_of_death/explosion`; the vector

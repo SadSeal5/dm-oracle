@@ -113,10 +113,10 @@ def test_a_signal_with_an_argument_is_looked_up_by_its_macro(tmp_path: Path) -> 
     )
 
     symbol = ("/obj/item/proc/ported", "proc")
-    assert port_deps.missing_signals(target, source, *symbol) == []
+    assert port_deps._missing_signals(target, source, *symbol) == []
 
     target.execute("DELETE FROM defines")
-    (missing,) = port_deps.missing_signals(target, source, *symbol)
+    (missing,) = port_deps._missing_signals(target, source, *symbol)
     assert (missing.name, missing.define, missing.defined) == ("COMSIG_TOOL(TOOL_SAW)", "COMSIG_TOOL", False)
 
 
