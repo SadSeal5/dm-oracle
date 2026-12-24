@@ -175,6 +175,37 @@ def test_types_procs_and_globals_in_a_missing_macro_are_reported(tmp_path: Path)
     assert {"GLOB.things", "SSthings"} <= set(payload["missing_vars"])
 
 
+def _macro_members(tmp_path: Path, target_code: str) -> tuple[list[str], list[str]]:
+    source = (
+        "#define SHOOT(gun) gun.pull(gun?.shots)\n"
+        "/obj/item\n\tvar/shots = 1\n/obj/item/proc/pull(amount)\n/obj/item/big/pull(amount)\n"
+        "/obj/item/proc/ported()\n\tSHOOT(src)\n"
+    )
+    payload = _port(tmp_path, source, target_code)
+    return payload["missing_callees"], payload["missing_vars"]
+
+
+def test_procs_and_vars_of_a_macro_argument_are_reported(tmp_path: Path) -> None:
+    assert _macro_members(tmp_path, "/obj/item\n") == (["/obj/item/proc/pull"], ["/obj/item/var/shots"])
+
+
+def test_a_macro_argument_counts_only_when_no_type_has_the_name(tmp_path: Path) -> None:
+    """What the argument is, is unknown: it may be the target's `/mob`."""
+    assert _macro_members(tmp_path, "/obj/item\n/mob\n\tvar/shots\n/mob/proc/pull()\n") == ([], [])
+
+
+@pytest.mark.parametrize("macro", ["CONFIG_GET(flag/fast)", "CONFIG_SET(flag/fast, 1)"])
+def test_a_missing_config_entry_is_reported(tmp_path: Path, macro: str) -> None:
+    code = (
+        "#define CONFIG_GET(X) get_entry(/datum/config_entry/##X)\n"
+        "#define CONFIG_SET(X, Y) set_entry(/datum/config_entry/##X, ##Y)\n"
+        "/proc/get_entry(path)\n/proc/set_entry(path, value)\n/datum/config_entry/flag\n"
+    )
+    source = f"{code}/datum/config_entry/flag/fast\n/obj/item/proc/ported()\n\t{macro}\n"
+
+    assert _port(tmp_path, source, f"{code}/obj/item\n")["missing_types"] == ["/datum/config_entry/flag/fast"]
+
+
 def test_a_macro_the_target_has_is_not_followed(tmp_path: Path) -> None:
     payload = _port(
         tmp_path,
@@ -247,6 +278,16 @@ def test_a_type_port_reads_its_vars_and_skips_itself(tmp_path: Path) -> None:
 
     assert _names(payload) == ["WIDGET_POWER"]
     assert payload["missing_types"] == ["/obj/gadget"]
+
+
+def test_a_type_port_reports_the_types_its_vars_are_declared_with(tmp_path: Path) -> None:
+    source = (
+        "/datum/team\n/datum/known\n"
+        "/obj/item/gun\n\tvar/datum/team/owners\n\tvar/static/list/datum/team/all\n"
+        "\tvar/datum/known/other\n\tvar/size = 1\n"
+    )
+
+    assert _port(tmp_path, source, "/datum/known\n", symbol="/obj/item/gun")["missing_types"] == ["/datum/team"]
 
 
 def test_the_text_output_lists_defines_and_types(tmp_path: Path) -> None:

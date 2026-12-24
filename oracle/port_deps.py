@@ -232,6 +232,15 @@ class _Target:
     def has_proc_named(self, name: str) -> bool:
         return self._exists("symbols WHERE name = ? AND kind IN ('proc', 'verb')", name)
 
+    def only_proc(self, name: str) -> str | None:
+        """The proc called *name*, when all others of that name override it."""
+        rows = self.conn.execute(
+            "SELECT DISTINCT path, parent FROM symbols WHERE name = ? AND kind IN ('proc', 'verb')", (name,)
+        ).fetchall()
+        owners = {row["parent"] or "/": row["path"] for row in rows}
+        first = [owner for owner in owners if not owners.keys() & store.inheritance_chain(self.conn, owner)[1:]]
+        return owners[first[0]] if len(first) == 1 else None
+
     def has_define(self, name: str) -> bool:
         return self.macros.definition(name) is not None
 
@@ -768,6 +777,11 @@ _WORD = re.compile(r"[A-Za-z_]\w*")
 # An absolute path literal, not the division in `a/b` or the tail of `foo()/2`.
 _PATH_LITERAL = re.compile(r"(?<![\w/.)\]])((?:/[A-Za-z_]\w*)+)")
 _PASTED = re.compile(r"\w+(?:##\w+)+")
+# The type `CONFIG_GET(flag/x)` puts together from its argument.
+_CONFIG_ENTRY = re.compile(r"\bCONFIG_[GS]ET\(\s*(\w+(?:/\w+)+)")
+# `thing.name` in a macro body, and whether a call follows. `_macro_code` leaves a
+# space where the thing is a parameter. Globals are looked up on their own.
+_MACRO_MEMBER = re.compile(r"(?<!GLOB)(?<!\.)\.([A-Za-z_]\w*)\b(?!\s*(?:##|/))(\s*\()?")
 _PLAIN_CALL = re.compile(r"(?<![\w./])([A-Za-z_]\w*)\s*\(")
 _DEFINE_OR_UNDEF = re.compile(r"^[ \t]*#[ \t]*(define|undef)[ \t]+(\w+)", re.M)
 _DEFINED_HERE = re.compile(r"^\s*#\s*define\s+(\w+)", re.M)
@@ -876,14 +890,21 @@ def _macro_values(source_conn: sqlite3.Connection, defines: list[MissingDefine])
 def _missing_macro_callees(target: _Target, source: _Target, macro_code: str) -> list[str]:
     """Procs that the bodies of the missing macros call and the target lacks.
 
-    The call graph holds the call of the macro, not the calls inside it.
+    The call graph holds the call of the macro, not the calls inside it. What
+    `thing` is in ``thing.proc_name()`` is unknown, so that one counts only when
+    a single source type declares the proc and the target has none of that name.
     """
     out: list[str] = []
     for name in dict.fromkeys(_PLAIN_CALL.findall(macro_code)):
         callee = source.on_chain([*source.own_chain, "/"], name)
         if callee not in (None, ENGINE) and not source.has_define(name) and not target.expands(name):
             out.append(callee)
-    return out
+    for name in dict.fromkeys(name for name, call in _MACRO_MEMBER.findall(macro_code) if call):
+        if not source.has_define(name) and not target.has_define(name) and not target.has_proc_named(name):
+            declared = source.only_proc(name)
+            if declared is not None:
+                out.append(declared)
+    return list(dict.fromkeys(out))
 
 
 def _missing_types(
@@ -894,14 +915,27 @@ def _missing_types(
     path: str,
     kind: str,
 ) -> list[str]:
-    """Types named in *code*, or declared for its params and locals, that the target lacks."""
+    """Types named in *code*, or declared for its vars, params and locals, that the target lacks."""
     procs = f"SELECT s.path FROM symbols s WHERE {_scope(kind)}"
     declared = source_conn.execute(
         f"SELECT type FROM params WHERE type IS NOT NULL AND proc_path IN ({procs}) "
         f"UNION SELECT type FROM locals WHERE type IS NOT NULL AND proc_path IN ({procs}) ORDER BY type",
         (path, path),
     ).fetchall()
-    names = dict.fromkeys([*_PATH_LITERAL.findall(without_directives(code)), *(row["type"] for row in declared)])
+    # `var/datum/team/mine` in a type body: the path has no slash in front.
+    members = source_conn.execute(
+        "SELECT name, signature FROM symbols WHERE parent = ? AND +kind = 'var' AND flags != 'assignment' ORDER BY id",
+        (path if kind == "type" else "",),
+    ).fetchall()
+    of_vars = [_declared_type(row["signature"], row["name"]) for row in members]
+    names = dict.fromkeys(
+        [
+            *_PATH_LITERAL.findall(without_directives(code)),
+            *(f"/datum/config_entry/{entry}" for entry in _CONFIG_ENTRY.findall(code)),
+            *(row["type"] for row in declared),
+            *(name for name in of_vars if name is not None),
+        ]
+    )
     return [
         name
         for name in names
@@ -909,9 +943,12 @@ def _missing_types(
     ]
 
 
-# `a.b?.c`, and whether a call follows. The lookbehind keeps out path segments;
-# a chain that starts with a dot continues a call or an index, `foo().bar`.
-_CHAIN = re.compile(r"(?<![\w/.])((?:(?<=[)\]])\??\.)?[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)*)(\s*\()?")
+# `a.b?.c` or `/type::b`, and whether a call follows. The lookbehind keeps out
+# path segments; a chain that starts with a dot continues a call or an index,
+# `foo().bar`.
+_CHAIN = re.compile(
+    r"(?<![\w/.:])((?:(?<=[)\]])\??\.|(?<=[)\]])::|(?:/\w+)+::)?[A-Za-z_]\w*(?:(?:\??\.|::)[A-Za-z_]\w*)*)(\s*\()?"
+)
 _GLOBAL_NAME = re.compile(r"(?<![\w./])(GLOB\.|(?=SS))([A-Za-z_]\w*)")
 _NAMED_ARGUMENT = re.compile(r"\s*=(?!=)")
 _FIRST_ARGUMENT = re.compile(r"\s*(\w+)")
@@ -1017,7 +1054,7 @@ def _missing_vars(
         }
         code = without_directives(text)
         for match in _CHAIN.finditer(code):
-            parts = [part.rstrip("?") for part in match.group(1).split(".")]
+            parts = [part.rstrip("?") for part in match.group(1).replace("::", ".").split(".")]
             if match.group(2):
                 parts.pop()
             if not parts:
@@ -1030,6 +1067,8 @@ def _missing_vars(
                 rest = rest[1:]
             elif head == "src":
                 receiver = owner
+            elif head.startswith("/"):
+                receiver = head
             elif head in local:
                 receiver = local[head]
             elif head and hit.kind in ("proc", "verb"):
@@ -1050,6 +1089,10 @@ def _missing_vars(
                         out[declaration] = None
                 receiver = declared
     # A macro body has no receivers whose type is known, but globals are plain names.
+    for name in dict.fromkeys(name for name, call in _MACRO_MEMBER.findall(macro_code) if not call):
+        declaration = source.only_declaration(name)
+        if declaration is not None and not here.exists(name):
+            out[declaration] = None
     for prefix, name in _GLOBAL_NAME.findall(macro_code):
         if name in source.globals() and name not in here.globals():
             out[prefix + name] = None

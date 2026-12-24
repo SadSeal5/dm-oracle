@@ -356,13 +356,15 @@ the upstream procs that send it (`missing_signals` in `--json`).
 paths and vars the body uses and the target does not have. Each define comes with
 the upstream file and line, so it can be copied over. A macro that the target
 defines in another file and undefines again at that file's end counts as missing,
-and the report names the file (`only_in`). A var is looked up on the
-type of its receiver. When that type is unknown, the var is listed only if one
+and the report names the file (`only_in`). The types include those that params,
+locals and the vars of a ported type are declared with. A var is looked up on the
+type of its receiver, for `a.b` as well as `a::b` and `/type::b`. When that type is unknown, the var is listed only if one
 upstream type declares it and no target type has a var of that name. Globals show
 up as `GLOB.name` and subsystems as `SSname`. A missing macro is followed: the
 missing macros in its own body are listed too, with the macro that needs them
-(`used_by`), and so are the types, procs, globals and subsystems. Vars that a
-macro reads from one of its arguments are not checked.
+(`used_by`), and so are the types, procs, globals and subsystems. A proc or
+var that a macro uses on one of its arguments has an unknown type, so it is
+listed only if one upstream type declares it and no target type has the name.
 
 **Missing files** (`missing_files`) are the icons, sounds and other files the code
 names that only the upstream repository has. When the target has the same content

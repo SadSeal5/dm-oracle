@@ -103,3 +103,28 @@ def test_a_type_port_reports_the_inherited_vars_it_sets(tmp_path: Path) -> None:
     source = f"{ITEM}/obj/item/widget\n\tvar/own = 1\n\tcharge = 5\n/obj/item/widget/proc/go()\n\treturn own\n"
 
     assert _missing(tmp_path, source, "/obj/item\n", "/obj/item/widget") == ["/obj/item/var/charge"]
+
+
+@pytest.mark.parametrize(
+    ("body", "found"),
+    [
+        ("var/obj/cell/kind = /obj/cell\n\treturn kind::charge", True),
+        ("return /obj/cell::charge", True),
+        ('return "holds [/obj/cell::charge]"', True),
+        ("return /obj/cell::size", False),
+        ("return /obj/cell::charge()", False),
+    ],
+    ids=["typed-var", "path", "embedded", "both-have-it", "proc"],
+)
+def test_a_var_read_with_two_colons_is_looked_up_on_that_type(tmp_path: Path, body: str, found: bool) -> None:
+    source = f"/obj/cell\n\tvar/charge = 1\n\tvar/size = 1\n/obj/item/proc/ported()\n\t{body}\n"
+    target = "/obj/cell\n\tvar/size = 1\n/obj/item\n"
+
+    assert _missing(tmp_path, source, target) == (["/obj/cell/var/charge"] if found else [])
+
+
+def test_a_var_of_another_type_is_not_taken_for_one_of_src(tmp_path: Path) -> None:
+    """`/obj/cell::charge` reads the cell's var, which the target has."""
+    source = f"{ITEM}/obj/cell\n\tvar/charge = 1\n/obj/item/proc/ported()\n\treturn /obj/cell::charge\n"
+
+    assert _missing(tmp_path, source, "/obj/cell\n\tvar/charge = 1\n/obj/item\n") == []
