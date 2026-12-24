@@ -946,6 +946,16 @@ report in that set. Not covered: calls written in a `#define`, `arglist()`, a ba
 `new(...)`, a handler whose signal sends other arguments, and calls the index
 does not resolve.
 
+**Arguments the callee does not take.** For the calls inside the hunks the
+question is not what changed but whether they fit at all, so they are compared
+with the callee's parameters alone. A call fits when its callee, a parent (which
+gets every argument through `..()`) or an override on a subtype has a parameter
+for each argument. Run over all of PsychonautStation instead of a diff, it
+reports 173 of about 170,000 calls. A separate text scan of the proc headers, which
+does not use the index, contradicted none of them. Most are harmless leftovers,
+such as a third argument to `UnregisterSignal`. On the 60 commits above it
+reports 8 calls in 3 commits.
+
 `--fail-on-affected` turns the report into a gate: exit 1 if the affected set
 is non-empty, counted before `--limit` cuts it. `--fail-on-unmapped` does the
 same for unmapped changes, and `--fail-on-params` for old parameters still in use.

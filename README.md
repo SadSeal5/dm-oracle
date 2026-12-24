@@ -419,6 +419,12 @@ a proc header with its full path on one line is compared.
     code/datums/components/life_link.dm:126  argument 2 is hud_icon, was hud_state
 ```
 
+Calls the diff wrote or changed are checked as well: "arguments the callee does
+not take" (`misfits` in `--json`) lists those that pass too many arguments, or a
+named one that does not exist. BYOND drops the extra ones without a word. A
+callee that has `...` in its header or uses `args` takes anything, and an
+override with a longer list counts too. `--fail-on-params` covers this list as well.
+
 A changed `var` line on a type seeds only the procs that mention that var as a
 whole word: on the type, on its subtypes, and, for an override such as
 `force = 20`, on the ancestors that declare it. Procs elsewhere that read the

@@ -772,7 +772,8 @@ def ci(
     fail_on_params: bool = typer.Option(
         False,
         "--fail-on-params",
-        help="Exit with status 1 when a call or override still fits a proc's old parameters.",
+        help="Exit with status 1 when a call or override still fits a proc's old parameters, "
+        "or a call in the diff passes arguments its callee does not take.",
     ),
     as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
 ) -> None:
@@ -850,7 +851,7 @@ def ci(
     failed = bool(
         (fail_on_affected and report.affected_total)
         or (fail_on_unmapped and report.unmapped)
-        or (fail_on_params and report.parameters)
+        or (fail_on_params and (report.parameters or report.misfits))
     )
     if as_json:
         console.print_json(json.dumps(report.to_dict()))
@@ -960,6 +961,23 @@ def ci(
         console.print(table)
         if len(left_behind) > 15:
             console.print(f"[dim]… {len(left_behind) - 15:,} more (use --json)[/]")
+
+    if report.misfits:
+        table = Table(title="arguments the callee does not take", header_style="bold")
+        table.add_column("callee", overflow="fold")
+        table.add_column("called in", overflow="fold")
+        table.add_column("where", style="dim", overflow="fold")
+        table.add_column("problem", overflow="fold")
+        for misfit in report.misfits[:15]:
+            table.add_row(
+                f"[cyan]{escape(misfit.callee)}[/]",
+                escape(misfit.call.path or "a var or macro"),
+                escape(f"{misfit.call.file}:{misfit.call.line}"),
+                f"[red]{escape('; '.join(misfit.call.problems))}[/]",
+            )
+        console.print(table)
+        if len(report.misfits) > 15:
+            console.print(f"[dim]… {len(report.misfits) - 15:,} more (use --json)[/]")
 
     if ordered:
         table = Table(title="affected downstream", header_style="bold")

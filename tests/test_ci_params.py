@@ -242,3 +242,80 @@ def test_gate(tmp_path: Path):
     gated = CliRunner().invoke(app, [*args, "--fail-on-params"])
     assert gated.exit_code == 1
     assert "old parameters still in use" in gated.output
+
+
+def _misfits(report: ci.CIReport) -> list[tuple[str, str | None, int, tuple[str, ...]]]:
+    return [(item.callee, item.call.path, item.call.line, item.call.problems) for item in report.misfits]
+
+
+@pytest.mark.parametrize(
+    ("header", "call", "problems"),
+    [
+        ("fire(target, user)", "fire(1, 2, 3)", ("takes 2 arguments, the call passes 3",)),
+        ("fire(target, user)", "fire(1, shooter = 2)", ("no parameter shooter",)),
+        ("fire()", "fire(null)", ("takes 0 arguments, the call passes 1",)),
+        ("fire(target)", "var/x = CALLBACK(src, PROC_REF(fire), 1, 2)", ("takes 1 arguments, the call passes 2",)),
+        ("fire(target, user)", "fire(1, user = 2)", None),
+        ("fire(target, user)", "fire(1, 2,)", None),
+        ("fire(target, ...)", "fire(1, 2, 3)", None),
+        ("fire(target)", "fire(arglist(args))", None),
+    ],
+)
+def test_a_new_call_that_does_not_fit(tmp_path: Path, header: str, call: str, problems):
+    use = "/obj/gun/proc/pull()\n\treturn\n"
+    report = _report(
+        tmp_path,
+        {"gun.dm": f"/obj/gun/proc/{header}\n\treturn\n", "use.dm": use},
+        {"use.dm": use.replace("return", call)},
+    )
+    assert _misfits(report) == ([("/obj/gun/proc/fire", "/obj/gun/proc/pull", 2, problems)] if problems else [])
+
+
+def test_old_calls_are_not_the_diffs_fault(tmp_path: Path):
+    use = "/obj/gun/proc/pull()\n\tfire(1, 2, 3)\n\treturn\n"
+    report = _report(
+        tmp_path,
+        {"gun.dm": GUN.format("target"), "use.dm": use},
+        {"use.dm": use.replace("return", "return 1")},
+    )
+    assert report.misfits == []
+
+
+def test_what_the_callee_can_take(tmp_path: Path):
+    """Overrides, `args` in a body and the parent's longer list all count."""
+    procs = (
+        "/obj/proc/wide(a)\n\treturn\n\n/obj/gun/wide(a, b)\n\treturn\n\n"
+        "/obj/proc/loose(a)\n\treturn length(args)\n\n"
+        "/obj/proc/handed(a, b)\n\treturn\n\n/obj/gun/handed(a)\n\treturn ..()\n\n"
+    )
+    use = "/obj/gun/laser/proc/use(obj/thing)\n\treturn\n"
+    calls = "thing.wide(1, 2)\n\tthing.wide(1, 2, 3)\n\tthing.loose(1, 2)\n\thanded(1, 2)\n\thanded(1, 2, 3)"
+    report = _report(tmp_path, {"procs.dm": procs, "use.dm": use}, {"use.dm": use.replace("return", calls)})
+    assert [(callee, line) for callee, _, line, _ in _misfits(report)] == [
+        ("/obj/proc/wide", 3), ("/obj/gun/proc/handed", 6)
+    ]
+
+
+def test_constructors_and_components(tmp_path: Path):
+    types = (
+        "/datum/shot/New(target, user)\n\treturn\n\n"
+        "/datum/component/hat/Initialize(size)\n\treturn\n\n"
+        "/datum/component/coat/Initialize(size)\n\treturn\n\n"
+        "/datum/component/coat/InheritComponent(datum/component/coat/other, original, size, color)\n\treturn\n"
+    )
+    use = "/obj/proc/wear()\n\treturn\n"
+    calls = (
+        "new /datum/shot(1, 2)\n\tnew /datum/shot(1, 2, 3)\n\tAddComponent(/datum/component/hat, 1)\n"
+        "\tAddComponent(/datum/component/hat, 1, 2)\n\tAddComponent(/datum/component/coat, 1, color = 2)"
+    )
+    report = _report(tmp_path, {"types.dm": types, "use.dm": use}, {"use.dm": use.replace("return", calls)})
+    assert [(callee, line) for callee, _, line, _ in _misfits(report)] == [
+        ("/datum/shot", 3), ("/datum/component/hat/proc/Initialize", 5)
+    ]
+    assert report.to_dict()["misfits"][0] == {
+        "callee": "/datum/shot",
+        "path": "/obj/proc/wear",
+        "file": "use.dm",
+        "line": 3,
+        "problems": ["takes 2 arguments, the call passes 3"],
+    }
