@@ -365,11 +365,12 @@ affected: /datum/component/explodable/proc/detonate — because of /proc/explosi
 CI gate wants. `--depth 0` reports only the changed and removed symbols, with
 no downstream walk.
 
-Changed code that belongs to no indexed symbol cannot be traced: a `#define`, a
-`GLOBAL_LIST_INIT(...)`, a removed declaration without `--base-rev`. The report
-lists it under "unmapped changes" (`unmapped` in
-`--json`) instead of passing it over, and `--fail-on-unmapped` exits 1 for it.
-Blank lines, comments and `#undef` do not count.
+Changed code that belongs to no indexed symbol is listed under "unmapped
+changes" (`unmapped` in `--json`), and `--fail-on-unmapped` exits 1 for it. For a
+`#define` or a `GLOBAL_*(...)` declaration the report also names the procs and
+var defaults that use it, through other defines too, and follows them
+downstream. Other code, such as a declaration removed without `--base-rev`, is
+marked as unknown. Blank lines, comments and `#undef` do not count.
 
 A changed `var` line on a type seeds only the procs that mention that var as a
 whole word: on the type, on its subtypes, and, for an override such as

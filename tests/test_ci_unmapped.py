@@ -147,9 +147,14 @@ def test_output_and_gate(tmp_path: Path) -> None:
     assert "unmapped changes" in plain.output
     assert "#define MAX_HEAT 500" in plain.output
 
-    assert runner.invoke(app, [*args, "--fail-on-affected"]).exit_code == 0
+    assert "used by" in plain.output
+    assert "/obj/item/torch/proc/burn" in plain.output
+
     gated = runner.invoke(app, [*args, "--json", "--fail-on-unmapped"])
     assert gated.exit_code == 1
     assert json.loads(gated.stdout)["unmapped"] == [
-        {"file": "a.dm", "line": 1, "end_line": 1, "context": "#define MAX_HEAT 500", "removed": False}
+        {
+            "file": "a.dm", "line": 1, "end_line": 1, "context": "#define MAX_HEAT 500", "removed": False,
+            "users": ["/obj/item/torch/proc/burn"], "users_total": 1, "users_total_exact": True,
+        }
     ]

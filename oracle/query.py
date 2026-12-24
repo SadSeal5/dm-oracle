@@ -119,13 +119,8 @@ def _clamp(limit: int) -> int:
 _FAMILY_LIMIT = 200_000
 
 
-def type_family(conn: sqlite3.Connection, root: str, limit: int = _FAMILY_LIMIT) -> set[str]:
-    """*root* plus every type that inherits from it, transitively.
-
-    Used to keep name-based call matching honest: a bare `turn_on()` should only
-    be attributed to `/obj/machinery/proc/turn_on` when the caller lives on that
-    type or one of its descendants.
-    """
+def type_children(conn: sqlite3.Connection) -> dict[str, list[str]]:
+    """Every type with the types that inherit from it directly."""
     parents = store.parent_map(conn)
     children: dict[str, list[str]] = {}
     for child, parent in parents.items():
@@ -133,6 +128,24 @@ def type_family(conn: sqlite3.Connection, root: str, limit: int = _FAMILY_LIMIT)
     for child, parent in store.BUILTIN_PARENTS.items():
         if child not in parents:
             children.setdefault(parent, []).append(child)
+    return children
+
+
+def type_family(
+    conn: sqlite3.Connection,
+    root: str,
+    limit: int = _FAMILY_LIMIT,
+    children: dict[str, list[str]] | None = None,
+) -> set[str]:
+    """*root* plus every type that inherits from it, transitively.
+
+    Used to keep name-based call matching honest: a bare `turn_on()` should only
+    be attributed to `/obj/machinery/proc/turn_on` when the caller lives on that
+    type or one of its descendants. A caller that asks for many families passes
+    *children* from `type_children`, which reads the whole tree.
+    """
+    if children is None:
+        children = type_children(conn)
     family = {root}
     stack = [root]
     while stack and len(family) < limit:
