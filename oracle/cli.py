@@ -670,14 +670,26 @@ def port(
             console.print(
                 f"    [dim]… {len(report.missing_defines) - len(shown_defines)} more (use --json)[/]"
             )
-    for label, paths in (("types", report.missing_types), ("vars", report.missing_vars)):
-        if not paths:
+    file_lines = [
+        file.path + (f" (same {'content' if file.identical else 'name'}: {file.here})" if file.here else "")
+        for file in report.missing_files
+    ]
+    window_lines = [
+        f"{window.name} ({'differs, ' if window.differs else ''}{window.file})" for window in report.tgui_windows
+    ]
+    for heading, lines in (
+        (f"missing types[/] {len(report.missing_types)} not in {report.target_name}", report.missing_types),
+        (f"missing vars[/] {len(report.missing_vars)} not in {report.target_name}", report.missing_vars),
+        (f"missing files[/] {len(file_lines)} not in {report.target_name}", file_lines),
+        (f"tgui windows[/] {len(window_lines)} to bring along or compare", window_lines),
+    ):
+        if not lines:
             continue
-        console.print(f"  [yellow]missing {label}[/] {len(paths)} not in {report.target_name}:")
-        for path in paths[:20]:
-            console.print(f"    {escape(path)}")
-        if len(paths) > 20:
-            console.print(f"    [dim]… {len(paths) - 20} more (use --json)[/]")
+        console.print(f"  [yellow]{heading}:")
+        for line in lines[:20]:
+            console.print(f"    {escape(line)}")
+        if len(lines) > 20:
+            console.print(f"    [dim]… {len(lines) - 20} more (use --json)[/]")
     if report.substituted_callees:
         shown_pairs = report.substituted_callees[:10]
         console.print(

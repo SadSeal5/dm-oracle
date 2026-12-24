@@ -364,6 +364,14 @@ missing macros in its own body are listed too, with the macro that needs them
 (`used_by`), and so are the types, procs, globals and subsystems. Vars that a
 macro reads from one of its arguments are not checked.
 
+**Missing files** (`missing_files`) are the icons, sounds and other files the code
+names that only the upstream repository has. When the target has the same content
+somewhere else, or exactly one file with that name, the report says where. **Tgui
+windows** (`tgui_windows`) are the interfaces the code opens that the target lacks,
+or has with other content (`differs`). Neither is checked when the target checkout
+has no such folder. Icon states inside a file both repositories have, and the
+components a window imports, are not checked.
+
 When the exact path is gone but the body survives elsewhere, `port` reports
 `renamed` with the new path instead of `missing`, and searches call sites under
 the new name and owner. The same uniqueness rule as `diff` applies: one

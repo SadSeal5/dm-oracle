@@ -365,7 +365,7 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
             "does its owner type exist, and what does it use that is absent here: "
             "procs (missing_callees), macros, types and vars (missing_defines, "
             "missing_types, missing_vars), signals undefined or never sent "
-            "(missing_signals)? Procs defined elsewhere here are in "
+            "(missing_signals), icons and sounds (missing_files), tgui interfaces (tgui_windows)? Procs defined elsewhere here are in "
             "substituted_callees, and procs whose parameters do not fit the call in changed_callees. "
             "suspect_callees fit the call but may mean something else here (hints to check). "
             "changed_parents lists overrides whose parent proc takes other parameters here."
