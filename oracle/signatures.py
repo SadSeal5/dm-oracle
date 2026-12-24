@@ -140,7 +140,7 @@ def params_by_proc(rows: Iterable[tuple[str, str, str | None, int]]) -> dict[str
     return {path: tuple(found) for path, found in names.items() if path not in unclear}
 
 
-class _Code:
+class FileCode:
     """The code of a file without comments and strings, addressed by line."""
 
     def __init__(self, text: str) -> None:
@@ -216,7 +216,7 @@ class Checker:
         self._children: dict[str, list[str]] | None = None
         self._defined: dict[str, dict[str, sqlite3.Row]] = {}
         self._known: dict[tuple[str, bool], _Accepted] = {}
-        self._code: dict[str, _Code | None] = {}
+        self._code: dict[str, FileCode | None] = {}
         self.before: dict[str, Params] = {}
         self.after: dict[str, Params] = {}
         for path, old in sorted(before.items()):
@@ -253,7 +253,7 @@ class Checker:
                     found.setdefault((file, line, callee), Misfit(callee, call))
         return [found[key] for key in sorted(found)]
 
-    def _written(self, file: str, code: _Code) -> Iterable[_Written]:
+    def _written(self, file: str, code: FileCode) -> Iterable[_Written]:
         """The calls of *file* the index resolved, with what is wrong with their arguments."""
         for row in self.conn.execute(
             """
@@ -281,7 +281,7 @@ class Checker:
                         problems = self._accepted(callee, overrides=True).problems(passed)
                 yield callee, line, row["caller"], problems
 
-    def _handed(self, file: str, code: _Code) -> Iterable[_Written]:
+    def _handed(self, file: str, code: FileCode) -> Iterable[_Written]:
         """What `AddComponent` and its relatives in *file* hand on."""
         row = self.conn.execute("SELECT id FROM files WHERE path = ?", (file,)).fetchone()
         for name, arguments, line, last in code.calls(names=_COMPONENT_CALLS):
@@ -364,14 +364,14 @@ class Checker:
             (path,),
         ).fetchone()
 
-    def _code_of(self, file: str) -> _Code | None:
+    def _code_of(self, file: str) -> FileCode | None:
         if file not in self._code:
             try:
                 text = (self.root / file).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 self._code[file] = None
             else:
-                self._code[file] = _Code(text)
+                self._code[file] = FileCode(text)
         return self._code[file]
 
     def _is_touched(self, file: str, first: int, last: int) -> bool:
