@@ -292,11 +292,17 @@ and **call sites on the same type family** in the target — the places that
 would start dispatching to the ported proc. Bare name matches are filtered out;
 otherwise every `turn_on()` in the tree would match, which is noise.
 
-It also lists **missing callees**: the procs, verbs and signal handlers the
-upstream body calls or signals that the target does not define at the same
-path. Those calls would dangle after the port. Only calls the upstream index
-resolved are checked, so builtins and unknown names are not reported. `--json`
-returns the full list as `missing_callees`.
+It also lists **missing callees**: the procs, verbs, registered handlers
+(`PROC_REF`) and types created with `new` that the upstream body uses and the
+target has no answer for. Those references would not compile after the port.
+For a type, the bodies of all its members are checked. A callee counts as
+available when the target reaches it through a parent type, as a verb instead of
+a proc, as a global proc or as a macro. When it lives somewhere else than
+upstream, it is listed as a **different definition**: the call compiles, and it
+may do something else. Only calls the upstream index resolved are checked, so
+unknown names are not reported, and neither are the listeners of a signal the
+body sends. `--json` returns both lists in full, as `missing_callees` and
+`substituted_callees`.
 
 When the exact path is gone but the body survives elsewhere, `port` reports
 `renamed` with the new path instead of `missing`, and searches call sites under

@@ -361,7 +361,8 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
         description=(
             "What porting a symbol from another indexed fork involves: is it "
             "missing/changed/renamed here, where would it be called from, "
-            "and what does its owner type need?"
+            "does its owner type exist, and which procs and types it uses are "
+            "absent here (missing_callees) or defined elsewhere (substituted_callees)?"
         )
     )
     def oracle_port(

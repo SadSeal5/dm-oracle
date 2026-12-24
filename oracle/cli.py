@@ -609,13 +609,26 @@ def port(
     if report.missing_callees:
         shown = report.missing_callees[:20]
         console.print(
-            f"  [yellow]missing callees[/] {len(report.missing_callees)} called or signalled "
-            f"by the upstream body, not defined in {report.target_name}:"
+            f"  [yellow]missing callees[/] {len(report.missing_callees)} used by the "
+            f"upstream {'members' if report.source.kind == 'type' else 'body'}, "
+            f"not available in {report.target_name}:"
         )
         for path in shown:
             console.print(f"    {escape(path)}")
         if len(report.missing_callees) > len(shown):
             console.print(f"    [dim]… {len(report.missing_callees) - len(shown)} more (use --json)[/]")
+    if report.substituted_callees:
+        shown_pairs = report.substituted_callees[:10]
+        console.print(
+            f"  [dim]different definition[/] {len(report.substituted_callees)} upstream callee(s) "
+            f"that {report.target_name} answers from elsewhere:"
+        )
+        for callee, found in shown_pairs:
+            console.print(f"    {escape(callee)} → {escape(found)}")
+        if len(report.substituted_callees) > len(shown_pairs):
+            console.print(
+                f"    [dim]… {len(report.substituted_callees) - len(shown_pairs)} more (use --json)[/]"
+            )
 
     if report.target_callers:
         table = Table(
