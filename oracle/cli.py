@@ -1459,6 +1459,70 @@ def context(
 
 
 @app.command()
+def signal(
+    ctx: typer.Context,
+    name: str = typer.Argument(..., help="Signal name, e.g. COMSIG_ATOM_ATTACKBY."),
+    limit: int = typer.Option(30, "--limit", "-n", min=1, help="Maximum senders and handlers to list."),
+    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
+) -> None:
+    """Show what a signal passes, who sends it and who handles it."""
+    import json
+
+    from . import signal_info
+
+    conn = _conn(ctx)
+    info = signal_info.lookup(conn, _paths(ctx).root, name)
+    if info is None:
+        similar = signal_info.similar(conn, name)
+        if as_json:
+            console.print_json(json.dumps({"error": f"no such signal: {name}", "similar": similar}))
+        else:
+            console.print(f"[red]no such signal:[/] {escape(name)}")
+            for item in similar:
+                console.print(f"  [dim]similar:[/] {escape(item)}")
+        raise typer.Exit(2)
+    if as_json:
+        console.print_json(json.dumps(info.to_dict(limit)))
+        return
+
+    console.print(f"[bold]{escape(info.name)}[/]")
+    if info.definition is not None:
+        console.print(f"  [dim]{escape(f'{info.definition.file}:{info.definition.line}')}[/]")
+        for line in info.definition.doc.splitlines():
+            console.print(f"  {escape(line)}")
+        for item in info.definition.returns:
+            about = f"  [dim]{escape(' '.join(item.doc.split()))}[/]" if item.doc else ""
+            console.print(f"  returns [cyan]{escape(item.name)}[/]{about}")
+
+    table = Table(title=f"sent by ({len(info.senders):,})", header_style="bold")
+    table.add_column("proc", overflow="fold")
+    table.add_column("passes, after the source", overflow="fold")
+    table.add_column("where", style="dim", overflow="fold")
+    for sender in info.senders[:limit]:
+        passes = "not read, see the source" if sender.passes is None else ", ".join(sender.passes) or "nothing"
+        table.add_row(escape(sender.path or "—"), escape(passes), escape(f"{sender.file}:{sender.line}"))
+    console.print(table)
+    if len(info.senders) > limit:
+        console.print(f"[dim]… {len(info.senders) - limit:,} more (raise --limit)[/]")
+
+    if info.stored_in:
+        console.print(f"[dim]also sent through[/] {escape(', '.join(info.stored_in[:5]))}")
+
+    table = Table(title=f"handled by ({len(info.handlers):,})", header_style="bold")
+    table.add_column("proc", overflow="fold")
+    table.add_column("parameters", overflow="fold")
+    table.add_column("where", style="dim", overflow="fold")
+    for handler in info.handlers[:limit]:
+        params = "[dim]unknown proc[/]" if handler.params is None else escape(handler.params)
+        if handler.not_passed:
+            params += f"\n[yellow]never passed: {escape(', '.join(handler.not_passed))}[/]"
+        table.add_row(escape(handler.path), params, escape(f"{handler.file}:{handler.line}"))
+    console.print(table)
+    if len(info.handlers) > limit:
+        console.print(f"[dim]… {len(info.handlers) - limit:,} more (raise --limit)[/]")
+
+
+@app.command()
 def overrides(
     ctx: typer.Context,
     path: str = typer.Argument(..., help="Proc path, e.g. /obj/item/proc/attack_self."),

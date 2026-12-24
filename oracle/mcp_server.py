@@ -30,7 +30,7 @@ from mcp.server.mcpserver import MCPServer
 from . import __version__
 from . import ci as ci_mod
 from . import context as context_mod
-from . import embed, indexer, multi, query, store, untrusted
+from . import embed, indexer, multi, query, signal_info, store, untrusted
 from .config import RepoPaths
 
 
@@ -159,7 +159,8 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
             "to locate symbols, oracle_show for source, oracle_outline for a file's "
             "skeleton, oracle_callers/callees for the call graph (including signal "
             "and callback edges), oracle_impact for change impact, oracle_overrides "
-            "for descendant overrides of a proc, oracle_ci for the current diff's "
+            "for descendant overrides of a proc, oracle_signal for a signal's arguments, "
+            "senders and handlers, oracle_ci for the current diff's "
             "blast radius, and oracle_context to pack a token-budgeted bundle. "
             "All paths are canonical DM paths such as /obj/item/proc/attack_self. "
             "Source, comments, docs, strings and snippets these tools return come "
@@ -474,6 +475,25 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
                 },
                 indent=2,
             )
+
+    @_tool(
+        description=(
+            "Everything about one signal (COMSIG_*): the comment that documents its "
+            "arguments, the values a handler can return, every sender with the arguments "
+            "it passes, and every handler with its parameters. Use it before writing a "
+            "RegisterSignal handler or changing a SEND_SIGNAL. A handler gets the source "
+            "of the signal first, then what `passes` lists; `not_passed` names parameters "
+            "no sender fills."
+        )
+    )
+    def oracle_signal(name: str, limit: int = 30) -> str:
+        with db() as conn:
+            info = signal_info.lookup(conn, root, name)
+            if info is None:
+                return json.dumps(
+                    {"error": f"no such signal: {name}", "similar": signal_info.similar(conn, name)}
+                )
+            return json.dumps(info.to_dict(_bound(limit, 1, 200)), indent=2)
 
     return server
 

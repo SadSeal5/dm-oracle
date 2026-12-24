@@ -181,10 +181,11 @@ oracle -r <repo> mcp --print-config  # JSON snippet for an MCP client
 oracle -r <repo> mcp --no-auto-refresh  # answer from the index as built
 ```
 
-Exposes thirteen tools over the Model Context Protocol: `oracle_stats`,
+Exposes fourteen tools over the Model Context Protocol: `oracle_stats`,
 `oracle_find`, `oracle_search`, `oracle_show`, `oracle_members`,
 `oracle_outline`, `oracle_callers`, `oracle_callees`, `oracle_impact`,
-`oracle_overrides`, `oracle_port`, `oracle_ci`, `oracle_context`.
+`oracle_overrides`, `oracle_signal`, `oracle_port`, `oracle_ci`,
+`oracle_context`.
 Structured tools return JSON; `oracle_context` returns a Markdown bundle.
 
 `oracle_search` ranks two or more plain words ("set a mob on fire") by how well
@@ -264,6 +265,20 @@ Every descendant override of a proc, and for each one whether it calls
 `..()` — keeps the parent behaviour — or breaks the chain. This is the
 question `impact` cannot answer: when you change a base proc, the overrides
 that *don't* call `..()` are the ones silently shadowing your change.
+
+### `signal`
+
+```bash
+oracle -r <repo> signal COMSIG_ATOM_ATTACKBY
+oracle -r <repo> signal COMSIG_ATOM_TOOL_ACT --json
+```
+
+What you need to write or change a signal handler: the comment above the
+`#define`, the values a handler can return, every sender with the arguments it
+passes, and every handler with its parameters. The comment is often out of date,
+so the senders are the ones to trust. A handler's parameters that no sender fills
+are marked "never passed". The string value (`atom_attackby`) works as a name
+too, and an unknown name lists similar ones.
 
 ### `diff` / `port`
 
@@ -596,6 +611,8 @@ oracle/
   query.py       find / search / hybrid search / callers / impact / overrides
   embed.py       model2vec embeddings, cosine scan, weighted RRF fusion
   multi.py       cross-fork diff and port reports
+  signatures.py  call arguments against proc parameters, for `ci`
+  signal_info.py one signal: definition, senders, handlers
   ci.py          diff → changed symbols → impact → test suggestions
   context.py     token-budgeted context bundles
   eval.py        retrieval and context gold-set metrics
@@ -625,7 +642,7 @@ most often matter in practice:
    hybrid retrieval, gold-set comparison.
 2. ~~**Local variable typing**~~ — done: `var/type/name` and `for(var/type/X in ...)`
    feed receiver inference.
-3. ~~**MCP server**~~ — done: thirteen tools over stdio.
+3. ~~**MCP server**~~ — done: fourteen tools over stdio.
 4. ~~**Multi-repo mode**~~ — done: `diff` and `port` compare two forks'
    indexes, with type-scoped call-site suggestions. Each fork keeps its own
    database because DM paths collide across forks.

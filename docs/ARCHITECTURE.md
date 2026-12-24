@@ -978,6 +978,20 @@ lines to reconstruct the old side. `--base-rev` removes the second limitation
 by reading the old file from git, at the cost of one `git show` per changed
 file.
 
+### One signal: `signal_info.py`
+
+`oracle signal` reads the `signals` and `defines` tables for one name, and the
+source for what they do not hold: the comment above the `#define`, the indented
+defines below it (the values a handler can return), and the arguments of each
+`SEND_SIGNAL`. A signal sent by another macro, such as `ADD_TRAIT`, has no
+readable arguments (`passes` is null). A macro that sends the signal in its own
+body (`EX_ACT`) is listed as `#define EX_ACT`, and a var whose default is the
+signal (`keybind_signal`) under `stored_in`: the index has no edge for either. `not_passed` names the parameters of a
+handler behind the longest list any sender passes. It stays empty when one
+sender could not be read. Over PsychonautStation's 1,664 signals, 823 have a
+comment that lists the arguments and senders that can all be read. In 136 of
+those the comment gives another number than the code passes.
+
 ## 11. Testing strategy
 
 * Parser tests use a small synthetic `.dm` file that exercises prefix forms,
