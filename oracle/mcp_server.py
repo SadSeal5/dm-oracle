@@ -364,7 +364,8 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
             "does its owner type exist, and what does it use that is absent here: "
             "procs (missing_callees), macros, types and vars (missing_defines, "
             "missing_types, missing_vars), signals undefined or never sent "
-            "(missing_signals)? Procs defined elsewhere here are in substituted_callees."
+            "(missing_signals)? Procs defined elsewhere here are in "
+            "substituted_callees, and procs whose parameters do not fit the call in changed_callees."
         )
     )
     def oracle_port(

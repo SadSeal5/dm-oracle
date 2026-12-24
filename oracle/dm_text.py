@@ -16,7 +16,8 @@ _STRING_STOPS = {
 def code_only(text: str) -> str:
     """*text* without comments and string contents, line breaks kept.
 
-    Code inside a string's ``[...]`` stays, because it is compiled.
+    A string leaves ``""`` behind, so it still counts as an argument. Code
+    inside its ``[...]`` stays in front of that, because it is compiled.
     """
     out: list[str] = []
     # Open strings, outermost first, each with the count of unclosed `[` in the
@@ -43,7 +44,7 @@ def code_only(text: str) -> str:
                 # The closing quote, or a line break: an unbalanced quote
                 # never spans lines.
                 strings.pop()
-                out.append("\n" if token == "\n" else " ")
+                out.append("\n" if token == "\n" else ' ""')
             continue
         match = _CODE_STOP.search(text, index)
         out.append(text[index:match.start() if match else size])

@@ -16,7 +16,7 @@ the labels are a lower bound, and recall is measured on them, not precision.
 A *control case* is a proc whose text is the same in both trees. The older tree
 compiles with that exact body, so anything ``port`` reports for it is suspect.
 
-The output is deterministic for two given trees and a seed. ``--exclude`` keeps a
+The output is deterministic for two given trees, a seed and a version of ``dm_text``. ``--exclude`` keeps a
 second set apart from a first one.
 """
 

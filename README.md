@@ -303,6 +303,14 @@ unknown names are not reported, and neither are the listeners of a signal the
 body sends. `--json` returns both lists in full, as `missing_callees` and
 `substituted_callees`.
 
+**Different parameters** (`changed_callees`) are callees the target has, but
+whose parameters do not fit the call the upstream body writes: a named argument
+the target does not know, a positional argument that lands on another parameter,
+or more arguments than the target takes. All of these compile, so the compiler
+does not catch them. A parameter that was only renamed is not reported for a
+positional argument, and calls through `arglist()`, `CALLBACK` and `new` are not
+checked.
+
 **Missing signals** are the signals the upstream body sends or registers that
 the target has no `#define` for, and the ones it registers that nothing in the
 target sends. The second kind compiles and then never fires, so the report names
