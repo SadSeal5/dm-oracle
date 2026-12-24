@@ -1,0 +1,76 @@
+"""`oracle audit` runs the checks over the whole code, without a diff."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from test_ci_params import _report
+from typer.testing import CliRunner
+
+from oracle import findings
+from oracle.cli import app
+
+CODE = """/obj/proc/heat(obj/source)
+	source.warm()
+
+/obj/proc/warm()
+
+/obj/pan/warm()
+	heat()
+
+/obj/pan/warm()
+	warm(1)
+"""
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    # Committed and unchanged: `ci` has nothing to say about it.
+    assert _report(tmp_path, {"pan.dm": CODE, "lid.dm": "/obj/lid/warm()\n\theat()\n"}, {}).misfits == []
+    return tmp_path
+
+
+def _audit(repo: Path, *args: str) -> list[tuple[str, str, int]]:
+    result = CliRunner().invoke(app, ["-r", str(repo), "audit", *args, "--json"])
+    assert result.exit_code == 0, result.output
+    return [(item["kind"], item["file"], item["line"]) for item in json.loads(result.output)]
+
+
+def test_the_likely_ones_come_first(repo: Path):
+    likely = [
+        (findings.MISSING, "lid.dm", 2),
+        (findings.MISSING, "pan.dm", 7),
+        (findings.REPLACED, "pan.dm", 6),
+    ]
+    assert _audit(repo) == [*likely, (findings.EXTRA, "pan.dm", 10)]
+    assert _audit(repo, "--likely") == likely
+    assert _audit(repo, "./lid.dm") == likely[:1]
+
+
+def test_the_text_output(repo: Path):
+    output = CliRunner().invoke(app, ["-r", str(repo), "audit"]).output
+    assert "lid.dm:2  /obj/proc/heat" in output and "4 finding(s)" in output
+
+
+@pytest.mark.parametrize(
+    ("registered", "extra"),
+    [
+        ("RegisterSignal(thing, COMSIG_A, PROC_REF(warm))", False),
+        ("RegisterSignals(thing, COMSIG_A,PROC_REF(warm))", False),
+        ("RegisterSignal(thing, COMSIG_A, PROC_REF(cool))", True),
+        ("RegisterSignal(thing, COMSIG_B, PROC_REF(warm))", True),
+    ],
+)
+def test_a_handler_left_in_unregister_signal(tmp_path: Path, registered: str, extra: bool):
+    """Harmless when the file registers that pair. Otherwise the call may have been meant to register."""
+    code = (
+        "/datum/proc/RegisterSignal(target, signal, proctype, override)\n"
+        "/datum/proc/RegisterSignals(target, signal, proctype, override)\n"
+        "/datum/proc/UnregisterSignal(target, signal)\n"
+        f"/obj/proc/on(thing)\n\t{registered}\n"
+        "/obj/proc/off(thing)\n\treturn\n"
+    )
+    new = code.replace("return", "UnregisterSignal(thing, COMSIG_A, PROC_REF(warm))")
+    assert len(_report(tmp_path, {"a.dm": code}, {"a.dm": new}).misfits) == extra

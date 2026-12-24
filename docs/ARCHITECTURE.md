@@ -927,6 +927,13 @@ has 7 such calls, and all 7 are mistakes. An eighth was fixed by its developers 
 d5d8abb2a. Four of the seven are not found by the argument count, because the
 callee takes the extra argument or is a builtin.
 
+**The whole tree.** `audit` hands the same checks every line as touched. Arguments
+too many come last, since most are harmless: 22 of 152 are mistakes. Only one
+harmless group is left out, a handler in `UnregisterSignal` that the file registers
+for that signal (18 calls, none a mistake). Other rules were looked at and dropped.
+Extra arguments that are only constants look harmless, for example, but they
+include real ones, such as `gib(TRUE, FALSE, TRUE)` in rites.dm.
+
 **Procs that never run.** DM runs only the last definition of a proc, and the one
 before it when that calls `..()`. `replaced.py` lists a definition that a later
 one in the same file replaces without `..()`, when the diff touches either.

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from oracle import pr_watch
+from oracle import findings, pr_watch
 from oracle.pr_watch import Finding, PullRequest, Result
 
 GAME, REPORTS = "station/game", "station/reports"
@@ -139,10 +139,10 @@ def test_each_kind_of_finding(github: GitHub):
     body = github.issues[0]["body"]
     found = [line.split("](")[0][3:] + line.split(")", 1)[1].split(":")[0] for line in body.splitlines() if "- [" in line]
     assert found == [
-        f"`b.dm:3` {pr_watch.MISSING}",
-        f"`a.dm:6` {pr_watch.OLD_PARAMETERS}",
-        f"`b.dm:4` {pr_watch.REMOVED}",
-        f"`b.dm:2` {pr_watch.EXTRA}",
+        f"`b.dm:3` {findings.MISSING}",
+        f"`a.dm:6` {findings.OLD_PARAMETERS}",
+        f"`b.dm:4` {findings.REMOVED}",
+        f"`b.dm:2` {findings.EXTRA}",
     ]
 
 
@@ -166,16 +166,16 @@ def test_one_failure_does_not_hide_the_others(github: GitHub, monkeypatch: pytes
 def test_text_of_a_pull_request_is_not_markup():
     title = "`@someone` --> <img src=x>\n# big"
     pull = PullRequest(1, title, "https://github.com/x/y/pull/1", "a" * 40, "b" * 40, "x/y")
-    finding = Finding(pr_watch.EXTRA, "a) @b --> `c.dm", 1, "/obj", "x")
+    finding = Finding(findings.EXTRA, "a) @b --> `c.dm", 1, "/obj", "x")
     body = pr_watch.render([Result(pull, [finding])], "v -->")
     assert "`'@someone' --> <img src=x> # big`" in body and "a%29%20%40b" in body
     assert pr_watch.read_state(body)["version"] == "v -->"
 
 
 def test_a_long_report_fits_an_issue():
-    findings = [Finding(pr_watch.EXTRA, f"{n}{'x' * 900}.dm", n, "/obj", "x") for n in range(400)]
+    many = [Finding(findings.EXTRA, f"{n}{'x' * 900}.dm", n, "/obj", "x") for n in range(400)]
     pulls = [PullRequest(n, "t", "u", "a" * 40, "b" * 40, "x/y") for n in range(5)]
-    body = pr_watch.render([Result(pull, findings) for pull in pulls], "v")
+    body = pr_watch.render([Result(pull, many) for pull in pulls], "v")
     assert len(body) <= pr_watch.BODY_LIMIT and "more" in body and len(pr_watch.read_state(body)["pulls"]) == 5
 
 

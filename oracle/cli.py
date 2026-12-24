@@ -856,6 +856,40 @@ def ci(
         raise typer.Exit(1)
 
 
+@app.command()
+def audit(
+    ctx: typer.Context,
+    path: str = typer.Argument("", help="Only files under this path, e.g. code/modules/mining."),
+    likely: bool = typer.Option(False, "--likely", help="Leave out the arguments too many, which are often harmless."),
+    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
+) -> None:
+    """List the mistakes in the whole code that compile without a warning."""
+    import json
+    from itertools import groupby
+
+    from .findings import EXTRA, findings_of
+
+    conn = _conn(ctx)
+    prefix = path.replace("\\", "/").removeprefix("./")
+    found = findings_of(ci_mod.audit(conn, _paths(ctx).root, prefix))
+    if likely:
+        found = [item for item in found if item.kind != EXTRA]
+    if as_json:
+        rows = [
+            {"kind": item.kind, "file": item.file, "line": item.line, "subject": item.subject, "problem": item.problem}
+            for item in found
+        ]
+        console.print_json(json.dumps(rows))
+        return
+    for kind, items in groupby(found, key=lambda item: item.kind):
+        rows = list(items)
+        console.print(f"\n[bold]{escape(kind)}[/] [dim]({len(rows):,})[/]")
+        for item in rows:
+            console.print(f"[cyan]{escape(item.file)}:{item.line}[/]  {escape(item.subject)}", soft_wrap=True, highlight=False)
+            console.print(f"    [red]{escape(item.problem)}[/]", soft_wrap=True, highlight=False)
+    console.print(f"\n[bold]{len(found):,}[/] finding(s). Read each one before changing code: some are harmless.")
+
+
 @app.command("eval")
 def eval_command(
     ctx: typer.Context,

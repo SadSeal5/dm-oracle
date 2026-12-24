@@ -191,6 +191,19 @@ def _passed(kind: str, name: str, called: str, arguments: list[str]) -> list[str
     return None
 
 
+def _was_registered(code: FileCode, passed: list[str]) -> bool:
+    """`UnregisterSignal(x, SIGNAL, PROC_REF(y))` where the file registers that very pair.
+
+    The handler was copied along and does no harm. Without such a line the call
+    may well have been meant to register.
+    """
+    wanted = ["".join(item.split()) for item in passed[1:]]
+    return len(wanted) == 2 and any(
+        ["".join(item.split()) for item in arguments[1:3]] == wanted
+        for _, arguments, _, _ in code.calls(names=("RegisterSignal", "RegisterSignals"))
+    )
+
+
 def _shifted(base: Params, override: Params) -> dict[str, None]:
     """Positions where an override reads another argument than the one it is passed."""
     return {
@@ -276,6 +289,8 @@ class Checker:
                     problems = self._constructed(callee).problems(passed)
                 else:
                     problems = self._accepted(callee).problems(passed)
+                    if problems and name == "UnregisterSignal" and _was_registered(code, passed):
+                        continue
                     if problems and called not in store.PARENT_CALLS:
                         # The receiver can be of a subtype whose override takes more.
                         problems = self._accepted(callee, overrides=True).problems(passed)
