@@ -365,7 +365,8 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
             "procs (missing_callees), macros, types and vars (missing_defines, "
             "missing_types, missing_vars), signals undefined or never sent "
             "(missing_signals)? Procs defined elsewhere here are in "
-            "substituted_callees, and procs whose parameters do not fit the call in changed_callees."
+            "substituted_callees, and procs whose parameters do not fit the call in changed_callees. "
+            "changed_parents lists overrides whose parent proc takes other parameters here."
         )
     )
     def oracle_port(

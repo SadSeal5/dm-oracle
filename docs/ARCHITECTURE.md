@@ -797,6 +797,12 @@ distinctive enough to claim one.
    `AddComponent` and `AddElement` hand their arguments to a proc of the type they
    name. No call edge records that, so `_COMPONENT_CALLS` lists the proc that
    reads them. `RemoveElement` is left out: most elements ignore its arguments.
+8. For an override, compare its parameters with the nearest parent proc in the
+   target. Positions are matched through the upstream parent, so a parameter with
+   a name of its own is not a difference. Only parameters the body reads count.
+   `New`, `Initialize`, `Attach` and the like are left out: their arguments come
+   from the code that creates the type. For those a bare `..()` is checked in
+   step 7 instead.
 
 Step 6 does not compare path strings. It walks the target's own type tree the
 way dispatch would, so a proc that moved to a parent type is not missing, only

@@ -98,6 +98,8 @@ class PortReport:
     substituted_callees: list[tuple[str, str]] = field(default_factory=list)
     # Callees that exist here but read the ported call's arguments differently.
     changed_callees: list[port_deps.ChangedCallee] = field(default_factory=list)
+    # Ported overrides whose parent proc has other parameters here.
+    changed_parents: list[port_deps.ChangedParent] = field(default_factory=list)
     # Signals the source symbol uses that the target does not define or never sends.
     missing_signals: list[port_deps.MissingSignal] = field(default_factory=list)
     # Macros, types and vars it uses that the target does not have either.
@@ -149,6 +151,16 @@ class PortReport:
                     "problems": list(callee.problems),
                 }
                 for callee in self.changed_callees
+            ],
+            "changed_parents": [
+                {
+                    "override": override.path,
+                    "parent": override.parent,
+                    "params": list(override.params),
+                    "parent_params": list(override.parent_params),
+                    "problems": list(override.problems),
+                }
+                for override in self.changed_parents
             ],
             "missing_signals": [
                 {
@@ -536,6 +548,7 @@ def port(
     report.missing_callees = needs.callees
     report.substituted_callees = needs.substituted
     report.changed_callees = needs.changed
+    report.changed_parents = needs.changed_parents
     report.missing_signals = needs.signals
     report.missing_defines = needs.defines
     report.missing_types = needs.types

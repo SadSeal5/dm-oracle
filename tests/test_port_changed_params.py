@@ -163,12 +163,12 @@ def test_new_of_an_atom_that_reads_its_own_arguments(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("call", "problems"),
     [
-        ("..()", ["argument 1 is amount, was user"]),
+        ("..()", []),
         ("..(b)", ["argument 1 is amount, was user"]),
         ("..(null, b)", []),
         ("return", []),
     ],
-    ids=["bare", "with an argument", "argument that still fits", "no parent call"],
+    ids=["bare hands on what the target passes", "with an argument", "argument that still fits", "no parent call"],
 )
 def test_a_parent_call_is_checked(tmp_path: Path, call: str, problems: list[str]) -> None:
     source = f"/obj/proc/use(user)\n\treturn\n/obj/item/use(user)\n\t{call}\n"
@@ -176,6 +176,19 @@ def test_a_parent_call_is_checked(tmp_path: Path, call: str, problems: list[str]
     payload = json.loads(_run(tmp_path, source, target, "/obj/item/proc/use", "--json"))
 
     assert [problem for changed in payload["changed_callees"] for problem in changed["problems"]] == problems
+
+
+def test_a_bare_parent_call_in_initialize_is_checked(tmp_path: Path) -> None:
+    source = "/obj/Initialize(mapload, owner)\n\treturn\n/obj/item/Initialize(mapload, owner)\n\t. = ..()\n"
+    target = "/obj/Initialize(mapload, amount, owner)\n\treturn\n/obj/item\n"
+    payload = json.loads(_run(tmp_path, source, target, "/obj/item/proc/Initialize", "--json"))
+
+    (changed,) = payload["changed_callees"]
+    assert (changed["callee"], changed["problems"]) == (
+        "/obj/proc/Initialize",
+        ["argument 2 is amount, was owner"],
+    )
+    assert payload["changed_parents"] == []
 
 
 COMPONENTS = """/datum/component/thing/Initialize(BEFORE)

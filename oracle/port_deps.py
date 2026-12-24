@@ -74,6 +74,17 @@ class ChangedCallee:
     problems: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class ChangedParent:
+    """A ported override whose parent proc in the target has other parameters."""
+
+    path: str
+    parent: str
+    params: tuple[str, ...]
+    parent_params: tuple[str, ...]
+    problems: tuple[str, ...]
+
+
 @dataclass
 class Dependencies:
     # Procs, verbs and handlers the target cannot provide, in first-use order.
@@ -82,6 +93,7 @@ class Dependencies:
     # definition the source reaches does not exist in the target.
     substituted: list[tuple[str, str]] = field(default_factory=list)
     changed: list[ChangedCallee] = field(default_factory=list)
+    changed_parents: list[ChangedParent] = field(default_factory=list)
     signals: list[MissingSignal] = field(default_factory=list)
     # Macros other than the signals above.
     defines: list[MissingDefine] = field(default_factory=list)
@@ -420,6 +432,9 @@ def _written_calls(
                     continue
                 found = answer
                 if word in store.PARENT_CALLS and not arguments:
+                    if hit.path.rsplit("/", 1)[-1] not in _CALLED_ON_THE_TYPE:
+                        # `_changed_parents` compares the same two lists.
+                        continue
                     # A bare `..()` hands on the arguments of the proc itself.
                     arguments = list(_params(source_conn, hit.path) or ())
             if not any(argument.startswith("arglist(") for argument in arguments):
@@ -496,6 +511,66 @@ def _changed_callees(
         if pair is not None:
             out.append(ChangedCallee(callee, found, pair[0].reachable, pair[1].reachable, tuple(found_problems)))
     return out
+
+
+def _changed_parents(
+    target: _Target,
+    source: _Target,
+    symbols: list[tuple[query.SymbolHit, str]],
+) -> tuple[list[ChangedParent], list[str]]:
+    """How the parent procs in the target differ for the overrides among *symbols*.
+
+    The target calls an override with the arguments of the proc it overrides, so
+    a parameter that moved there arrives in another parameter of the override.
+    That is harmless for a parameter the override never reads.
+    The second list holds the parent procs the target does not have at all. An
+    override of nothing does not compile.
+    """
+    changed: list[ChangedParent] = []
+    missing: list[str] = []
+    bodies: dict[str, str] = {}
+    for hit, text in symbols:
+        close = _matching_paren(text, text.find("(")) if "(" in text else None
+        bodies[hit.path] = bodies.get(hit.path, "") + "\n" + text[(close or 0) + 1:]
+    for path, body in bodies.items():
+        member = _split_member(path)
+        if member is None or member[0] == "/":
+            continue
+        upstream = source.on_chain(source.own_chain[1:], member[1])
+        if upstream in (None, ENGINE):
+            continue
+        parent = target.on_chain(target.own_chain[1:], member[1])
+        if parent is None and target.member(*member) is None:
+            missing.append(upstream)
+        if parent in (None, ENGINE) or member[1] in _CALLED_ON_THE_TYPE:
+            continue
+        before, after = _signature(source.conn, upstream), _signature(target.conn, parent)
+        params = _params(source.conn, path)
+        if before is None or after is None or params is None:
+            continue
+        problems = [
+            problem
+            for name, problem in _parent_problems(params, before, after)
+            if re.search(rf"(?<![\w.])(?:{name}|args)\b", body)
+        ]
+        if problems:
+            changed.append(ChangedParent(path, parent, params, after.reachable, tuple(problems)))
+    return changed, missing
+
+
+def _parent_problems(
+    params: tuple[str, ...], source: _Signature, target: _Signature
+) -> Iterator[tuple[str, str]]:
+    """``(parameter, problem)`` for an override with *params* that moves from one parent to another."""
+    before, after = source.reachable, target.reachable
+    for position, (name, meant) in enumerate(zip(params, before, strict=False)):
+        if position >= len(after):
+            if not target.open_ended:
+                yield name, f"the parent has no parameter for {name}"
+            continue
+        gets = after[position]
+        if gets not in (meant, name) and (meant in after or gets in before):
+            yield name, f"{name} gets {gets}"
 
 
 def _signal_spellings(conn: sqlite3.Connection, name: str) -> list[str]:
@@ -591,6 +666,10 @@ _COMPONENT_CALLS: dict[str, tuple[int, tuple[tuple[str, tuple[str, ...]], ...]]]
     "AddElement": (0, (("Attach", ("",)),)),
     "AddElementTrait": (2, (("Attach", ("",)),)),
 }
+# Procs whose arguments come from `new`, `AddComponent` or `AddElement` on the
+# type itself. Nothing calls them through the parent, so only a `..()` that hands
+# the arguments on has to fit the parent.
+_CALLED_ON_THE_TYPE = frozenset({"New", "Initialize", "Attach", "Detach", "on_source_add"})
 _PROC_REFERENCE = re.compile(r"\b(?:TYPE_|GLOBAL_)?PROC_REF\s*\((?:[^(),]+,)?\s*(\w+)\s*\)")
 _WORD = re.compile(r"[A-Za-z_]\w*")
 # An absolute path literal, not the division in `a/b` or the tail of `foo()/2`.
@@ -824,10 +903,13 @@ def dependencies(
     providers = _providers(target, source_conn, path, kind)
     signals = _missing_signals(target_conn, source_conn, path, kind)
     undefined = {signal.define for signal in signals if not signal.defined}
+    changed_parents, missing_parents = _changed_parents(target, source, symbols)
+    missing = [callee for callee, found in providers.items() if found is None]
     return Dependencies(
-        callees=[callee for callee, found in providers.items() if found is None],
+        callees=list(dict.fromkeys([*missing, *missing_parents])),
         substituted=[(callee, found) for callee, found in providers.items() if found and found != callee],
         changed=_changed_callees(target, source_conn, symbols, providers, path, kind),
+        changed_parents=changed_parents,
         signals=signals,
         defines=_missing_defines(target, source_conn, code, undefined),
         types=_missing_types(target, source, source_conn, code, path, kind),
