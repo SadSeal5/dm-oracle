@@ -331,6 +331,15 @@ component's `Initialize`, `AddElement` and `AddElementTrait` with the element's
 `Attach`. Calls through `arglist()` and a bare `new(...)` whose type is not
 declared on the same line are not checked.
 
+**Worth checking** (`suspect_callees`) are callees that take the call as it is,
+where the same call may do something else. An argument lands in a parameter with
+another name (`gib(FALSE)` was `no_brain`, here it is `drop_bitflags`), or an
+argument the call leaves out has another default here (`explosion` without
+`flame_range`: `0` there, `null` here). These are hints, not errors. A parameter
+counts as renamed, and is not listed, when both declared types are related or one
+name contains the other. Defaults are compared by value, so `20` and `2 SECONDS`
+are equal. A `null` argument counts as left out, because DM then uses the default.
+
 **Different parent** (`changed_parents`) is about an override, or the overrides
 of a ported type. The target calls them with the arguments of the proc they
 override there. A parameter that would receive another value, or that the parent

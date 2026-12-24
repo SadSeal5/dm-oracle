@@ -9,13 +9,14 @@ path strings. A proc that moved to a parent type still answers the call.
 
 from __future__ import annotations
 
+import functools
 import re
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import query, store
+from . import port_meaning, query, store
 from .dm_text import code_only, without_directives
 from .parser import _split_args
 from .resolve import (
@@ -98,6 +99,9 @@ class Dependencies:
     # definition the source reaches does not exist in the target.
     substituted: list[tuple[str, str]] = field(default_factory=list)
     changed: list[ChangedCallee] = field(default_factory=list)
+    # Callees that take the call as it is, where a value or a default may mean
+    # something else. `problems` holds what to look at.
+    suspect: list[ChangedCallee] = field(default_factory=list)
     changed_parents: list[ChangedParent] = field(default_factory=list)
     signals: list[MissingSignal] = field(default_factory=list)
     # Macros other than the signals above.
@@ -537,36 +541,66 @@ def _component_calls(
                     yield callee, found, arguments
 
 
+def _callee(side: _Target, path: str) -> port_meaning.Callee | None:
+    params = port_meaning.parameters(side.conn, path)
+    if params is None:
+        return None
+
+    @functools.cache
+    def body() -> str:
+        return "\n".join(text for _hit, text in _source_code(side.conn, side.macros.root, path, "proc"))
+
+    return port_meaning.Callee(side.conn, params, body)
+
+
 def _changed_callees(
     target: _Target,
-    source_conn: sqlite3.Connection,
+    source: _Target,
     symbols: list[tuple[query.SymbolHit, str]],
     providers: dict[str, str | None],
     path: str,
     kind: str,
-) -> list[ChangedCallee]:
-    """Callees that exist in the target but read the ported call's arguments differently."""
+) -> tuple[list[ChangedCallee], list[ChangedCallee]]:
+    """Callees that exist in the target but read the ported call's arguments differently.
+
+    The first list holds calls that do not fit, the second one calls that fit and
+    may mean something else.
+    """
     signatures: dict[tuple[str, str], tuple[_Signature, _Signature] | None] = {}
+    declared: dict[tuple[str, str], tuple[port_meaning.Callee | None, port_meaning.Callee | None]] = {}
     problems: dict[tuple[str, str], dict[str, None]] = {}
+    suspicions: dict[tuple[str, str], dict[str, None]] = {}
     calls = [
-        *_written_calls(target, source_conn, symbols, providers, path, kind),
-        *_component_calls(target, source_conn, symbols, path, kind),
+        *_written_calls(target, source.conn, symbols, providers, path, kind),
+        *_component_calls(target, source.conn, symbols, path, kind),
     ]
     for callee, found, arguments in calls:
         key = (callee, found)
         if key not in signatures:
-            before, after = _signature(source_conn, callee), _signature(target.conn, found)
+            before, after = _signature(source.conn, callee), _signature(target.conn, found)
             signatures[key] = (before, after) if before and after else None
+            declared[key] = (_callee(source, callee), _callee(target, found))
         pair = signatures[key]
         if pair is not None:
             for problem in _call_problems(arguments, *pair):
                 problems.setdefault(key, {})[problem] = None
-    out: list[ChangedCallee] = []
-    for (callee, found), found_problems in problems.items():
-        pair = signatures[callee, found]
-        if pair is not None:
-            out.append(ChangedCallee(callee, found, pair[0].reachable, pair[1].reachable, tuple(found_problems)))
-    return out
+        old, new = declared[key]
+        # `New` of a base type hands on to the `Initialize` that is compared with
+        # it here, so another name at the same position says nothing.
+        same_proc = callee.rsplit("/", 1)[-1] == found.rsplit("/", 1)[-1]
+        if same_proc and old is not None and new is not None:
+            for problem in port_meaning.suspicions(arguments, old, new):
+                suspicions.setdefault(key, {})[problem] = None
+
+    def described(notes: dict[tuple[str, str], dict[str, None]]) -> list[ChangedCallee]:
+        out: list[ChangedCallee] = []
+        for (callee, found), lines in notes.items():
+            pair = signatures[callee, found]
+            if pair is not None:
+                out.append(ChangedCallee(callee, found, pair[0].reachable, pair[1].reachable, tuple(lines)))
+        return out
+
+    return described(problems), described(suspicions)
 
 
 def _changed_parents(
@@ -1038,12 +1072,14 @@ def dependencies(
     signals = _missing_signals(target_conn, source_conn, path, kind)
     undefined = {signal.define for signal in signals if not signal.defined}
     defines, macro_code = _missing_defines(target, source, code, undefined)
+    changed, suspect = _changed_callees(target, source, symbols, providers, path, kind)
     changed_parents, missing_parents = _changed_parents(target, source, symbols)
     missing = [callee for callee, found in providers.items() if found is None]
     return Dependencies(
         callees=list(dict.fromkeys([*missing, *missing_parents, *_missing_macro_callees(target, source, macro_code)])),
         substituted=[(callee, found) for callee, found in providers.items() if found and found != callee],
-        changed=_changed_callees(target, source_conn, symbols, providers, path, kind),
+        changed=changed,
+        suspect=suspect,
         changed_parents=changed_parents,
         signals=signals,
         defines=defines,
