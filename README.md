@@ -361,6 +361,7 @@ oracle -r <repo> ci --staged              # pre-commit hook
 oracle -r <repo> ci --diff change.patch   # pre-generated patch, or '-' for stdin
 oracle -r <repo> ci --base-rev origin/main  # name procs removed from surviving files
 oracle -r <repo> ci --fail-on-affected --json
+oracle -r <repo> ci --fail-on-params --base-rev HEAD  # calls left on the old parameters
 ```
 
 It parses the unified diff, maps every hunk to the symbols whose line span it
@@ -403,6 +404,20 @@ changes" (`unmapped` in `--json`), and `--fail-on-unmapped` exits 1 for it. For 
 var defaults that use it, through other defines too, and follows them
 downstream. Other code, such as a declaration removed without `--base-rev`, is
 marked as unknown. Blank lines, comments and `#undef` do not count.
+
+When a proc's parameters changed, "old parameters still in use" (`parameters` in
+`--json`) lists the calls and overrides that still fit the old ones: an argument
+that now lands in another parameter, one too many, a named argument that is
+gone, or an override that reads its arguments in the old order. The DM compiler
+accepts most of these. Plain calls, `..()`, `CALLBACK`, `new` and `AddComponent`
+are covered. A call the diff changed is taken as already updated.
+`--fail-on-params` exits 1 when the list is not empty. Without `--base-rev`, only
+a proc header with its full path on one line is compared.
+
+```
+/atom/proc/set_hud_image_state  call in /datum/component/life_link/proc/update_med_hud_health
+    code/datums/components/life_link.dm:126  argument 2 is hud_icon, was hud_state
+```
 
 A changed `var` line on a type seeds only the procs that mention that var as a
 whole word: on the type, on its subtypes, and, for an override such as

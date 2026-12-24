@@ -925,9 +925,30 @@ cycle-safe, so its only bound is memory; the cap is 200,000 rather than the
    before a dispatch before a creation, and reported at the datum level
    (`/datum/unit_test/mob_damage`, not its `Run` proc), each with its reason.
 
+**Old parameters still in use.** `signatures.py` compares the parameters of each
+proc in the changed files with those the index has now. The old ones come from
+the old file (`--base-rev`) or from the removed lines. For a proc whose list
+changed it reads the arguments of every call that reaches it, with the same
+helpers as `port` (`port_deps._call_problems`), and reports those that fitted
+the old list and do not fit the new one. A call inside a hunk is skipped: its
+author had the new list in view. Overrides are compared with the definition they
+override, by position, and only a mismatch that the diff introduced is reported.
+An override that is brought in line with its parent is not blamed for calls that
+pass more than it used to take.
+
+Measured on the 60 commits in PsychonautStation's recent history (of 1,024) that
+moved, renamed or dropped a parameter, each on an index of its own tree. The check reported 8 places,
+all of them leftovers when read by hand; four are still in the code. With the
+other files of each commit put back to their old version, as if the call sites
+had been forgotten, it found every broken call but one, which sits in the body
+of a `#define`. The rule about corrected overrides was added after one false
+report in that set. Not covered: calls written in a `#define`, `arglist()`, a bare
+`new(...)`, a handler whose signal sends other arguments, and calls the index
+does not resolve.
+
 `--fail-on-affected` turns the report into a gate: exit 1 if the affected set
 is non-empty, counted before `--limit` cuts it. `--fail-on-unmapped` does the
-same for unmapped changes.
+same for unmapped changes, and `--fail-on-params` for old parameters still in use.
 
 No list is cut silently. The walk goes on past `--limit` (up to 5,000
 affected symbols), test suggestions past their 10 (up to 200), removed symbols

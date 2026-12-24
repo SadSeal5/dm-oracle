@@ -411,7 +411,9 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
     @_tool(
         description=(
             "Impact of the current working-tree diff: changed and removed "
-            "symbols, affected downstream callers, and unit tests to run."
+            "symbols, affected downstream callers, and unit tests to run. "
+            "`parameters` lists calls and overrides that still fit a proc's old "
+            "parameters; the compiler accepts most of them, so fix each one."
         )
     )
     def oracle_ci(
