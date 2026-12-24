@@ -678,6 +678,19 @@ def port(
         )
 
 
+def _used_by(item: ci_mod.Unmapped) -> str:
+    """The users of a changed define or global, as one table cell."""
+    if item.users is None:
+        return "[yellow]unknown[/]"
+    if not item.users:
+        return "nothing found"
+    more = len(item.users) - 3
+    text = escape("\n".join(item.users[:3]))
+    if more > 0:
+        text += f"\n[dim]… {'' if item.users_exact else 'at least '}{more:,} more[/]"
+    return text
+
+
 @app.command()
 def ci(
     ctx: typer.Context,
@@ -852,6 +865,7 @@ def ci(
         table = Table(title="unmapped changes", header_style="bold")
         table.add_column("in", overflow="fold")
         table.add_column("where", style="dim", overflow="fold")
+        table.add_column("used by", overflow="fold")
         for item in report.unmapped[:15]:
             where = f"{item.file}:{item.start_line}"
             if item.end_line > item.start_line:
@@ -859,14 +873,17 @@ def ci(
             table.add_row(
                 f"[yellow]{escape(item.context)}[/]" + (" (removed)" if item.removed else ""),
                 escape(where),
+                _used_by(item),
             )
         console.print(table)
         if len(report.unmapped) > 15:
             console.print(f"[dim]… {len(report.unmapped) - 15:,} more[/]")
-        console.print(
-            "[yellow]not analysed:[/] this code belongs to no indexed symbol, so what it "
-            "affects is unknown"
-        )
+        unknown = sum(item.users is None for item in report.unmapped)
+        if unknown:
+            console.print(
+                f"[yellow]not analysed:[/] {unknown:,} of these belong to no indexed symbol and "
+                "declare no name to look for, so what they affect is unknown"
+            )
 
     if ordered:
         table = Table(title="affected downstream", header_style="bold")

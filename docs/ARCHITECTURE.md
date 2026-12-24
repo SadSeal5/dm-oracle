@@ -810,12 +810,24 @@ cycle-safe, so its only bound is memory; the cap is 200,000 rather than the
    the proc that contained it.
    Changed code that no symbol covers is collected as `unmapped`, one entry per
    run of lines, with the first line of its top-level construct
-   (`GLOBAL_LIST_INIT(phobia_types, list(`). It seeds nothing, so without the
-   entry the report would read as "affects nothing". A pure deletion counts when
+   (`GLOBAL_LIST_INIT(phobia_types, list(`). Without the entry the report would
+   read as "affects nothing". A pure deletion counts when
    a removed line at column 0 sat between two symbols, or when the old file from
    `--base-rev` shows that no symbol held it. Stale files are skipped: their
    line numbers do not match. In 322 recent commits of PsychonautStation's
    history, 25% change such code, mostly defines and global lists.
+
+   A `#define` or `GLOBAL_*` entry declares a name, and `define_users.py` finds
+   the code that uses it: procs that mention it as a word (`GLOB.name` for a
+   global), including in an argument default, var defaults, and the users of
+   every define whose value mentions it. A define that its own file undefines
+   again is looked up in that file only. The procs are reported at depth 1 with
+   the name as their root, and the vars count as changed defaults (step 4). The
+   search stops at 200 names or 5,000 users and says so in a note. Not covered:
+   a global whose initial value uses the changed define, and arguments of a
+   declaring macro such as `ADMIN_VERB(...)`. Checked against a plain text scan
+   for 400 defines of PsychonautStation, it found 2,939 of 2,960 mentions inside
+   procs and vars; the other 21 were such macro arguments.
 3. **Recover removed symbols.** A deleted file has no new side and no index
    rows, so the removed lines are rebuilt into text (padded so line numbers
    match the old file) and parsed with `parse_source`. Every path the index no

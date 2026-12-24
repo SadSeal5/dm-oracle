@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import query, store
+from .define_users import UserFinder, Users, declared_name
 from .parser import (
     MACRO_BODY_FLAG, ParsedFile, ParsedSymbol, _blank_block_comments, parse_source,
 )
@@ -78,12 +79,17 @@ class RemovedSymbol:
     callers_total_exact: bool = True
 
 
+USERS_SHOWN = 50  # users of one define or global listed in the JSON report
+
+
 @dataclass
 class Unmapped:
-    """Changed code that belongs to no indexed symbol, so nothing was expanded.
+    """Changed code that belongs to no indexed symbol.
 
     ``context`` is the first line of the top-level construct the code is in, such
-    as ``GLOBAL_LIST_INIT(phobia_types, list(``.
+    as ``GLOBAL_LIST_INIT(phobia_types, list(``. ``users`` are the procs and vars
+    that use the define or global it declares (see `define_users`), or None when
+    the code declares no name to look for.
     """
 
     file: str
@@ -91,6 +97,8 @@ class Unmapped:
     end_line: int
     context: str
     removed: bool = False  # the code is gone; the lines are where it was
+    users: list[str] | None = None
+    users_exact: bool = True  # False when the search for users stopped early
 
     def to_dict(self) -> dict:
         return {
@@ -99,6 +107,9 @@ class Unmapped:
             "end_line": self.end_line,
             "context": self.context,
             "removed": self.removed,
+            "users": None if self.users is None else self.users[:USERS_SHOWN],
+            "users_total": None if self.users is None else len(self.users),
+            "users_total_exact": self.users_exact,
         }
 
 
@@ -639,6 +650,52 @@ def unmapped_changes(
     return found
 
 
+def find_users(
+    conn: sqlite3.Connection,
+    root: Path,
+    unmapped: list[Unmapped],
+    notes: list[str],
+    limit: Limit,
+) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """Fill in ``users`` of each entry, and return what the change reaches through them.
+
+    The first result maps a proc to the names it uses (``#define MAX_HEAT``), the
+    second a type to its vars whose default uses one, as `type_var_names` does.
+    """
+    procs: dict[str, set[str]] = {}
+    type_vars: dict[str, set[str]] = {}
+    finder = UserFinder(conn, root)
+    found_for: dict[tuple[str, bool, str], Users] = {}
+    for item in unmapped:
+        declared = declared_name(item.context)
+        if declared is None:
+            continue
+        name, is_global_var = declared
+        key = (name, is_global_var, item.file)
+        found = found_for.get(key)
+        if found is None:
+            found = found_for[key] = finder.find(*key)
+            label = f"GLOB.{name}" if is_global_var else name
+            for count, kept, what in (
+                (len(found.procs), sorted(found.procs)[:MEMBER_LIMIT], "procs"),
+                (len(found.vars), sorted(found.vars)[:VAR_USER_LIMIT], "var defaults"),
+            ):
+                limit.add(len(kept), count, exact=not found.cut)
+                if count > len(kept) or found.cut:
+                    more = "at least " if found.cut else ""
+                    notes.append(
+                        f"{more}{count:,} {what} use {label}; only {len(kept):,} were expanded"
+                    )
+                for user in kept:
+                    if isinstance(user, str):
+                        procs.setdefault(user, set()).add(label)
+                    else:
+                        type_vars.setdefault(user[0], set()).add(user[1])
+        item.users = found.paths()
+        item.users_exact = not found.cut
+    return procs, type_vars
+
+
 def _covers(spans: list[tuple[int, int]], first: int, last: int) -> bool:
     return any(start <= first and last <= end for start, end in spans)
 
@@ -989,9 +1046,10 @@ def _ancestor_scope(
     scope: dict[str, set[str]] = {}
     placeholders = ",".join("?" for _ in chain)
     for name in sorted(var_names):
+        # `+kind`: there are 200,000 vars, so look the name up first.
         rows = conn.execute(
             f"SELECT DISTINCT parent FROM symbols "
-            f"WHERE kind = 'var' AND name = ? AND parent IN ({placeholders})",
+            f"WHERE +kind = 'var' AND name = ? AND parent IN ({placeholders})",
             (name, *chain),
         ).fetchall()
         declared = {row["parent"] for row in rows}
@@ -1009,6 +1067,12 @@ class _LazyResolver:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
         self._resolver = None
+        self._children: dict[str, list[str]] | None = None
+
+    def children(self) -> dict[str, list[str]]:
+        if self._children is None:
+            self._children = query.type_children(self.conn)
+        return self._children
 
     def get(self):
         if self._resolver is None:
@@ -1060,7 +1124,7 @@ def _typed_member_readers(
     declared: dict[str, set[str]] = {}
     for name in names:
         rows = conn.execute(
-            "SELECT DISTINCT parent FROM symbols WHERE kind = 'var' AND name = ?", (name,)
+            "SELECT DISTINCT parent FROM symbols WHERE +kind = 'var' AND name = ?", (name,)
         ).fetchall()
         declared[name] = {row["parent"] for row in rows if row["parent"]}
 
@@ -1121,7 +1185,9 @@ def var_seed_procs(
     With a *resolver*, also the procs elsewhere that read the var through a
     typed reference (``H.foo``; see `_typed_member_readers`).
     """
-    family = query.type_family(conn, type_path)
+    family = query.type_family(
+        conn, type_path, children=resolver.children() if resolver is not None else None
+    )
     readers = set(_var_readers(conn, family, var_names))
     scope = _ancestor_scope(conn, type_path, var_names)
     by_names: dict[frozenset[str], set[str]] = {}
@@ -1137,6 +1203,7 @@ def var_seed_procs(
 
 
 MEMBER_LIMIT = 1000
+VAR_USER_LIMIT = 200  # var defaults followed per changed define; each one costs a search
 
 
 def _member_procs(
@@ -1166,6 +1233,7 @@ def expand(
     seed_limit: Limit | None = None,
     seeded: set[str] | None = None,
     resolver: "_LazyResolver | None" = None,
+    users: dict[str, set[str]] | None = None,
 ) -> dict[str, Affected]:
     """Transitive reverse dependencies of the changed symbols.
 
@@ -1191,6 +1259,9 @@ def expand(
     directly is the most relevant test there is (see `suggest_tests`).
     *resolver* types the receivers of ``x.var`` reads; one is built on first
     use when not given.
+
+    *users* maps a proc to the changed defines and globals it uses. No symbol
+    stands for those, so the proc itself is reported, at depth 1.
     """
     lazy = resolver or _LazyResolver(conn)
     var_map: dict[str, set[str]] | None = None
@@ -1237,14 +1308,14 @@ def expand(
                 seed_type(type_path)
 
     if seeded is not None:
-        seeded.update(roots)
+        seeded.update(roots, users or ())
     seen = set(roots)
     affected: dict[str, Affected] = {}
     frontier = set(roots)
     synthetic_clause = "" if include_synthetic else " AND c.synthetic = 0"
 
     for depth in range(1, max_depth + 1):
-        if not frontier or len(affected) >= limit:
+        if not (frontier or (users and depth == 1)) or len(affected) >= limit:
             break
         next_frontier: set[str] = set()
         items = list(frontier)
@@ -1289,6 +1360,15 @@ def expand(
                     break
             if len(affected) >= limit:
                 break
+        if depth == 1:
+            for path in sorted(users or ()):
+                known = path in seen
+                roots.setdefault(path, set()).update(users[path])
+                if known or len(affected) >= limit or (test_prefix and path.startswith(test_prefix)):
+                    continue
+                seen.add(path)
+                next_frontier.add(path)
+                affected[path] = Affected(symbol=None, depth=1, roots=roots[path])
         frontier = next_frontier
 
     if affected:
@@ -1620,6 +1700,12 @@ def analyze_diff(
     removed = removed[:REMOVED_LIMIT]
 
     unmapped = unmapped_changes(conn, root, diffs, set(stale), old_sources)
+    users, user_vars = find_users(conn, root, unmapped, notes, limits["seeds"])
+    changed_vars = type_var_names(conn, diffs)
+    for owner, names in user_vars.items():
+        # An empty set means "names unknown" and already covers every proc.
+        if changed_vars.get(owner) != set():
+            changed_vars.setdefault(owner, set()).update(names)
 
     scan_limit = max(limit, AFFECTED_SCAN_LIMIT)
     # The walk runs even at `--depth 0`: with no expansion it still finds the
@@ -1634,11 +1720,12 @@ def analyze_diff(
         limit=scan_limit,
         test_prefix=test_prefix,
         include_synthetic=include_synthetic,
-        var_changed_types=type_var_names(conn, diffs),
+        var_changed_types=changed_vars,
         notes=notes,
         seed_limit=limits["seeds"],
         seeded=seeds,
         resolver=resolver,
+        users=users,
     )
     # `expand` stops adding at the scan limit, so the count is a lower bound.
     affected_exact = len(affected) < scan_limit
