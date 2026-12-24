@@ -74,6 +74,7 @@ def test_a_call_that_no_longer_fits_is_reported(
         ("helper(a, b)", "user, tool", "user, ..."),
         ("helper(arglist(b))", "user, tool", "user"),
         ("helper(tool = b, user = a)", "user, tool", "tool, user"),
+        ("helper(\n\t\ta,\n\t\tb,\n\t)", "user, tool, extra", "user, tool"),
     ],
     ids=[
         "new optional parameter",
@@ -83,6 +84,7 @@ def test_a_call_that_no_longer_fits_is_reported(
         "variadic",
         "arglist",
         "named in any order",
+        "comma behind the last argument",
     ],
 )
 def test_a_call_that_still_fits_is_not_reported(tmp_path: Path, call: str, before: str, after: str) -> None:
@@ -174,6 +176,60 @@ def test_a_parent_call_is_checked(tmp_path: Path, call: str, problems: list[str]
     payload = json.loads(_run(tmp_path, source, target, "/obj/item/proc/use", "--json"))
 
     assert [problem for changed in payload["changed_callees"] for problem in changed["problems"]] == problems
+
+
+COMPONENTS = """/datum/component/thing/Initialize(BEFORE)
+\treturn
+/datum/component/thing/on_source_add(source, BEFORE)
+\treturn
+/datum/element/thing/Attach(datum/target, BEFORE)
+\treturn
+"""
+
+
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        ("AddComponent(/datum/component/thing, a, b)", {"/datum/component/thing/proc/Initialize": 2}),
+        ("a.LoadComponent(/datum/component/thing, a, b)", {"/datum/component/thing/proc/Initialize": 2}),
+        (
+            "AddComponentFrom(REF(a), /datum/component/thing, a, b)",
+            {"/datum/component/thing/proc/Initialize": 2, "/datum/component/thing/proc/on_source_add": 3},
+        ),
+        ("a?.AddElement(/datum/element/thing, a, b)", {"/datum/element/thing/proc/Attach": 3}),
+        ("AddElementTrait(TRAIT_X, a, /datum/element/thing, a, b)", {"/datum/element/thing/proc/Attach": 3}),
+        ("AddComponent(/datum/component/thing, a)", {}),
+        ("AddComponent(/datum/component/thing)", {}),
+        ("AddElement(b, a, b)", {}),
+        ("RemoveElement(/datum/element/thing, a, b)", {}),
+    ],
+)
+def test_the_arguments_of_components_and_elements_are_checked(
+    tmp_path: Path, call: str, expected: dict[str, int]
+) -> None:
+    source = COMPONENTS.replace("BEFORE", "owner, amount") + f"/obj/item/proc/ported(a, b)\n\t{call}\n"
+    target = COMPONENTS.replace("BEFORE", "owner") + "/obj/item\n"
+    payload = json.loads(_run(tmp_path, source, target, "/obj/item/proc/ported", "--json"))
+
+    assert {changed["callee"]: changed["problems"] for changed in payload["changed_callees"]} == {
+        callee: [f"takes {passed - 1} arguments, the call passes {passed}"] for callee, passed in expected.items()
+    }
+
+
+def test_a_component_argument_the_target_does_not_know_is_reported(tmp_path: Path) -> None:
+    source = (
+        "/datum/component/thing/Initialize(owner, silent)\n\treturn\n"
+        "/obj/item/proc/ported(a)\n\tAddComponent( \\\n\t\t/datum/component/thing, \\\n"
+        "\t\towner = a, \\\n\t\tsilent = TRUE, \\\n\t)\n"
+    )
+    target = "/datum/component/thing/Initialize(owner)\n\treturn\n/obj/item\n"
+    payload = json.loads(_run(tmp_path, source, target, "/obj/item/proc/ported", "--json"))
+
+    (changed,) = payload["changed_callees"]
+    assert (changed["callee"], changed["problems"]) == (
+        "/datum/component/thing/proc/Initialize",
+        ["no parameter silent"],
+    )
 
 
 def test_a_shorter_override_still_hands_arguments_to_its_parent(tmp_path: Path) -> None:
