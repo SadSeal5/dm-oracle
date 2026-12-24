@@ -104,6 +104,26 @@ def test_expand_walks_transitive_callers(conn: sqlite3.Connection) -> None:
     assert affected["/proc/top"].roots == {"/proc/leaf"}
 
 
+def test_a_base_call_names_every_changed_override(conn: sqlite3.Connection) -> None:
+    file_id = _file(conn, "code/foo.dm")
+    overrides = [f"/obj/item/{name}/proc/use" for name in ("axe", "bat", "cup", "dye")]
+    add_symbol(conn, file_id, "proc", "/obj/item/proc/use", parent="/obj/item")
+    for path in overrides:
+        owner = path.removesuffix("/proc/use")
+        add_symbol(conn, file_id, "type", owner)
+        add_symbol(conn, file_id, "proc", path, parent=owner)
+        store.insert_inherits(conn, file_id, [(owner, "/obj/item", 0)])
+    caller = add_symbol(conn, file_id, "proc", "/proc/other")
+    add_call(conn, file_id, caller, "use", line=4)
+    conn.execute("UPDATE calls SET callee_path = '/obj/item/proc/use'")
+    conn.commit()
+
+    seeds = [query.get_symbol(conn, path)[0] for path in overrides]
+    affected = ci.expand(conn, seeds, max_depth=1)
+
+    assert affected["/proc/other"].roots == set(overrides)
+
+
 def test_expand_pulls_in_members_of_a_changed_type(conn: sqlite3.Connection) -> None:
     file_id = _file(conn, "code/foo.dm")
     add_symbol(conn, file_id, "type", "/obj/item")
