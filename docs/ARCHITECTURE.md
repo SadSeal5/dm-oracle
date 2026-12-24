@@ -73,6 +73,37 @@ same length. Only the parser sees that text: names, signatures and bodies are
 sliced from the real source, where the joined identifier reads `a/b/c/d/e/f`, and
 `_add_joined_levels` adds the implicit types of the levels in between.
 
+### Damaged declarations
+
+Some valid DM is a syntax error for the grammar: `4 SECONDS * x`, a multi-line
+`#define` inside a proc, a raw string `@@...@`, a local named `final`, a macro
+that takes an indented body. The error does not stay where it is. Recovery runs
+on, and the procs behind it disappear or keep only their header line. In
+`icons.dm`, one `#define` inside `getFlatIcon` hid 20 of the procs after it.
+
+`recover.py` contains that. When a tree has an error, or an indented line at the
+top level, a text scan lists the declarations at column 0. The scan knows
+strings, embedded expressions, comments and brackets, but not the grammar. A
+declaration whose node is absent, ends before its last line of code, runs into
+the next one or has an error in its path or parameters is damaged. Damaged
+declarations are blanked and the file is parsed again, until the rest is intact.
+Each one is then read alone, in the first form that works:
+
+1. as written, which is enough when the error came from another declaration;
+2. simplified: comments blanked, and the constructs above replaced by something
+   that means the same to the parser (`4 SECONDS` becomes `4.0000000`);
+3. without its unreadable statements. The statements go back one by one under
+   the header, as long as the result parses.
+
+The third form still gives the symbol its full span and signature, and only the
+calls in the dropped statements are missing. Every text has the length and line
+breaks of the file, so offsets are valid and text is read from the real source.
+A file whose first tree is intact is parsed once, as before.
+
+On PsychonautStation, 173 declarations in 31 files needed this: 141 read as
+written, 26 simplified and 5 in part. The last one keeps an error in its
+parameters, but was and is indexed whole. The parse time of the whole tree did not change.
+
 ### Defines
 
 `#define` is line-oriented, and the grammar is not a reliable source for it:
@@ -629,6 +660,9 @@ index file (470 to 569 MB on PsychonautStation).
 Schema v13 changes no table. The parser now indexes procs on deep type paths
 whole (§1). A v12 index holds them cut short or not at all, and a refresh would
 fix only the files it re-parses, so a v12 index is rebuilt.
+
+Schema v14 changes no table either. It marks the indexes that hold damaged
+declarations whole (§1).
 
 `run_index` first decides which files to parse (stat, then read and hash only
 what changed). With 64 or more to parse, it parses them in a fork-based
