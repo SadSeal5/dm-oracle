@@ -1,0 +1,56 @@
+"""One flat list of the mistakes a `ci` report names, for `oracle audit` and the PR check."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass
+
+from .ci import CIReport
+from .misplaced import CHECKED
+
+OLD_PARAMETERS = "still fits the old parameters"
+MISSING = "leaves out an argument"
+MISPLACED = "closes a parenthesis in the wrong place"
+EXTRA = "passes an argument its callee does not take (often harmless)"
+REMOVED = "calls something the PR removes"
+REPLACED = "is defined again in the same file"
+
+
+@dataclass(frozen=True)
+class Finding:
+    kind: str
+    file: str
+    line: int
+    subject: str
+    problem: str
+
+    @property
+    def key(self) -> str:
+        """The same for the same mistake after an unrelated push moved its line."""
+        problem = re.sub(r":\d+|\bline \d+", "", self.problem)
+        text = "\0".join((self.kind, self.file, self.subject, problem))
+        return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+def findings_of(report: CIReport) -> list[Finding]:
+    """What a `ci` report says is wrong, without the parts that only describe impact."""
+    found = []
+    for changed in report.parameters:
+        for place in [*changed.calls, *changed.overrides]:
+            found.append(Finding(OLD_PARAMETERS, place.file, place.line, changed.path, "; ".join(place.problems)))
+    for misfit in report.misfits:
+        call = misfit.call
+        if misfit.callee in CHECKED:
+            kind = MISPLACED
+        else:
+            kind = MISSING if any(problem.startswith("leaves out") for problem in call.problems) else EXTRA
+        found.append(Finding(kind, call.file, call.line, misfit.callee, "; ".join(call.problems)))
+    for symbol in report.removed:
+        for edge in symbol.callers:
+            file = edge.caller_file or symbol.file
+            found.append(Finding(REMOVED, file, edge.line, symbol.path, f"called as {edge.callee_raw}"))
+    for item in report.replaced:
+        found.append(Finding(REPLACED, item.file, item.line, item.path, item.problem))
+    order = [MISSING, MISPLACED, OLD_PARAMETERS, REMOVED, REPLACED, EXTRA]
+    return sorted(set(found), key=lambda item: (order.index(item.kind), item.file, item.line, item.subject))

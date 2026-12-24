@@ -24,6 +24,7 @@ import hashlib
 import re
 import sqlite3
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -959,6 +960,29 @@ def argument_checker(
     return Checker(conn, root, before, touched)
 
 
+def _all_misfits(checker: Checker, needs: Needs) -> list[Misfit]:
+    """Every call in the touched lines whose arguments are wrong, by place."""
+    misplaced = find_misplaced(checker)
+    # The delay is also one argument too many for the callback: say it once.
+    timers = {(item.call.file, item.call.line) for item in misplaced if item.callee == TIMER}
+    return sorted(
+        [
+            *(item for item in checker.misfits() if (item.call.file, item.call.line) not in timers),
+            *needs.misfits(),
+            *misplaced,
+        ],
+        key=lambda item: (item.call.file, item.call.line, item.callee),
+    )
+
+
+def audit(conn: sqlite3.Connection, root: Path, prefix: str = "") -> CIReport:
+    """The checks that need no older version, run on every indexed file under *prefix*."""
+    files = [row["path"] for row in conn.execute("SELECT path FROM files ORDER BY path")]
+    touched = {path: [(1, sys.maxsize)] for path in files if path.startswith(prefix)}
+    checker = Checker(conn, root, {}, touched)
+    return CIReport(misfits=_all_misfits(checker, Needs(checker)), replaced=find_replaced(checker))
+
+
 def _materialized(parsed: ParsedFile, macro_procs: MacroProcs | None) -> list[ParsedSymbol]:
     """The parsed symbols, with each macro body named as the index names it.
 
@@ -1878,9 +1902,6 @@ def analyze_diff(
 
     arguments = argument_checker(conn, root, diffs, old_sources)
     needs = Needs(arguments)
-    misplaced = find_misplaced(arguments)
-    # The delay is also one argument too many for the callback: say it once.
-    timers = {(item.call.file, item.call.line) for item in misplaced if item.callee == TIMER}
     return CIReport(
         base_rev=base_rev,
         stale_files=stale,
@@ -1889,14 +1910,7 @@ def analyze_diff(
         removed=removed,
         unmapped=unmapped,
         parameters=merge_changes(arguments.run(), needs.left_behind()),
-        misfits=sorted(
-            [
-                *(item for item in arguments.misfits() if (item.call.file, item.call.line) not in timers),
-                *needs.misfits(),
-                *misplaced,
-            ],
-            key=lambda item: (item.call.file, item.call.line, item.callee),
-        ),
+        misfits=_all_misfits(arguments, needs),
         replaced=find_replaced(arguments),
         affected=shown,
         tests=tests,

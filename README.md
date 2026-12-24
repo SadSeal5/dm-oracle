@@ -381,7 +381,8 @@ Calls the diff wrote or changed are checked as well: "arguments that do not fit
 the callee" (`misfits` in `--json`) lists those that pass too many arguments, or
 a named one that does not exist. BYOND drops the extra ones without a word. A
 callee that has `...` in its header or uses `args` takes anything, and an
-override with a longer list counts too.
+override with a longer list counts too. A handler left in `UnregisterSignal` is not
+listed when the same file registers it for that signal.
 
 The same list has the calls that leave out an argument the callee needs, one it
 reads a var or calls a proc of before testing it. BYOND passes `null`, and the
@@ -470,6 +471,24 @@ the issue stops the comments, and disabling the workflow stops the checks. A run
 with no new push ends within seconds; otherwise every open pull request is checked
 again, which took 4 minutes for four. It needs the `gh` command, signed in. GitHub
 turns a schedule off when a public repository has no activity for 60 days.
+
+### `audit`
+
+The checks of `ci` that need no older version, run over the whole code: a needed
+argument left out, a parenthesis in the wrong place, a proc defined twice in one
+file, and arguments too many.
+
+```bash
+oracle -r <repo> audit                       # everything
+oracle -r <repo> audit code/modules/mining   # one folder or file
+oracle -r <repo> audit --likely              # without the arguments too many
+oracle -r <repo> audit --json
+```
+
+Most of these mistakes sit in old code, where no pull request shows them. All of
+PsychonautStation takes about a minute. `--likely` lists 46 places there, and 39 of
+them are mistakes when read by hand. Of the 152 calls with arguments too many only
+22 are, since BYOND drops the extra ones and most were leftovers.
 
 ### `context` / `symbol-context`
 
@@ -597,6 +616,7 @@ oracle/
   needs.py       calls that leave out an argument their callee needs, for `ci`
   misplaced.py   a delay or type test on the wrong side of a parenthesis, for `ci`
   replaced.py    procs that never run because their file defines them again, for `ci`
+  findings.py    the mistakes of a `ci` report as one list, for `audit` and `pr_watch`
   pr_watch.py    `ci` over another repository's open pull requests, reported in an issue
   signal_info.py one signal: definition, senders, handlers
   ci.py          diff → changed symbols → impact → test suggestions

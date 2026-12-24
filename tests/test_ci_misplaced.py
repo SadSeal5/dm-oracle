@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from test_ci_params import _report
 
-from oracle import pr_watch
+from oracle import findings
 from oracle.ci import CIReport
 
 SETUP = """#define CALLBACK new /datum/callback
@@ -67,7 +67,7 @@ def test_types_joined_inside_the_parentheses(tmp_path: Path, line: str, problem:
 
 def test_the_watcher_does_not_call_it_harmless(tmp_path: Path):
     report = _check(tmp_path, "addtimer(CALLBACK(src, PROC_REF(stop), 5 SECONDS))")
-    assert [item.kind for item in pr_watch.findings_of(report)] == [pr_watch.MISPLACED]
+    assert [item.kind for item in findings.findings_of(report)] == [findings.MISPLACED]
 
 
 def test_old_ones_only_count_when_touched(tmp_path: Path):
