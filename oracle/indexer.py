@@ -297,10 +297,22 @@ def _sync_implicit_types(conn: sqlite3.Connection) -> None:
     )
 
 
-def _finish_types(conn: sqlite3.Connection) -> None:
+def _finish_types(
+    conn: sqlite3.Connection,
+    paths: RepoPaths,
+    report: IndexReport,
+    defines: dict[str, str] | None = None,
+) -> None:
     """Settle macro procs and type rows once every file's rows are written."""
+    # First, because a macro such as `SUBSYSTEM_DEF` declares a type as well.
+    lost: set[str] = set()
+    materialize_macro_procs(conn, lost)
+    if lost:
+        # An earlier dedupe may have dropped other declarations of these types.
+        report.touched_types |= lost
+        _reindex_declarers(conn, paths, report, defines=defines)
+        materialize_macro_procs(conn)
     _dedupe(conn)
-    materialize_macro_procs(conn)
     _sync_implicit_types(conn)
     _refresh_type_hashes(conn)
 
@@ -630,7 +642,7 @@ def run_index(
         if report.files_indexed or report.files_removed or force:
             store.set_meta(conn, "embeddings_dirty", "1")
         # Before the totals: provisional macro bodies become procs or go away.
-        _finish_types(conn)
+        _finish_types(conn, paths, report, defines)
         if full_build:
             # Same transaction as the suspend and the symbol writes: a failed
             # build rolls the dropped triggers back with the rows. After the
@@ -776,7 +788,7 @@ def ensure_fresh(paths: RepoPaths, quiet: bool = True) -> IndexReport | None:
             if report.files_indexed or report.files_removed:
                 store.set_meta(conn, "embeddings_dirty", "1")
 
-            _finish_types(conn)
+            _finish_types(conn, paths, report)
             totals = store.stats(conn)
             report.symbols = totals["symbols"]
             report.calls = totals["calls"]

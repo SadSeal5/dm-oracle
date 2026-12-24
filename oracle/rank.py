@@ -159,6 +159,31 @@ def index_symbols(
     )
 
 
+def reindex_file(conn: sqlite3.Connection, file_id: int) -> None:
+    """Write the search rows of one file again, from its stored symbols."""
+    rows = conn.execute(
+        """
+        SELECT s.*, symbols_fts.body AS body
+        FROM symbols s LEFT JOIN symbols_fts ON symbols_fts.rowid = s.id
+        WHERE s.file_id = ? ORDER BY s.id
+        """,
+        (file_id,),
+    ).fetchall()
+    ids = [int(row["id"]) for row in rows]
+    conn.executemany("DELETE FROM search_fts WHERE rowid = ?", [(symbol_id,) for symbol_id in ids])
+    symbols = [
+        ParsedSymbol(
+            kind=row["kind"], path=row["path"], name=row["name"], parent=row["parent"],
+            signature=row["signature"], start_line=row["start_line"], end_line=row["end_line"],
+            start_byte=row["start_byte"], end_byte=row["end_byte"], doc=row["doc"],
+            body=row["body"] or "",
+        )
+        for row in rows
+    ]
+    # The stored bodies are already cut to the length the index keeps.
+    index_symbols(conn, ids, symbols, max((len(sym.body) for sym in symbols), default=0))
+
+
 def rename_symbol(conn: sqlite3.Connection, symbol_id: int, name: str, parent: str | None) -> None:
     """Follow a symbol that got its final path after its file was written."""
     conn.execute(

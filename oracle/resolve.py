@@ -550,6 +550,7 @@ _TRAILING_TYPE_PATH = re.compile(r"(?:^|[\s;}])((?:/\w+)+)\s*$")
 _MAX_EXPANSION_DEPTH = 8
 # A proc header with no body: `/type/path/name(` up to the matching paren.
 _PROC_HEADER = re.compile(r"^(?:/\w+)+\s*\(")
+_TYPE_PATH = re.compile(r"(?:/[A-Za-z_]\w*){2,}")
 
 
 class _MacroTable:
@@ -678,7 +679,7 @@ def _declared_type(signature: str | None, name: str) -> str | None:
 
 @dataclass(frozen=True)
 class MacroProc:
-    """The proc that a macro invocation declares, as the parser would index it."""
+    """The proc or type that a macro invocation declares, as the parser would index it."""
 
     kind: str
     path: str
@@ -687,14 +688,14 @@ class MacroProc:
     params: tuple[tuple[str, str | None, int], ...]
 
 
-def _trailing_proc_header(expanded: str) -> str | None:
-    """The proc header an expansion ends with, if it ends with one.
+def _trailing_declaration(expanded: str) -> str:
+    """What an expansion ends with, after its last top-level ``;`` or ``}``.
 
     ``ADMIN_VERB(game_panel, ...)`` expands to a type block, a verb with a
     braced body and finally ``/datum/admin_verb/game_panel/__avd_do_verb(client/user,
     list/structured_args)`` with no body: the macro's indented lines are that
-    proc's body. Only text after the last top-level ``;`` or ``}`` counts, so
-    a macro that ends in a braced proc or a type path declares nothing here.
+    proc's body. ``SUBSYSTEM_DEF(air)`` ends with the type path
+    ``/datum/controller/subsystem/air``, and the lines below it are its vars.
     """
     depth = 0
     quote: str | None = None
@@ -718,15 +719,11 @@ def _trailing_proc_header(expanded: str) -> str | None:
         elif char == ";" and depth == 0:
             start = index + 1
         index += 1
-    tail = expanded[start:].strip()
-    match = _PROC_HEADER.match(tail)
-    if match is None or _matching_paren(tail, match.end() - 1) != len(tail) - 1:
-        return None
-    return tail
+    return expanded[start:].strip()
 
 
 class MacroProcs:
-    """Which proc a top-level macro invocation with an indented body declares.
+    """Which proc or type a top-level macro invocation with an indented body declares.
 
     The expansion comes from the indexed ``#define`` bodies; the header it ends
     with is run through the parser so the path, kind and params are exactly
@@ -751,8 +748,12 @@ class MacroProcs:
 
     def _target(self, name: str, args: str) -> MacroProc | None:
         expanded = self.macros.expand(name, args)
-        header = _trailing_proc_header(expanded) if expanded else None
-        if header is None:
+        header = _trailing_declaration(expanded) if expanded else ""
+        if _TYPE_PATH.fullmatch(header):
+            parent, _, last = header.rpartition("/")
+            return MacroProc("type", header, last, parent, ())
+        match = _PROC_HEADER.match(header)
+        if match is None or _matching_paren(header, match.end() - 1) != len(header) - 1:
             return None
         parsed = parse_source(f"{header}\n\treturn\n".encode("utf-8", "replace"), "<macro>")
         procs = [s for s in parsed.symbols if s.kind in ("proc", "verb")]
@@ -767,23 +768,28 @@ class MacroProcs:
         return MacroProc(proc.kind, proc.path, proc.name, proc.parent, params)
 
 
-def materialize_macro_procs(conn: sqlite3.Connection) -> dict[str, int]:
-    """Give each macro body the proc its macro declares, or drop it.
+def materialize_macro_procs(
+    conn: sqlite3.Connection, lost_types: set[str] | None = None
+) -> dict[str, int]:
+    """Give each macro body the proc or type its macro declares, or drop it.
 
     The parser indexes the indented body of a top-level macro call under a
     provisional path (``/__macro__/NAME/LINE``, flag ``macro``), so the calls,
     locals and narrowings inside it already have an owner. Which proc it is
     depends on ``#define`` bodies from other files, so it is decided here,
     over the whole index, on every resolve: a changed ``#define`` renames the
-    procs again. A body whose macro does not end in a proc header
-    (``SUBSYSTEM_DEF``, ``GLOBAL_LIST_INIT``, an unknown macro) is dropped and
-    its calls lose their caller, as before.
+    procs again. The body of ``SUBSYSTEM_DEF(air)`` is a type instead, and the
+    vars in it become that type's vars. A body whose macro ends in neither
+    (``GLOBAL_LIST_INIT``, an unknown macro) is dropped and its calls lose
+    their caller, as before. *lost_types* receives the types that a changed
+    ``#define`` no longer declares.
     """
     rows = conn.execute(
-        "SELECT id, file_id, path, kind, start_line, end_line FROM symbols WHERE flags = ?",
+        "SELECT id, file_id, path, kind, start_line, end_line, end_byte - start_byte AS span "
+        "FROM symbols WHERE flags = ?",
         (MACRO_BODY_FLAG,),
     ).fetchall()
-    stats = {"macro_procs": 0, "macro_renamed": 0, "macro_dropped": 0}
+    stats = {"macro_procs": 0, "macro_types": 0, "macro_renamed": 0, "macro_dropped": 0}
     if not rows:
         return stats
     invocations: dict[tuple[int, int], tuple[str, str]] = {}
@@ -795,22 +801,10 @@ def materialize_macro_procs(conn: sqlite3.Connection) -> dict[str, int]:
         (store.PATH_TRIGRAM_TRIGGER_NAMES[0],),
     ).fetchone() is not None
 
-    for row in rows:
-        symbol_id, file_id, old = int(row["id"]), int(row["file_id"]), row["path"]
-        lines = (int(row["start_line"]), int(row["end_line"]))
-        invocation = invocations.get((file_id, lines[0]))
-        target = procs.target(*invocation) if invocation else None
-        if target is None:
-            _drop_macro_body(conn, symbol_id, file_id, old)
-            stats["macro_dropped"] += 1
-            continue
-        stats["macro_procs"] += 1
-        if target.path == old and target.kind == row["kind"]:
-            continue
-        stats["macro_renamed"] += 1
+    def rename(symbol_id: int, old: str, kind: str, path: str, name: str, parent: str | None) -> None:
         conn.execute(
             "UPDATE symbols SET kind = ?, path = ?, name = ?, parent = ? WHERE id = ?",
-            (target.kind, target.path, target.name, target.parent, symbol_id),
+            (kind, path, name, parent, symbol_id),
         )
         if has_trigram_trigger:
             # The trigram index follows inserts and deletes only.
@@ -819,17 +813,50 @@ def materialize_macro_procs(conn: sqlite3.Connection) -> dict[str, int]:
                 (symbol_id, old),
             )
             conn.execute(
-                "INSERT INTO symbols_path_tri(rowid, path) VALUES (?, ?)", (symbol_id, target.path)
+                "INSERT INTO symbols_path_tri(rowid, path) VALUES (?, ?)", (symbol_id, path)
             )
         fts = conn.execute(
             "SELECT signature, doc, body FROM symbols_fts WHERE rowid = ?", (symbol_id,)
         ).fetchone()
         if fts is not None:
             conn.execute("DELETE FROM symbols_fts WHERE rowid = ?", (symbol_id,))
-            store.insert_fts(
-                conn, symbol_id, target.path, target.name, fts["signature"], fts["doc"], fts["body"]
+            store.insert_fts(conn, symbol_id, path, name, fts["signature"], fts["doc"], fts["body"])
+        rank.rename_symbol(conn, symbol_id, name, parent)
+
+    retyped_files: set[int] = set()
+    for row in rows:
+        symbol_id, file_id, old = int(row["id"]), int(row["file_id"]), row["path"]
+        lines = (int(row["start_line"]), int(row["end_line"]))
+        invocation = invocations.get((file_id, lines[0]))
+        target = procs.target(*invocation) if invocation else None
+        if lost_types is not None and row["kind"] == "type" and (target is None or target.path != old):
+            lost_types.add(old)
+        if target is None:
+            _drop_macro_vars(conn, file_id, old, lines)
+            _drop_macro_body(conn, symbol_id, file_id, old)
+            stats["macro_dropped"] += 1
+            continue
+        stats["macro_types" if target.kind == "type" else "macro_procs"] += 1
+        if target.path == old and target.kind == row["kind"]:
+            continue
+        stats["macro_renamed"] += 1
+        rename(symbol_id, old, target.kind, target.path, target.name, target.parent)
+        if target.kind == "type":
+            retyped_files.add(file_id)
+            _forget_macro_proc(conn, symbol_id, file_id, old)
+            for var in _macro_vars(conn, file_id, old, lines):
+                path = f"{target.path}/var/{var['name']}"
+                rename(int(var["id"]), var["path"], "var", path, var["name"], target.path)
+            for table, column in (("type_declarations", "path"), ("inherits", "child")):
+                conn.execute(f"DELETE FROM {table} WHERE file_id = ? AND {column} = ?", (file_id, old))
+            conn.execute(
+                "INSERT OR REPLACE INTO type_declarations(path, file_id, span) VALUES (?, ?, ?)",
+                (target.path, file_id, int(row["span"])),
             )
-        rank.rename_symbol(conn, symbol_id, target.name, target.parent)
+            if target.parent:
+                store.insert_inherits(conn, file_id, [(target.path, target.parent, 0)])
+            continue
+        _drop_macro_vars(conn, file_id, old, lines)
         conn.execute("DELETE FROM params WHERE file_id = ? AND proc_path = ?", (file_id, old))
         store.insert_params(
             conn, file_id, [(target.path, pname, ptype, pos) for pname, ptype, pos in target.params]
@@ -844,18 +871,46 @@ def materialize_macro_procs(conn: sqlite3.Connection) -> dict[str, int]:
             "AND start_line BETWEEN ? AND ?",
             (target.path, file_id, old, *lines),
         )
+    # A type's name and doc are part of the search rows of the procs on it.
+    for file_id in sorted(retyped_files):
+        rank.reindex_file(conn, file_id)
     if stats["macro_renamed"] or stats["macro_dropped"]:
         store.set_meta(conn, "embeddings_dirty", "1")
     return stats
 
 
-def _drop_macro_body(conn: sqlite3.Connection, symbol_id: int, file_id: int, path: str) -> None:
-    # Calls and signals cascade with their caller symbol: detach them first,
-    # so the body's calls stay in the graph as they were before it was indexed.
+def _macro_vars(
+    conn: sqlite3.Connection, file_id: int, owner: str, lines: tuple[int, int]
+) -> list[sqlite3.Row]:
+    """The vars recorded inside the macro body *owner* that spans *lines*."""
+    return conn.execute(
+        "SELECT id, path, name FROM symbols WHERE parent = ? AND file_id = ? AND kind = 'var' "
+        "AND start_line BETWEEN ? AND ?",
+        (owner, file_id, *lines),
+    ).fetchall()
+
+
+def _drop_macro_vars(
+    conn: sqlite3.Connection, file_id: int, owner: str, lines: tuple[int, int]
+) -> None:
+    """Delete the vars of a body that is not a type: in a proc they are locals."""
+    ids = [(int(row["id"]),) for row in _macro_vars(conn, file_id, owner, lines)]
+    conn.executemany("DELETE FROM symbols_fts WHERE rowid = ?", ids)
+    conn.executemany("DELETE FROM symbols WHERE id = ?", ids)
+
+
+def _forget_macro_proc(conn: sqlite3.Connection, symbol_id: int, file_id: int, path: str) -> None:
+    """Detach what a macro body owns only when it is a proc."""
     conn.execute("UPDATE calls SET caller_symbol_id = NULL WHERE caller_symbol_id = ?", (symbol_id,))
     conn.execute("UPDATE signals SET caller_symbol_id = NULL WHERE caller_symbol_id = ?", (symbol_id,))
     for table in ("params", "locals", "narrowings"):
         conn.execute(f"DELETE FROM {table} WHERE file_id = ? AND proc_path = ?", (file_id, path))
+
+
+def _drop_macro_body(conn: sqlite3.Connection, symbol_id: int, file_id: int, path: str) -> None:
+    # Calls and signals cascade with their caller symbol: detach them first,
+    # so the body's calls stay in the graph as they were before it was indexed.
+    _forget_macro_proc(conn, symbol_id, file_id, path)
     conn.execute("DELETE FROM symbols_fts WHERE rowid = ?", (symbol_id,))
     conn.execute("DELETE FROM symbols WHERE id = ?", (symbol_id,))
 
