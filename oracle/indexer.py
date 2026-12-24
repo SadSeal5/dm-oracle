@@ -25,7 +25,9 @@ from rich.progress import (
 
 from . import rank, store
 from .config import RepoPaths, iter_dm_files
-from .parser import ParsedFile, parse_file, parse_source
+from .parser import (
+    IMPLICIT_TYPE_FLAG, MACRO_BODY_FLAG, ParsedFile, ParsedSymbol, parse_file, parse_source,
+)
 from .resolve import materialize_macro_procs, resolve_all
 
 console = Console()
@@ -189,7 +191,8 @@ def _dedupe(conn: sqlite3.Connection) -> None:
         "CREATE TEMP TABLE keep_types AS "
         "SELECT id FROM ("
         "  SELECT id, ROW_NUMBER() OVER ("
-        "    PARTITION BY path ORDER BY (end_byte - start_byte) DESC, id"
+        f"    PARTITION BY path ORDER BY flags = '{IMPLICIT_TYPE_FLAG}', "
+        "    (end_byte - start_byte) DESC, id"
         "  ) AS rn FROM symbols WHERE kind = 'type'"
         ") WHERE rn = 1"
     )
@@ -207,6 +210,98 @@ def _dedupe(conn: sqlite3.Connection) -> None:
         "  SELECT MIN(id) FROM inherits GROUP BY file_id, child, parent"
         ")"
     )
+
+
+def _sync_implicit_types(conn: sqlite3.Connection) -> None:
+    """Give a type row to every type that only its procs declare.
+
+    ``/obj/item/pen/sleepy/Initialize()`` declares ``/obj/item/pen/sleepy``, but
+    has no line for the type itself, and the parser gives only the levels above
+    it a row. Whether any file has such a line is known only over the whole
+    index, so this runs after `_dedupe` and once the macro procs have their final
+    paths. The row covers the type path in the first proc's header. Rows that
+    are still right keep their id.
+    """
+    declared = {
+        row["path"]
+        for row in conn.execute(
+            "SELECT path FROM symbols WHERE kind = 'type' AND flags != ?", (IMPLICIT_TYPE_FLAG,)
+        )
+    }
+    wanted: dict[str, sqlite3.Row] = {}
+    for row in conn.execute(
+        """
+        SELECT s.parent, s.file_id, s.start_line, s.start_byte, s.flags
+        FROM symbols s JOIN files f ON f.id = s.file_id
+        WHERE s.kind IN ('proc', 'verb') AND s.parent LIKE '/_%'
+        ORDER BY f.path, s.start_line
+        """
+    ):
+        if row["parent"] not in declared:
+            wanted.setdefault(row["parent"], row)
+
+    rows: dict[str, store.SymbolRow] = {}
+    for path, proc in wanted.items():
+        # A macro such as `ADMIN_VERB(...)` does not spell the path out.
+        length = len(path.encode()) if proc["flags"] != MACRO_BODY_FLAG else 0
+        start = proc["start_byte"] - 1 - length if length else proc["start_byte"]
+        parent, _, name = path.rpartition("/")
+        rows[path] = store.SymbolRow(
+            file_id=proc["file_id"],
+            kind="type",
+            path=path,
+            name=name,
+            parent=parent or None,
+            signature=None,
+            start_line=proc["start_line"],
+            end_line=proc["start_line"],
+            start_byte=start,
+            end_byte=start + length,
+            flags=IMPLICIT_TYPE_FLAG,
+            doc=None,
+            body_hash=None,
+        )
+
+    outdated = []
+    for old in conn.execute(
+        "SELECT id, path, file_id, start_line, start_byte, end_byte FROM symbols "
+        "WHERE kind = 'type' AND flags = ?",
+        (IMPLICIT_TYPE_FLAG,),
+    ).fetchall():
+        new = rows.get(old["path"])
+        if new is not None and (new.file_id, new.start_line, new.start_byte, new.end_byte) == (
+            old["file_id"], old["start_line"], old["start_byte"], old["end_byte"]
+        ):
+            del rows[old["path"]]
+        else:
+            outdated.append((old["id"],))
+    conn.executemany("DELETE FROM symbols_fts WHERE rowid = ?", outdated)
+    conn.executemany("DELETE FROM symbols WHERE id = ?", outdated)
+
+    fresh = list(rows.values())
+    ids = store.insert_symbols(conn, fresh)
+    for symbol_id, row in zip(ids, fresh):
+        store.insert_fts(conn, symbol_id, row.path, row.name, None, None, "")
+    rank.index_symbols(
+        conn,
+        ids,
+        [
+            ParsedSymbol(
+                kind="type", path=row.path, name=row.name, parent=row.parent, signature=None,
+                start_line=row.start_line, end_line=row.end_line,
+                start_byte=row.start_byte, end_byte=row.end_byte,
+            )
+            for row in fresh
+        ],
+        MAX_FTS_BODY,
+    )
+
+
+def _finish_types(conn: sqlite3.Connection) -> None:
+    """Settle macro procs and type rows once every file's rows are written."""
+    _dedupe(conn)
+    materialize_macro_procs(conn)
+    _sync_implicit_types(conn)
     _refresh_type_hashes(conn)
 
 
@@ -534,9 +629,8 @@ def run_index(
 
         if report.files_indexed or report.files_removed or force:
             store.set_meta(conn, "embeddings_dirty", "1")
-        _dedupe(conn)
         # Before the totals: provisional macro bodies become procs or go away.
-        materialize_macro_procs(conn)
+        _finish_types(conn)
         if full_build:
             # Same transaction as the suspend and the symbol writes: a failed
             # build rolls the dropped triggers back with the rows. After the
@@ -682,7 +776,7 @@ def ensure_fresh(paths: RepoPaths, quiet: bool = True) -> IndexReport | None:
             if report.files_indexed or report.files_removed:
                 store.set_meta(conn, "embeddings_dirty", "1")
 
-            _dedupe(conn)
+            _finish_types(conn)
             totals = store.stats(conn)
             report.symbols = totals["symbols"]
             report.calls = totals["calls"]
