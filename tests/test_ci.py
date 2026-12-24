@@ -227,6 +227,67 @@ def test_removed_symbols_reports_the_callers_of_a_deleted_file(
     }
 
 
+def _call_resolved(
+    conn: sqlite3.Connection, file_id: int, caller: str, raw: str, target: str | None, resolution: str
+) -> None:
+    add_call(conn, file_id, query.get_symbol(conn, caller)[0].id, raw, line=3)
+    conn.execute(
+        "UPDATE calls SET callee_path = ?, resolution = ? WHERE id = (SELECT MAX(id) FROM calls)",
+        (target, resolution),
+    )
+
+
+def test_a_removed_proc_is_not_blamed_on_calls_that_reach_another_one(
+    conn: sqlite3.Connection,
+) -> None:
+    file_id = _file(conn, "code/caller.dm")
+    add_symbol(conn, file_id, "type", "/obj/item")
+    for name in ("lost", "parent", "other", "builtin", "case"):
+        add_symbol(conn, file_id, "proc", f"/obj/item/proc/{name}", parent="/obj/item")
+    store.insert_inherits(conn, file_id, [("/obj/item", "/obj", 0)])
+    for caller, raw, target, resolution in (
+        ("lost", "src.gone_proc", None, "unresolved"),
+        ("parent", "gone_proc", "/obj/proc/gone_proc", "inherited"),  # what the removed one overrode
+        ("other", "lamp.gone_proc", "/datum/lamp/proc/gone_proc", "receiver"),
+        ("builtin", "names.gone_proc", None, "builtin"),
+        ("case", "src.Gone_Proc", None, "unresolved"),
+    ):
+        _call_resolved(conn, file_id, f"/obj/item/proc/{caller}", raw, target, resolution)
+    conn.commit()
+
+    (removed,) = ci.removed_symbols(conn, ci.parse_unified_diff(DELETED))
+
+    assert [edge.caller_path for edge in removed.callers] == ["/obj/item/proc/lost", "/obj/item/proc/parent"]
+    assert removed.callers_total == 2
+
+
+def test_a_removed_type_is_used_by_its_path_not_by_its_last_word(conn: sqlite3.Connection) -> None:
+    file_id = _file(conn, "code/caller.dm")
+    for name in ("join_words", "make"):
+        add_symbol(conn, file_id, "proc", f"/proc/{name}")
+    test_proc = "/datum/unit_test/words/proc/Run"
+    add_symbol(conn, file_id, "proc", test_proc, parent="/datum/unit_test/words")
+    _call_resolved(conn, file_id, "/proc/join_words", "words.Join", None, "builtin")
+    _call_resolved(conn, file_id, "/proc/join_words", "join", "/proc/join", "global")
+    _call_resolved(conn, file_id, "/proc/make", "/obj/button/join", "/obj/button/join", "type")
+    _call_resolved(conn, file_id, test_proc, "words.Join", None, "builtin")
+    conn.commit()
+    deletion = """\
+diff --git a/code/button.dm b/code/button.dm
+deleted file mode 100644
+--- a/code/button.dm
++++ /dev/null
+@@ -1,2 +0,0 @@
+-/obj/button/join
+-	name = "join"
+"""
+
+    removed = {symbol.path: symbol for symbol in ci.removed_symbols(conn, ci.parse_unified_diff(deletion))}
+
+    assert [edge.caller_path for edge in removed["/obj/button/join"].callers] == ["/proc/make"]
+    assert ci.suggest_tests(conn, set(), [], removed_paths={"/obj/button/join"}) == []
+
+
 def test_removed_symbols_ignores_paths_still_defined_elsewhere(
     conn: sqlite3.Connection,
 ) -> None:

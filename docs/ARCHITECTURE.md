@@ -884,11 +884,14 @@ cycle-safe, so its only bound is memory; the cap is 200,000 rather than the
 3. **Recover removed symbols.** A deleted file has no new side and no index
    rows, so the removed lines are rebuilt into text (padded so line numbers
    match the old file) and parsed with `parse_source`. Every path the index no
-   longer defines is a removed symbol. Their call edges were already
-   re-resolved to `unresolved` with a null target, so callers are matched by raw
-   name instead — literally, and for a member proc restricted to the owner's
-   type family, or every `turn_on()` in the tree would be blamed. Those call
-   sites enter the report at depth 1: they are broken now, not downstream.
+   longer defines is a removed symbol. The index no longer knows who called it,
+   so a proc's callers are matched by raw name, and only among calls that lost
+   their target: they are unresolved, or fell back to the definition the removed
+   proc overrode. A call that reaches another proc, or a builtin such as
+   `list.Join()`, only shares the name. For a member proc the callers are also
+   restricted to the owner's type family, or every `turn_on()` in the tree would
+   be blamed. A removed type is matched by its full path. Those call sites enter
+   the report at depth 1: they are broken now, not downstream.
 
    A proc removed from a *surviving* file is the same problem, but the hunk
    cannot describe the old file: `--unified=0` carries no context. With
@@ -936,8 +939,8 @@ cycle-safe, so its only bound is memory; the cap is 200,000 rather than the
    (`allocate(/obj/item/sword)` runs `Initialize` through a dynamic `new`,
    which has no edge), so a type path passed as a call's first argument or to
    `new` counts as a creation of that type: it reaches a changed `New` or
-   `Initialize` on the type or an ancestor. Tests whose raw call name matches a
-   removed symbol come with the direct ones; then, as a fallback, unit tests
+   `Initialize` on the type or an ancestor. Tests that call a removed symbol
+   (matched as in step 3) come with the direct ones; then, as a fallback, unit tests
    whose body mentions a changed file's stem, searched per word because FTS
    splits on underscores. Suggestions are ranked by depth, an exact call
    before a dispatch before a creation, and reported at the datum level

@@ -412,10 +412,11 @@ Each suggestion says why (`calls changed /mob/living/proc/set_combat_mode`).
 
 A **deleted file** has no new side to anchor to, so the diff's removed lines are
 parsed back into symbols and every surviving call site that used their name is
-reported as first-order breakage. After a re-index those call edges are already
-`unresolved` with a null target, so the raw name is matched literally — and for
-a member proc restricted to callers on the owner type or one of its
-descendants, otherwise every `turn_on()` in the tree would be blamed.
+reported as first-order breakage. Only calls that lost their target count: a
+call that reaches another proc with the same name, or a builtin such as
+`list.Join()`, is not listed. For a member proc the callers are also restricted
+to the owner type and its descendants, otherwise every `turn_on()` in the tree
+would be blamed. A removed type is matched by its full path.
 
 A proc removed from a file that **still exists** is the same problem in
 miniature: `--unified=0` carries no context, so the hunk cannot say what the old
