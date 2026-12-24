@@ -17,7 +17,7 @@ from typing import Container, Iterable
 
 from . import query, store
 from .dm_text import code_only
-from .port_deps import (
+from .arguments import (
     _CALLBACKS,
     _COMPONENT_CALLS,
     _NAMED,

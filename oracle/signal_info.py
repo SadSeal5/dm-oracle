@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Iterable
 
 from . import untrusted
-from .port_deps import _params, _signature
+from .arguments import _params, _signature
 from .signatures import FileCode
 
 _COMMENT = re.compile(r"^\s*(?://+|/\*+|\*+/?)\s?")

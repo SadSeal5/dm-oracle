@@ -79,7 +79,7 @@ def _other_conn(
     """Open another repo's index; refuse one built with a different schema.
 
     Cross-fork commands must not answer against an old database: a pre-v6
-    index lacks the signals/narrowings/synthetic edges, so diff/port results
+    index lacks the signals/narrowings/synthetic edges, so diff results
     would be silently incomplete. v6 is unreleased and a clean rebuild is the
     migration strategy, so fail hard with the rebuild hint — consistently
     with `_conn` — instead of warning and proceeding.
@@ -116,7 +116,7 @@ def _other_conn_or_exit(
 ) -> tuple[RepoPaths, sqlite3.Connection]:
     """`_other_conn` with the schema mismatch rendered as a clean exit.
 
-    The message goes to stderr so `diff --json` / `port --json` keep stdout
+    The message goes to stderr so `diff --json` keeps stdout
     machine-parseable.
     """
     try:
@@ -491,7 +491,7 @@ def diff(
     if only in ("missing", "all"):
         render(
             report.only_right,
-            f"only in {report.right_name} — port candidates ({len(report.only_right):,})",
+            f"only in {report.right_name} ({len(report.only_right):,})",
             "cyan",
         )
     if only in ("extra", "all"):
@@ -533,207 +533,6 @@ def diff(
         console.print(table)
         if len(report.renamed) > limit:
             console.print(f"[dim]… {len(report.renamed) - limit:,} more (use --limit)[/]")
-
-
-@app.command()
-def port(
-    ctx: typer.Context,
-    symbol: str = typer.Argument(..., help="Symbol path or name to port."),
-    source: Path = typer.Option(
-        ...,
-        "--from",
-        exists=True,
-        file_okay=False,
-        resolve_path=True,
-        help="Indexed repository to port from.",
-    ),
-    show_source: bool = typer.Option(True, "--source/--no-source", help="Print the source."),
-    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
-) -> None:
-    """Inspect what porting a symbol from another fork involves."""
-    paths = _paths(ctx)
-    conn = _conn(ctx)
-    source_paths, source_conn = _other_conn_or_exit(source, ctx)
-    report = multi.port(
-        conn,
-        paths.root,
-        source_conn,
-        source_paths.root,
-        symbol,
-        source_name=source_paths.root.name,
-        target_name=paths.root.name,
-    )
-
-    if as_json:
-        import json
-
-        console.print_json(json.dumps(report.to_dict(include_source=show_source)))
-        return
-
-    if report.source is None:
-        console.print(f"[red]{symbol}[/] not found in [bold]{report.source_name}[/]")
-        raise typer.Exit(1)
-
-    status_style = {
-        "identical": "green",
-        "changed": "yellow",
-        "missing": "cyan",
-        "renamed": "magenta",
-    }.get(report.status, "red")
-    console.print(
-        f"[bold]{report.source.path}[/] "
-        f"[{status_style}]{report.status}[/] "
-        f"[dim]({report.source_name} → {report.target_name})[/]"
-    )
-    console.print(f"  [dim]source[/] {report.source.file}:{report.source.start_line}")
-    if report.renamed_to is not None:
-        console.print(
-            f"  [magenta]renamed to[/] {report.renamed_to.path} "
-            f"[dim]({report.renamed_to.file}:{report.renamed_to.start_line})[/]"
-        )
-    if report.target is not None:
-        console.print(f"  [dim]target[/] {report.target.file}:{report.target.start_line}")
-        if report.signature_changed:
-            console.print(f"  [yellow]signature[/] {escape(report.source.signature or '')}")
-            console.print(f"            {escape(report.target.signature or '')}")
-    if report.source.kind == "type":
-        console.print(
-            f"  [dim]members[/] {report.source_members} upstream, "
-            f"{report.target_members} here"
-        )
-    if report.owner_missing:
-        console.print(
-            f"  [yellow]owner type[/] {report.owner} does not exist in "
-            f"{report.target_name} — port the type first"
-        )
-    if report.missing_callees:
-        shown = report.missing_callees[:20]
-        console.print(
-            f"  [yellow]missing callees[/] {len(report.missing_callees)} used by the "
-            f"upstream {'members' if report.source.kind == 'type' else 'body'}, "
-            f"not available in {report.target_name}:"
-        )
-        for path in shown:
-            console.print(f"    {escape(path)}")
-        if len(report.missing_callees) > len(shown):
-            console.print(f"    [dim]… {len(report.missing_callees) - len(shown)} more (use --json)[/]")
-    for heading, meaning, callees in (
-        ("different parameters", "that read the call differently", report.changed_callees),
-        ("worth checking", "that take the call but may mean something else", report.suspect_callees),
-    ):
-        if not callees:
-            continue
-        shown_changed = callees[:20]
-        console.print(f"  [yellow]{heading}[/] {len(callees)} callee(s) {meaning} in {report.target_name}:")
-        for callee in shown_changed:
-            console.print(f"    {escape(callee.target)}({escape(', '.join(callee.target_params))})")
-            console.print(f"      [dim]{escape('; '.join(callee.problems))}[/]")
-        if len(callees) > len(shown_changed):
-            console.print(f"    [dim]… {len(callees) - len(shown_changed)} more (use --json)[/]")
-    if report.changed_parents:
-        shown_parents = report.changed_parents[:20]
-        console.print(
-            f"  [yellow]different parent[/] {len(report.changed_parents)} override(s) "
-            f"whose parent takes other parameters in {report.target_name}:"
-        )
-        for override in shown_parents:
-            console.print(f"    {escape(override.parent)}({escape(', '.join(override.parent_params))})")
-            console.print(f"      [dim]{escape('; '.join(override.problems))}[/]")
-        if len(report.changed_parents) > len(shown_parents):
-            console.print(
-                f"    [dim]… {len(report.changed_parents) - len(shown_parents)} more (use --json)[/]"
-            )
-    if report.missing_signals:
-        shown_signals = report.missing_signals[:20]
-        console.print(
-            f"  [yellow]missing signals[/] {len(report.missing_signals)} not working in {report.target_name} yet:"
-        )
-        for signal in shown_signals:
-            notes = [] if signal.defined else ["no #define"]
-            if signal.senders:
-                more = f" and {len(signal.senders) - 1} more" if len(signal.senders) > 1 else ""
-                notes.append(f"never sent, upstream sends it from {signal.senders[0]}{more}")
-            console.print(f"    {escape(signal.name)}: {escape('; '.join(notes))}")
-        if len(report.missing_signals) > len(shown_signals):
-            console.print(
-                f"    [dim]… {len(report.missing_signals) - len(shown_signals)} more (use --json)[/]"
-            )
-    if report.missing_defines:
-        shown_defines = report.missing_defines[:20]
-        console.print(f"  [yellow]missing defines[/] {len(report.missing_defines)} not in {report.target_name}:")
-        for define in shown_defines:
-            user = f", used by {define.used_by}" if define.used_by else ""
-            console.print(f"    {escape(define.name)} [dim]({escape(define.file)}:{define.line}{user})[/]")
-            if define.only_in:
-                console.print(f"      [dim]{report.target_name} has it only inside {escape(define.only_in)}[/]")
-        if len(report.missing_defines) > len(shown_defines):
-            console.print(
-                f"    [dim]… {len(report.missing_defines) - len(shown_defines)} more (use --json)[/]"
-            )
-    file_lines = [
-        file.path + (f" (same {'content' if file.identical else 'name'}: {file.here})" if file.here else "")
-        for file in report.missing_files
-    ]
-    window_lines = [
-        f"{window.name} ({'differs, ' if window.differs else ''}{window.file})" for window in report.tgui_windows
-    ]
-    for heading, lines in (
-        (f"missing types[/] {len(report.missing_types)} not in {report.target_name}", report.missing_types),
-        (f"missing vars[/] {len(report.missing_vars)} not in {report.target_name}", report.missing_vars),
-        (f"missing files[/] {len(file_lines)} not in {report.target_name}", file_lines),
-        (f"tgui windows[/] {len(window_lines)} to bring along or compare", window_lines),
-    ):
-        if not lines:
-            continue
-        console.print(f"  [yellow]{heading}:")
-        for line in lines[:20]:
-            console.print(f"    {escape(line)}")
-        if len(lines) > 20:
-            console.print(f"    [dim]… {len(lines) - 20} more (use --json)[/]")
-    if report.substituted_callees:
-        shown_pairs = report.substituted_callees[:10]
-        console.print(
-            f"  [dim]different definition[/] {len(report.substituted_callees)} upstream callee(s) "
-            f"that {report.target_name} answers from elsewhere:"
-        )
-        for callee, found in shown_pairs:
-            console.print(f"    {escape(callee)} → {escape(found)}")
-        if len(report.substituted_callees) > len(shown_pairs):
-            console.print(
-                f"    [dim]… {len(report.substituted_callees) - len(shown_pairs)} more (use --json)[/]"
-            )
-
-    if report.target_callers:
-        table = Table(
-            title=f"call sites on the same type family in {report.target_name}",
-            header_style="bold",
-        )
-        table.add_column("caller", overflow="fold")
-        table.add_column("where", style="dim", overflow="fold")
-        table.add_column("resolution", style="dim")
-        for edge in report.target_callers[:20]:
-            table.add_row(
-                edge.caller_path or "—",
-                f"{edge.caller_file}:{edge.caller_line}",
-                edge.resolution,
-            )
-        console.print(table)
-    else:
-        console.print("[dim]no call sites on the same type family in the target fork[/]")
-
-    if show_source and report.source_code:
-        console.print(
-            Panel(
-                Syntax(
-                    report.source_code,
-                    "text",
-                    line_numbers=True,
-                    start_line=report.source.start_line,
-                ),
-                title=f"{report.source_name}:{report.source.file}",
-                border_style="dim",
-            )
-        )
 
 
 def _used_by(item: ci_mod.Unmapped) -> str:

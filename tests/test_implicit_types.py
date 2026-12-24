@@ -1,8 +1,8 @@
 """A type that only its procs declare has a type row.
 
 `/obj/item/pen/sleepy/Initialize()` declares `/obj/item/pen/sleepy`. Without a
-row, `new /obj/item/pen/sleepy` stayed unresolved, `port` reported a missing
-owner, and the type could not be shown or searched.
+row, `new /obj/item/pen/sleepy` stayed unresolved, and the type could not be
+shown or searched.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from oracle import multi, query, store
+from oracle import query, store
 from oracle.config import RepoPaths
 from oracle.indexer import ensure_fresh, run_index
 
@@ -151,23 +151,3 @@ def test_an_unchanged_row_keeps_its_id(tmp_path: Path) -> None:
     (tmp_path / "b.dm").write_text("/proc/b()\n\treturn 22\n")
     assert ensure_fresh(paths) is not None
     assert row_id() == before
-
-
-def test_port_does_not_call_the_owner_missing(tmp_path: Path) -> None:
-    source = _index(tmp_path / "source", {"a.dm": PEN})
-    target = _index(
-        tmp_path / "target",
-        {"a.dm": "/obj/item/pen\n\n/obj/item/pen/sleepy/deep/proc/other()\n\treturn 1\n"},
-    )
-    path = "/obj/item/pen/sleepy/deep/proc/doze"
-    connections = [store.connect(p.db_path) for p in (source, target)]
-    try:
-        report = multi.port(
-            connections[1], target.root, connections[0], source.root, path, "source", "target"
-        )
-    finally:
-        for conn in connections:
-            conn.close()
-
-    assert report.owner == "/obj/item/pen/sleepy/deep"
-    assert report.owner_missing is False

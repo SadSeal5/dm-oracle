@@ -17,7 +17,7 @@ import pytest
 from typer.testing import CliRunner
 
 from helpers import add_call, add_symbol
-from oracle import ci, context, embed, eval as eval_mod, multi, query, store
+from oracle import ci, context, embed, eval as eval_mod, query, store
 from oracle.cli import app
 from oracle.config import RepoPaths
 from oracle.indexer import run_index
@@ -472,32 +472,10 @@ def test_ci_expand_include_synthetic_and_chunk_limit_break(conn: sqlite3.Connect
     assert len(expand_queries) == 1
 
 
-# --- 6-8. CLI & MCP contract parity + multi.PortReport.to_dict ----------------
+# --- 6-8. CLI & MCP contract parity ----------------
 
 
-def test_multi_port_report_to_dict_respects_include_source(
-    conn: sqlite3.Connection, tmp_path: Path
-) -> None:
-    _write(tmp_path, "code/src.dm", "/proc/foo()\n\treturn 42\n")
-    src = sqlite3.connect(":memory:")
-    src.row_factory = sqlite3.Row
-    store.init_schema(src)
-    fid = store.insert_file(src, "code/src.dm", 2, "sha", 0.0)
-    add_symbol(src, fid, "proc", "/proc/foo", signature="foo()", start_line=1, end_line=2, body_hash="h")
-    src.commit()
-    try:
-        report = multi.port(conn, tmp_path, src, tmp_path, "/proc/foo", "upstream", "here")
-        full = report.to_dict(include_source=True)
-        stripped = report.to_dict(include_source=False)
-        assert "return 42" in full["source_code"]
-        assert stripped["source_code"] == ""
-        assert full["status"] == "missing"
-        assert full["source"]["path"] == "/proc/foo"
-    finally:
-        src.close()
-
-
-def test_cli_stats_overrides_diff_port_ci_and_connection_cleanup(tmp_path: Path) -> None:
+def test_cli_stats_overrides_diff_ci_and_connection_cleanup(tmp_path: Path) -> None:
     left = tmp_path / "left"
     right = tmp_path / "right"
     _write(
@@ -563,20 +541,6 @@ def test_cli_stats_overrides_diff_port_ci_and_connection_cleanup(tmp_path: Path)
     assert len(diff_all["changed"]) == 1
     assert len(diff_all["renamed"]) == 1
 
-    # port --json --no-source vs default
-    res_port_src = runner.invoke(
-        app, ["-r", str(left), "port", "/obj/item/proc/right_only", "--from", str(right), "--json"]
-    )
-    assert res_port_src.exit_code == 0, res_port_src.output
-    assert "return 9" in json.loads(res_port_src.stdout)["source_code"]
-
-    res_port_nosrc = runner.invoke(
-        app,
-        ["-r", str(left), "port", "/obj/item/proc/right_only", "--from", str(right), "--no-source", "--json"],
-    )
-    assert res_port_nosrc.exit_code == 0, res_port_nosrc.output
-    assert json.loads(res_port_nosrc.stdout)["source_code"] == ""
-
     # Confirm DB connections were closed cleanly (WAL checkpoint/unlinkable after command)
     db_file = RepoPaths.discover(right).db_path
     wal_file = Path(f"{db_file}-wal")
@@ -638,14 +602,13 @@ def test_cli_ci_no_synthetic_excludes_signal_edges(tmp_path: Path) -> None:
 
 
 @needs_git
-def test_mcp_port_ci_and_search_contracts(
+def test_mcp_ci_and_search_contracts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pytest.importorskip("mcp")
     from oracle.mcp_server import create_server
 
     target = tmp_path / "target"
-    source = tmp_path / "source"
     _write(
         target,
         "code/a.dm",
@@ -678,54 +641,9 @@ def test_mcp_port_ci_and_search_contracts(
         "/datum/proc/pure_emitter()\n\tSEND_SIGNAL(src, COMSIG_PING)\n",
     )
 
-    _write(source, "code/s.dm", "/datum/proc/upstream_only()\n\treturn 7\n")
-    source_paths = RepoPaths.discover(source)
-    run_index(source_paths, quiet=True)
-
     server = create_server(target_paths, auto_refresh=False)
 
-    # 1. oracle_port missing source_root -> JSON error
-    res_missing_root = asyncio.run(
-        server.call_tool(
-            "oracle_port",
-            {"symbol_path": "/datum/proc/upstream_only", "source_root": str(tmp_path / "nope")},
-        )
-    )
-    assert "error" in json.loads(res_missing_root.content[0].text)
-
-    # 2. oracle_port old schema -> JSON error
-    sconn = store.connect(source_paths.db_path)
-    store.set_meta(sconn, "schema_version", "5")
-    sconn.commit()
-    sconn.close()
-    res_old = asyncio.run(
-        server.call_tool(
-            "oracle_port",
-            {"symbol_path": "/datum/proc/upstream_only", "source_root": str(source)},
-        )
-    )
-    assert "schema v5" in json.loads(res_old.content[0].text)["error"]
-
-    # Restore v6 and test happy path
-    sconn = store.connect(source_paths.db_path)
-    store.set_meta(sconn, "schema_version", str(store.SCHEMA_VERSION))
-    sconn.commit()
-    sconn.close()
-    res_port = asyncio.run(
-        server.call_tool(
-            "oracle_port",
-            {
-                "symbol_path": "/datum/proc/upstream_only",
-                "source_root": str(source),
-                "include_source": True,
-            },
-        )
-    )
-    port_payload = json.loads(res_port.content[0].text)
-    assert port_payload["status"] == "missing"
-    assert "return 7" in port_payload["source_code"]
-
-    # 3. oracle_ci base_rev, stale_files, include_synthetic, unknown base_rev
+    # 1. oracle_ci base_rev, stale_files, include_synthetic, unknown base_rev
     res_ci = asyncio.run(
         server.call_tool(
             "oracle_ci",
@@ -744,7 +662,7 @@ def test_mcp_port_ci_and_search_contracts(
     )
     assert "unknown git revision" in json.loads(res_ci_bad_rev.content[0].text)["error"]
 
-    # 4. oracle_search unified schema across lexical and semantic paths
+    # 2. oracle_search unified schema across lexical and semantic paths
     expected_keys = {"path", "kind", "file", "line", "signature", "doc", "snippet"}
     res_lex = asyncio.run(server.call_tool("oracle_search", {"query_text": "target", "semantic": False}))
     lex_items = json.loads(res_lex.content[0].text)
