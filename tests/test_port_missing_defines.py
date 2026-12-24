@@ -48,7 +48,9 @@ def test_a_missing_define_is_reported_with_where_it_is_defined(tmp_path: Path) -
         "#define SHARED 1\n/obj/item\n",
     )
 
-    assert payload["missing_defines"] == [{"name": "ONLY_UPSTREAM", "file": "code/a.dm", "line": 2}]
+    assert payload["missing_defines"] == [
+        {"name": "ONLY_UPSTREAM", "file": "code/a.dm", "line": 2, "used_by": ""}
+    ]
 
 
 def test_a_define_named_only_in_text_or_a_condition_is_not_used(tmp_path: Path) -> None:
@@ -84,6 +86,112 @@ def test_a_macro_that_is_a_proc_in_the_target_is_not_missing(tmp_path: Path) -> 
     )
 
     assert payload["missing_defines"] == []
+
+
+def _users(payload: dict) -> dict[str, str]:
+    return {define["name"]: define["used_by"] for define in payload["missing_defines"]}
+
+
+def test_a_missing_macro_is_followed_through_the_macros_it_uses(tmp_path: Path) -> None:
+    payload = _port(
+        tmp_path,
+        "#define SHARED 1\n#define OUTER(x) (INNER(x) + SHARED)\n#define INNER(x) \\\n\t(x + \\\n\tDEEP)\n"
+        "#define DEEP 2\n#define UNRELATED 3\n"
+        "/obj/item/proc/ported(a)\n\treturn OUTER(a)\n",
+        "#define SHARED 1\n/obj/item\n",
+    )
+
+    assert _users(payload) == {"OUTER": "", "INNER": "OUTER", "DEEP": "INNER"}
+
+
+def test_a_macro_the_symbol_uses_itself_has_no_user(tmp_path: Path) -> None:
+    payload = _port(
+        tmp_path,
+        "#define OUTER (INNER + 1)\n#define INNER 2\n/obj/item/proc/ported()\n\treturn OUTER + INNER\n",
+        "/obj/item\n",
+    )
+
+    assert _users(payload) == {"OUTER": "", "INNER": ""}
+
+
+def test_macros_that_name_each_other_end(tmp_path: Path) -> None:
+    payload = _port(
+        tmp_path,
+        "#define PING PONG\n#define PONG PING\n/obj/item/proc/ported()\n\treturn PING\n",
+        "/obj/item\n",
+    )
+
+    assert _users(payload) == {"PING": "", "PONG": "PING"}
+
+
+@pytest.mark.parametrize(
+    ("define", "used"),
+    [
+        ("OUTER(INNER) (INNER + 1)", False),
+        ("OUTER (INNER) + 1", True),
+        ("OUTER(x) x##INNER", False),
+        ("OUTER(x) (##x + INNER)", True),
+        ('OUTER(x) "INNER"', False),
+        ('OUTER(x) "[INNER]"', True),
+    ],
+    ids=["parameter", "no parameters", "joined name", "plain ##", "string", "embedded in a string"],
+)
+def test_what_counts_as_a_use_in_a_macro(tmp_path: Path, define: str, used: bool) -> None:
+    payload = _port(
+        tmp_path,
+        f"#define {define}\n#define INNER 2\n/obj/item/proc/ported(a)\n\treturn OUTER(a)\n",
+        "/obj/item\n",
+    )
+
+    assert _names(payload) == (["OUTER", "INNER"] if used else ["OUTER"])
+
+
+def test_every_branch_of_a_macro_counts(tmp_path: Path) -> None:
+    payload = _port(
+        tmp_path,
+        "#ifdef TESTING\n#define OUTER FIRST\n#else\n#define OUTER SECOND\n#endif\n"
+        "#define FIRST 1\n#define SECOND 2\n/obj/item/proc/ported()\n\treturn OUTER\n",
+        "/obj/item\n",
+    )
+
+    assert _names(payload) == ["OUTER", "FIRST", "SECOND"]
+
+
+def test_types_procs_and_globals_in_a_missing_macro_are_reported(tmp_path: Path) -> None:
+    payload = _port(
+        tmp_path,
+        "#define isthing(A) (istype(A, /datum/thing) && check_thing(A) && GLOB.things && SSthings.ready)\n"
+        "/datum/thing\n/proc/check_thing(thing)\n\treturn\nGLOBAL_LIST_EMPTY(things)\n"
+        "SUBSYSTEM_DEF(things)\n\tname = \"Things\"\n"
+        "/obj/item/proc/ported(a)\n\treturn isthing(a)\n",
+        "/obj/item\n",
+    )
+
+    assert payload["missing_types"] == ["/datum/thing"]
+    assert payload["missing_callees"] == ["/proc/check_thing"]
+    assert {"GLOB.things", "SSthings"} <= set(payload["missing_vars"])
+
+
+def test_a_macro_the_target_has_is_not_followed(tmp_path: Path) -> None:
+    payload = _port(
+        tmp_path,
+        "#define OUTER INNER\n#define INNER 2\n/obj/item/proc/ported()\n\treturn OUTER\n",
+        "#define OUTER 3\n/obj/item\n",
+    )
+
+    assert payload["missing_defines"] == []
+
+
+def test_an_undefined_signal_is_followed(tmp_path: Path) -> None:
+    payload = _port(
+        tmp_path,
+        '#define COMSIG_THING(x) (SIGNAL_PREFIX + x)\n#define SIGNAL_PREFIX "thing"\n'
+        "/obj/item/proc/ported()\n\tSEND_SIGNAL(src, COMSIG_THING(1))\n",
+        "/obj/item\n",
+    )
+
+    assert _users(payload)["SIGNAL_PREFIX"] == "COMSIG_THING"
+    assert "COMSIG_THING" not in _users(payload)
 
 
 def test_an_undefined_signal_is_listed_once(tmp_path: Path) -> None:
@@ -171,3 +279,15 @@ def test_code_only(text: str, code: str) -> None:
 
 def test_without_directives_drops_continued_lines() -> None:
     assert without_directives("a\n#define B \\\n\tC\nd") == "a\n\nd"
+
+
+def test_the_text_output_names_the_macro_that_needs_another(tmp_path: Path) -> None:
+    output = _run(
+        tmp_path,
+        "#define OUTER INNER\n#define INNER 2\n/obj/item/proc/ported()\n\treturn OUTER\n",
+        "/obj/item\n",
+        "/obj/item/proc/ported",
+    )
+
+    assert "OUTER (code/a.dm:1)" in output
+    assert "INNER (code/a.dm:2, used by OUTER)" in output

@@ -662,7 +662,8 @@ def port(
         shown_defines = report.missing_defines[:20]
         console.print(f"  [yellow]missing defines[/] {len(report.missing_defines)} not in {report.target_name}:")
         for define in shown_defines:
-            console.print(f"    {escape(define.name)} [dim]({escape(define.file)}:{define.line})[/]")
+            user = f", used by {define.used_by}" if define.used_by else ""
+            console.print(f"    {escape(define.name)} [dim]({escape(define.file)}:{define.line}{user})[/]")
         if len(report.missing_defines) > len(shown_defines):
             console.print(
                 f"    [dim]… {len(report.missing_defines) - len(shown_defines)} more (use --json)[/]"

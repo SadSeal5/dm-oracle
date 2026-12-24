@@ -61,6 +61,8 @@ class MissingDefine:
     name: str
     file: str
     line: int
+    # The missing macro whose body needs this one, empty when the symbol uses it itself.
+    used_by: str = ""
 
 
 @dataclass(frozen=True)
@@ -674,6 +676,8 @@ _PROC_REFERENCE = re.compile(r"\b(?:TYPE_|GLOBAL_)?PROC_REF\s*\((?:[^(),]+,)?\s*
 _WORD = re.compile(r"[A-Za-z_]\w*")
 # An absolute path literal, not the division in `a/b` or the tail of `foo()/2`.
 _PATH_LITERAL = re.compile(r"(?<![\w/.)\]])((?:/[A-Za-z_]\w*)+)")
+_PASTED = re.compile(r"\w+(?:##\w+)+")
+_PLAIN_CALL = re.compile(r"(?<![\w./])([A-Za-z_]\w*)\s*\(")
 _DEFINED_HERE = re.compile(r"^\s*#\s*define\s+(\w+)", re.M)
 
 
@@ -694,25 +698,92 @@ def _source_code(conn: sqlite3.Connection, root: Path, path: str, kind: str) -> 
     return list(spans.values())
 
 
+def _macro_code(source_conn: sqlite3.Connection, root: Path, name: str, file: str) -> str:
+    """The body of the macro *name* as *file* defines it, without its own parameters."""
+    rows = source_conn.execute(
+        "SELECT d.value, d.line FROM defines d JOIN files f ON f.id = d.file_id "
+        "WHERE d.name = ? AND f.path = ? AND d.value IS NOT NULL ORDER BY d.id",
+        (name, file),
+    ).fetchall()
+    try:
+        lines = (root / file).read_text(encoding="utf-8", errors="replace").split("\n") if rows else []
+    except OSError:
+        lines = []
+    bodies: list[str] = []
+    # More than one row: the branches of an `#if`.
+    for row in rows:
+        body = row["value"]
+        written = lines[row["line"] - 1] if row["line"] <= len(lines) else ""
+        listed = ""
+        # The index stores `X(a) b` and `X (a) b` alike.
+        if body.startswith("(") and re.match(rf"\s*#\s*define\s+{name}\(", written):
+            listed, _, body = body.partition(")")
+        # `a##b` makes a new name, and neither half stands for itself.
+        body = _PASTED.sub(" ", code_only(body))
+        for param in _WORD.findall(listed):
+            body = re.sub(rf"(?<![\w/]){param}\b", " ", body)
+        bodies.append(body)
+    return "\n".join(bodies)
+
+
 def _missing_defines(
     target: _Target,
     source_conn: sqlite3.Connection,
+    root: Path,
     code: str,
-    skip: set[str],
-) -> list[MissingDefine]:
-    """Macros used in *code* that the target neither defines nor has a proc for."""
-    skip = skip | set(_DEFINED_HERE.findall(code))
+    signals: set[str],
+) -> tuple[list[MissingDefine], str]:
+    """Macros used in *code* that the target neither defines nor has a proc for.
+
+    Copying one of them over only helps when the macros in its body exist too,
+    so those are followed. The missing *signals* are reported on their own, but
+    their bodies count. The second value is the code of all these macros.
+    """
+    seen = signals | set(_DEFINED_HERE.findall(code))
     out: list[MissingDefine] = []
-    for name in dict.fromkeys(_WORD.findall(without_directives(code))):
-        if name in skip:
-            continue
-        row = source_conn.execute(
-            "SELECT f.path, d.line FROM defines d JOIN files f ON f.id = d.file_id "
-            "WHERE d.name = ? ORDER BY d.id LIMIT 1",
-            (name,),
-        ).fetchone()
-        if row is not None and not target.expands(name):
-            out.append(MissingDefine(name=name, file=row["path"], line=int(row["line"])))
+
+    def collect(text: str, user: str, user_file: str) -> None:
+        for name in dict.fromkeys(_WORD.findall(text)):
+            if name in seen:
+                continue
+            seen.add(name)
+            row = _definition(source_conn, name, user_file)
+            if row is not None and not target.expands(name):
+                out.append(MissingDefine(name=name, file=row["path"], line=int(row["line"]), used_by=user))
+
+    collect(without_directives(code), "", "")
+    bodies: list[str] = []
+    for name in sorted(signals):
+        row = _definition(source_conn, name, "")
+        if row is not None:
+            bodies.append(_macro_code(source_conn, root, name, row["path"]))
+            collect(bodies[-1], name, row["path"])
+    # `out` grows while it is read, until no body names another missing macro.
+    for define in out:
+        bodies.append(_macro_code(source_conn, root, define.name, define.file))
+        collect(bodies[-1], define.name, define.file)
+    return out, "\n".join(bodies)
+
+
+def _definition(source_conn: sqlite3.Connection, name: str, user_file: str) -> sqlite3.Row | None:
+    """Where the macro *name* is defined, in *user_file* itself if it is there."""
+    return source_conn.execute(
+        "SELECT f.path, d.line FROM defines d JOIN files f ON f.id = d.file_id "
+        "WHERE d.name = ? ORDER BY f.path != ?, d.id LIMIT 1",
+        (name, user_file),
+    ).fetchone()
+
+
+def _missing_macro_callees(target: _Target, source: _Target, macro_code: str) -> list[str]:
+    """Procs that the bodies of the missing macros call and the target lacks.
+
+    The call graph holds the call of the macro, not the calls inside it.
+    """
+    out: list[str] = []
+    for name in dict.fromkeys(_PLAIN_CALL.findall(macro_code)):
+        callee = source.on_chain([*source.own_chain, "/"], name)
+        if callee not in (None, ENGINE) and not source.has_define(name) and not target.expands(name):
+            out.append(callee)
     return out
 
 
@@ -742,6 +813,7 @@ def _missing_types(
 # `a.b?.c`, and whether a call follows. The lookbehind keeps out path segments;
 # a chain that starts with a dot continues a call or an index, `foo().bar`.
 _CHAIN = re.compile(r"(?<![\w/.])((?:(?<=[)\]])\??\.)?[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)*)(\s*\()?")
+_GLOBAL_NAME = re.compile(r"(?<![\w./])(GLOB\.|(?=SS))([A-Za-z_]\w*)")
 _NAMED_ARGUMENT = re.compile(r"\s*=(?!=)")
 _FIRST_ARGUMENT = re.compile(r"\s*(\w+)")
 
@@ -806,6 +878,7 @@ def _missing_vars(
     target: _Target,
     source_conn: sqlite3.Connection,
     symbols: list[tuple[query.SymbolHit, str]],
+    macro_code: str,
     path: str,
     kind: str,
 ) -> list[str]:
@@ -877,6 +950,10 @@ def _missing_vars(
                     if declaration is not None and not here.exists(name):
                         out[declaration] = None
                 receiver = declared
+    # A macro body has no receivers whose type is known, but globals are plain names.
+    for prefix, name in _GLOBAL_NAME.findall(macro_code):
+        if name in source.globals() and name not in here.globals():
+            out[prefix + name] = None
     return list(out)
 
 
@@ -903,15 +980,16 @@ def dependencies(
     providers = _providers(target, source_conn, path, kind)
     signals = _missing_signals(target_conn, source_conn, path, kind)
     undefined = {signal.define for signal in signals if not signal.defined}
+    defines, macro_code = _missing_defines(target, source_conn, source_root, code, undefined)
     changed_parents, missing_parents = _changed_parents(target, source, symbols)
     missing = [callee for callee, found in providers.items() if found is None]
     return Dependencies(
-        callees=list(dict.fromkeys([*missing, *missing_parents])),
+        callees=list(dict.fromkeys([*missing, *missing_parents, *_missing_macro_callees(target, source, macro_code)])),
         substituted=[(callee, found) for callee, found in providers.items() if found and found != callee],
         changed=_changed_callees(target, source_conn, symbols, providers, path, kind),
         changed_parents=changed_parents,
         signals=signals,
-        defines=_missing_defines(target, source_conn, code, undefined),
-        types=_missing_types(target, source, source_conn, code, path, kind),
-        vars=_missing_vars(target, source_conn, symbols, path, kind),
+        defines=defines,
+        types=_missing_types(target, source, source_conn, f"{code}\n{macro_code}", path, kind),
+        vars=_missing_vars(target, source_conn, symbols, macro_code, path, kind),
     )

@@ -785,7 +785,9 @@ distinctive enough to claim one.
    type paths are read from the source text (`dm_text.py` drops comments and
    strings but keeps `[embedded code]`), because the index does not record where
    they are used. Vars are read from the text as well, and each access chain
-   (`a.b.c`) is followed through the declared types.
+   (`a.b.c`) is followed through the declared types. The body of a missing macro
+   is searched the same way, until no body names another one. Its parameters and
+   names joined with `##` do not count as uses.
 7. For a callee the target does have, compare the arguments of each written call
    with the target's parameter names and order. Comparing the two signatures
    alone would report every added optional parameter.
