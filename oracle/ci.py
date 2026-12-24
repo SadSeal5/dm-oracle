@@ -745,6 +745,53 @@ def _owner_of(path: str) -> str:
 CALLER_SCAN_LIMIT = 2000
 
 
+def _calls_of_removed(
+    conn: sqlite3.Connection, path: str, test_prefix: str | None = None, limit: int = -1
+) -> tuple[list[sqlite3.Row], bool]:
+    """Calls that reached *path* before it was removed, and whether that is all of them.
+
+    A type is created by its path. A proc is matched by name, because the index
+    no longer knows the target: the call is left unresolved, or fell back to the
+    definition the removed proc overrode. A call that reaches any other proc,
+    or a builtin such as `list.Join()`, only shares the name.
+    """
+    owner, name = _owner_of(path), path.rsplit("/", 1)[-1]
+    if owner == path:
+        where, values = "c.callee_raw = ?", [path]
+    else:
+        overridden = [
+            f"{'' if ancestor == '/' else ancestor}{marker}{name}"
+            for ancestor in store.inheritance_chain(conn, owner if owner != "/" else None)[1:]
+            for marker in ("/proc/", "/verb/")
+        ]
+        where = f"""
+            (c.callee_raw = ? OR c.callee_raw GLOB ? OR c.callee_raw = ?)
+            AND (
+                (c.callee_path IS NULL AND COALESCE(c.resolution, '') NOT IN ('builtin', 'macro'))
+                OR c.callee_path IN ({", ".join("?" for _ in overridden)})
+            )
+            """
+        values = [name, f"*.{name}", path, *overridden]
+    if test_prefix is not None:
+        where += " AND cs.path LIKE ? ESCAPE '\\'"
+        values.append(f"{_escape_like(test_prefix)}%")
+    rows = conn.execute(
+        f"""
+        SELECT cs.path AS caller_path, cs.parent AS caller_parent,
+               cf.path AS caller_file, cs.start_line AS caller_line,
+               c.callee_raw, c.callee_path, c.resolution, c.line
+        FROM calls c
+        LEFT JOIN symbols cs ON cs.id = c.caller_symbol_id
+        LEFT JOIN files cf ON cf.id = cs.file_id
+        WHERE {where}
+        ORDER BY c.id
+        LIMIT ?
+        """,
+        [*values, limit],
+    ).fetchall()
+    return rows, limit < 0 or len(rows) < limit
+
+
 def _callers_by_name(
     conn: sqlite3.Connection,
     symbol: RemovedSymbol,
@@ -753,27 +800,11 @@ def _callers_by_name(
 ) -> list[query.CallEdge]:
     """Call sites that could have reached a symbol that no longer exists.
 
-    Once the file is gone and the index is rebuilt, the resolver has forgotten
-    the target: those edges are `unresolved` with a NULL `callee_path`. The raw
-    name is all that is left, so it is matched literally — and for a member
-    proc restricted to callers on the owner type or one of its descendants,
-    otherwise every `turn_on()` in the tree would be reported.
+    A member proc only counts callers on the owner type or one of its
+    descendants, otherwise every `turn_on()` that lost its target would be
+    reported.
     """
-    name = symbol.path.rsplit("/", 1)[-1]
-    rows = conn.execute(
-        """
-        SELECT cs.path AS caller_path, cs.parent AS caller_parent,
-               cf.path AS caller_file, cs.start_line AS caller_line,
-               c.callee_raw, c.callee_path, c.resolution, c.line
-        FROM calls c
-        LEFT JOIN symbols cs ON cs.id = c.caller_symbol_id
-        LEFT JOIN files cf ON cf.id = cs.file_id
-        WHERE c.callee_raw = ? OR c.callee_raw LIKE ? ESCAPE '\\' OR c.callee_raw = ?
-        ORDER BY c.id
-        LIMIT ?
-        """,
-        (name, f"%.{_escape_like(name)}", symbol.path, CALLER_SCAN_LIMIT),
-    ).fetchall()
+    rows, complete = _calls_of_removed(conn, symbol.path, limit=CALLER_SCAN_LIMIT)
 
     # A type is instantiated from anywhere, so its family says nothing about
     # who could call it; only member procs get the restriction.
@@ -802,7 +833,7 @@ def _callers_by_name(
             )
         )
     symbol.callers_total = total
-    symbol.callers_total_exact = len(rows) < CALLER_SCAN_LIMIT
+    symbol.callers_total_exact = complete
     return edges
 
 
@@ -1663,18 +1694,9 @@ def suggest_tests(
 
     removed_rank = (0, 0, 0)
     for removed in sorted(removed_paths or ()):
-        name = removed.rsplit("/", 1)[-1]
-        rows = conn.execute(
-            """
-            SELECT DISTINCT cs.path AS path
-            FROM calls c JOIN symbols cs ON cs.id = c.caller_symbol_id
-            WHERE (c.callee_raw = ? OR c.callee_raw LIKE ? ESCAPE '\\' OR c.callee_raw = ?)
-              AND cs.path LIKE ? ESCAPE '\\'
-            """,
-            (name, f"%.{_escape_like(name)}", removed, f"{escaped_prefix}%"),
-        ).fetchall()
+        rows, _complete = _calls_of_removed(conn, removed, test_prefix)
         for row in rows:
-            add(row["path"], removed_rank, f"calls {removed}, which this diff removes")
+            add(row["caller_path"], removed_rank, f"calls {removed}, which this diff removes")
 
     mention_rank = (1 << 30, 0, 0)
     for file_path in changed_files:
