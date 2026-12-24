@@ -9,11 +9,14 @@ path strings. A proc that moved to a parent type still answers the call.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass, field
+from pathlib import Path
 
-from . import store
-from .resolve import BUILTIN_TYPE_PROCS, BUILTIN_TYPES, ENGINE_PARENT_PROCS
+from . import query, store
+from .dm_text import code_only, without_directives
+from .resolve import BUILTIN_TYPE_PROCS, BUILTIN_TYPES, ENGINE_PARENT_PROCS, _declared_type
 
 # Resolutions that picked a proc by its name alone. The receiver's type is not
 # known, so such a callee is missing only when the target has no proc of that
@@ -22,15 +25,6 @@ _NAME_GUESSES = frozenset({"virtual", "unique", "file-local"})
 
 # Reported as the provider when the engine itself defines the proc.
 ENGINE = "engine"
-
-
-@dataclass
-class Dependencies:
-    # Callee and type paths the target cannot provide, in first-use order.
-    missing: list[str] = field(default_factory=list)
-    # (callee path, what the target runs instead): the call compiles, but the
-    # definition the source reaches does not exist in the target.
-    substituted: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -50,6 +44,30 @@ class MissingSignal:
     def define(self) -> str:
         """The macro behind the name: ``COMSIG_X`` for ``COMSIG_X(TOOL_WELDER)``."""
         return self.name.partition("(")[0]
+
+
+@dataclass(frozen=True)
+class MissingDefine:
+    """A macro the source symbol uses, and where the source repository defines it."""
+
+    name: str
+    file: str
+    line: int
+
+
+@dataclass
+class Dependencies:
+    # Procs, verbs and handlers the target cannot provide, in first-use order.
+    callees: list[str] = field(default_factory=list)
+    # (callee path, what the target runs instead): the call compiles, but the
+    # definition the source reaches does not exist in the target.
+    substituted: list[tuple[str, str]] = field(default_factory=list)
+    signals: list[MissingSignal] = field(default_factory=list)
+    # Macros other than the signals above.
+    defines: list[MissingDefine] = field(default_factory=list)
+    types: list[str] = field(default_factory=list)
+    # Var paths, `GLOB.name` for a global and `SSname` for a subsystem.
+    vars: list[str] = field(default_factory=list)
 
 
 def _split_member(path: str) -> tuple[str, str] | None:
@@ -139,13 +157,15 @@ class _Target:
                 return ENGINE
         return None
 
+    def expands(self, name: str) -> bool:
+        """Whether a use of the source's macro *name* works here, as a macro or as a proc."""
+        return self.has_define(name) or self.on_chain([*self.own_chain, "/"], name) is not None
+
     def provider(self, row: sqlite3.Row) -> str | None:
         """What answers this reference in the target, or None when nothing does."""
         path = row["callee_path"]
         member = _split_member(path)
-        if member is None:
-            return path if self.has_type(path) else None
-        if self._exists("symbols WHERE path = ?", path):
+        if member is None or self._exists("symbols WHERE path = ?", path):
             return path
 
         owner, name = member
@@ -174,31 +194,24 @@ class _Target:
         return found
 
 
-def dependencies(
-    target_conn: sqlite3.Connection,
+def _missing_callees(
+    target: _Target,
     source_conn: sqlite3.Connection,
     path: str,
     kind: str,
-) -> Dependencies:
-    """Procs, verbs, handlers and created types that *path* uses and the target lacks.
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """Callees the target lacks, and those it answers with another definition.
 
     Only references the source index resolved to a definition of its own are
-    checked, so engine procs, engine types and unknown names never appear. The
-    symbol itself, and for a type its members, are part of the port and are skipped.
+    checked, so engine procs and unknown names never appear. The symbol itself,
+    and for a type its members, are part of the port and are skipped.
     """
-    member = _split_member(path)
-    owner = member[0] if member else path
-    target = _Target(target_conn, source_conn, owner)
-    out = Dependencies()
     providers: dict[str, str | None] = {}
     for row in _references(source_conn, path, kind):
         callee = row["callee_path"]
-        if callee == path or callee in BUILTIN_TYPES:
+        member = _split_member(callee)
+        if member is None or callee == path or (kind == "type" and member[0] == path):
             continue
-        if kind == "type":
-            callee_member = _split_member(callee)
-            if callee_member is not None and callee_member[0] == path:
-                continue
         # The same callee can be written several ways (`foo()`, `x.foo()`,
         # PROC_REF). It is missing when any one of them has no answer.
         if callee in providers and providers[callee] is None:
@@ -210,12 +223,9 @@ def dependencies(
         found = target.provider(row)
         if callee not in providers or found is None:
             providers[callee] = found
-    for callee, found in providers.items():
-        if found is None:
-            out.missing.append(callee)
-        elif found != callee:
-            out.substituted.append((callee, found))
-    return out
+    missing = [callee for callee, found in providers.items() if found is None]
+    substituted = [(callee, found) for callee, found in providers.items() if found and found != callee]
+    return missing, substituted
 
 
 def _signal_spellings(conn: sqlite3.Connection, name: str) -> list[str]:
@@ -241,7 +251,7 @@ def _senders(conn: sqlite3.Connection, name: str) -> list[sqlite3.Row]:
     ).fetchall()
 
 
-def missing_signals(
+def _missing_signals(
     target_conn: sqlite3.Connection,
     source_conn: sqlite3.Connection,
     path: str,
@@ -295,3 +305,245 @@ def missing_signals(
                 )
             )
     return out
+
+
+_WORD = re.compile(r"[A-Za-z_]\w*")
+# An absolute path literal, not the division in `a/b` or the tail of `foo()/2`.
+_PATH_LITERAL = re.compile(r"(?<![\w/.)\]])((?:/[A-Za-z_]\w*)+)")
+_DEFINED_HERE = re.compile(r"^\s*#\s*define\s+(\w+)", re.M)
+
+
+def _source_code(conn: sqlite3.Connection, root: Path, path: str, kind: str) -> list[tuple[query.SymbolHit, str]]:
+    """Each symbol that comes with the port, and its code without comments and string contents."""
+    condition = "path = ? OR parent = ?" if kind == "type" else "path = ?"
+    ids = conn.execute(
+        f"SELECT id FROM symbols WHERE {condition} ORDER BY file_id, start_line, id",
+        (path, path) if kind == "type" else (path,),
+    ).fetchall()
+    cache: dict[str, list[str]] = {}
+    spans: dict[tuple[str, int, int], tuple[query.SymbolHit, str]] = {}
+    for row in ids:
+        hit = query.symbol_by_id(conn, int(row["id"]))
+        if hit is not None:
+            text = code_only(query.source_span(root, hit, cache))
+            spans.setdefault((hit.file, hit.start_line, hit.end_line), (hit, text))
+    return list(spans.values())
+
+
+def _missing_defines(
+    target: _Target,
+    source_conn: sqlite3.Connection,
+    code: str,
+    skip: set[str],
+) -> list[MissingDefine]:
+    """Macros used in *code* that the target neither defines nor has a proc for."""
+    skip = skip | set(_DEFINED_HERE.findall(code))
+    out: list[MissingDefine] = []
+    for name in dict.fromkeys(_WORD.findall(without_directives(code))):
+        if name in skip:
+            continue
+        row = source_conn.execute(
+            "SELECT f.path, d.line FROM defines d JOIN files f ON f.id = d.file_id "
+            "WHERE d.name = ? ORDER BY d.id LIMIT 1",
+            (name,),
+        ).fetchone()
+        if row is not None and not target.expands(name):
+            out.append(MissingDefine(name=name, file=row["path"], line=int(row["line"])))
+    return out
+
+
+def _missing_types(
+    target: _Target,
+    source: _Target,
+    source_conn: sqlite3.Connection,
+    code: str,
+    path: str,
+    kind: str,
+) -> list[str]:
+    """Types named in *code*, or declared for its params and locals, that the target lacks."""
+    procs = f"SELECT s.path FROM symbols s WHERE {_scope(kind)}"
+    declared = source_conn.execute(
+        f"SELECT type FROM params WHERE type IS NOT NULL AND proc_path IN ({procs}) "
+        f"UNION SELECT type FROM locals WHERE type IS NOT NULL AND proc_path IN ({procs}) ORDER BY type",
+        (path, path),
+    ).fetchall()
+    names = dict.fromkeys([*_PATH_LITERAL.findall(without_directives(code)), *(row["type"] for row in declared)])
+    return [
+        name
+        for name in names
+        if name != target.owner and _split_member(name) is None and source.has_type(name) and not target.has_type(name)
+    ]
+
+
+# `a.b?.c`, and whether a call follows. The lookbehind keeps out path segments;
+# a chain that starts with a dot continues a call or an index, `foo().bar`.
+_CHAIN = re.compile(r"(?<![\w/.])((?:(?<=[)\]])\??\.)?[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)*)(\s*\()?")
+_NAMED_ARGUMENT = re.compile(r"\s*=(?!=)")
+_FIRST_ARGUMENT = re.compile(r"\s*(\w+)")
+
+
+class _Vars:
+    """Var lookups in one index, along its type tree."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+        self._globals: set[str] | None = None
+        self._chains: dict[str, list[str]] = {}
+
+    def chain(self, type_path: str) -> list[str]:
+        if type_path not in self._chains:
+            self._chains[type_path] = store.inheritance_chain(self.conn, type_path)
+        return self._chains[type_path]
+
+    def globals(self) -> set[str]:
+        """Names declared by macros: ``GLOBAL_VAR(x)`` as ``x``, ``SUBSYSTEM_DEF(x)`` as ``SSx``."""
+        if self._globals is None:
+            self._globals = set()
+            for row in self.conn.execute(
+                "SELECT name, args FROM macro_calls WHERE name LIKE 'GLOBAL%' OR name LIKE '%SUBSYSTEM_DEF'"
+            ):
+                match = _FIRST_ARGUMENT.match(row["args"] or "")
+                if match:
+                    prefix = "SS" if row["name"].endswith("SUBSYSTEM_DEF") else ""
+                    self._globals.add(prefix + match.group(1))
+        return self._globals
+
+    def declaration(self, chain: list[str], name: str) -> tuple[str, str | None] | None:
+        """Path and declared type of the nearest ``var/name`` on *chain*. Overrides do not count."""
+        # `+kind` keeps SQLite on the path index: every var has kind 'var'.
+        for ancestor in chain:
+            row = self.conn.execute(
+                "SELECT path, signature FROM symbols WHERE path = ? AND +kind = 'var' AND flags != 'assignment' LIMIT 1",
+                (f"{'' if ancestor == '/' else ancestor}/var/{name}",),
+            ).fetchone()
+            if row is not None:
+                return row["path"], _declared_type(row["signature"], name)
+        return None
+
+    def only_declaration(self, name: str) -> str | None:
+        """The path of the var declared as *name*, when exactly one type declares it."""
+        rows = self.conn.execute(
+            "SELECT DISTINCT path FROM symbols WHERE name = ? AND +kind = 'var' AND flags != 'assignment' LIMIT 2",
+            (name,),
+        ).fetchall()
+        return rows[0]["path"] if len(rows) == 1 else None
+
+    def exists(self, name: str, chain: list[str] | None = None) -> bool:
+        """Whether some type, or one on *chain*, has a var *name*. Setting a value proves it too."""
+        if chain is None:
+            sql, keys = "SELECT 1 FROM symbols WHERE name = ? AND +kind = 'var' LIMIT 1", [name]
+        else:
+            sql = "SELECT 1 FROM symbols WHERE path = ? AND +kind = 'var' LIMIT 1"
+            keys = [f"{'' if ancestor == '/' else ancestor}/var/{name}" for ancestor in chain]
+        return any(self.conn.execute(sql, (key,)).fetchone() is not None for key in keys)
+
+
+def _missing_vars(
+    target: _Target,
+    source_conn: sqlite3.Connection,
+    symbols: list[tuple[query.SymbolHit, str]],
+    path: str,
+    kind: str,
+) -> list[str]:
+    """Vars used in *symbols* that the source declares and the target does not.
+
+    A var is looked up on the receiver's type when that is known: ``src``, a
+    typed param, local or var. Otherwise it is missing only when a single source
+    type declares it and no type in the target has a var of that name. Engine vars have no declaration in the source,
+    so they never appear.
+    """
+    source, here = _Vars(source_conn), _Vars(target.conn)
+    out: dict[str, None] = {}
+
+    def check(chain_type: str | None, name: str) -> tuple[bool, str | None]:
+        """Record *name* if missing. Returns whether the source declares it there, and its type."""
+        if chain_type is not None:
+            found = source.declaration([*source.chain(chain_type), "/"], name)
+            if found is not None:
+                chain = here.chain(chain_type) if target.has_type(chain_type) else source.chain(chain_type)
+                own = kind == "type" and found[0] == f"{path}/var/{name}"
+                if not own and not here.exists(name, [*chain, "/"]):
+                    out[found[0]] = None
+                return True, found[1]
+        return False, None
+
+    for hit, text in symbols:
+        if hit.kind in ("proc", "verb"):
+            owner = hit.parent or "/"
+        else:
+            owner = path
+            if hit.kind == "var" and hit.flags == "assignment":
+                check(path, hit.name)
+        local = {
+            row["name"]: row["type"]
+            for table in ("params", "locals")
+            for row in source_conn.execute(f"SELECT name, type FROM {table} WHERE proc_path = ?", (hit.path,))
+        }
+        code = without_directives(text)
+        for match in _CHAIN.finditer(code):
+            parts = [part.rstrip("?") for part in match.group(1).split(".")]
+            if match.group(2):
+                parts.pop()
+            if not parts:
+                continue
+            head, rest = parts[0], parts[1:]
+            receiver: str | None = None
+            if head == "GLOB":
+                if rest and rest[0] in source.globals() and rest[0] not in here.globals():
+                    out[f"GLOB.{rest[0]}"] = None
+                rest = rest[1:]
+            elif head == "src":
+                receiver = owner
+            elif head in local:
+                receiver = local[head]
+            elif head and hit.kind in ("proc", "verb"):
+                if head in source.globals() and head.startswith("SS"):
+                    if head not in here.globals():
+                        out[head] = None
+                elif not (len(parts) == 1 and _NAMED_ARGUMENT.match(code, match.end(1))) or (
+                    code.count("(", 0, match.start()) == code.count(")", 0, match.start())
+                ):
+                    # A bare name before `=` inside a call is a named argument.
+                    if not target.has_define(head):
+                        receiver = check(owner, head)[1]
+            for name in rest:
+                known, declared = check(receiver, name)
+                if not known:
+                    declaration = source.only_declaration(name)
+                    if declaration is not None and not here.exists(name):
+                        out[declaration] = None
+                receiver = declared
+    return list(out)
+
+
+def dependencies(
+    target_conn: sqlite3.Connection,
+    source_conn: sqlite3.Connection,
+    source_root: Path,
+    path: str,
+    kind: str,
+) -> Dependencies:
+    """What *path* uses that the target lacks.
+
+    For a type this covers the bodies of all its members. Macros and types are
+    read from the source text, because the index does not record where they are
+    used.
+    """
+    member = _split_member(path)
+    owner = member[0] if member else path
+    target = _Target(target_conn, source_conn, owner)
+    source = _Target(source_conn, source_conn, owner)
+    symbols = _source_code(source_conn, source_root, path, kind)
+    code = "\n".join(text for _hit, text in symbols)
+
+    callees, substituted = _missing_callees(target, source_conn, path, kind)
+    signals = _missing_signals(target_conn, source_conn, path, kind)
+    undefined = {signal.define for signal in signals if not signal.defined}
+    return Dependencies(
+        callees=callees,
+        substituted=substituted,
+        signals=signals,
+        defines=_missing_defines(target, source_conn, code, undefined),
+        types=_missing_types(target, source, source_conn, code, path, kind),
+        vars=_missing_vars(target, source_conn, symbols, path, kind),
+    )

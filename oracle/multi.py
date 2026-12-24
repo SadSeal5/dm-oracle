@@ -88,9 +88,9 @@ class PortReport:
     owner_missing: bool = False
     target_callers: list[query.CallEdge] = field(default_factory=list)
     source_callees: list[query.CallEdge] = field(default_factory=list)
-    # Procs, verbs, registered handlers and created types the source symbol uses
-    # and the target has no answer for. Porting the symbol alone leaves these
-    # references dangling. For a type, those of all its members.
+    # Procs, verbs and registered handlers the source symbol uses and the target
+    # has no answer for. Porting the symbol alone leaves these references
+    # dangling. For a type, those of all its members.
     missing_callees: list[str] = field(default_factory=list)
     # (source path, target path) of callees the target does not define there but
     # answers from elsewhere, usually a parent type. The call compiles, and it
@@ -98,6 +98,10 @@ class PortReport:
     substituted_callees: list[tuple[str, str]] = field(default_factory=list)
     # Signals the source symbol uses that the target does not define or never sends.
     missing_signals: list[port_deps.MissingSignal] = field(default_factory=list)
+    # Macros, types and vars it uses that the target does not have either.
+    missing_defines: list[port_deps.MissingDefine] = field(default_factory=list)
+    missing_types: list[str] = field(default_factory=list)
+    missing_vars: list[str] = field(default_factory=list)
     source_members: int = 0
     target_members: int = 0
 
@@ -144,6 +148,12 @@ class PortReport:
                 }
                 for signal in self.missing_signals
             ],
+            "missing_defines": [
+                {"name": define.name, "file": define.file, "line": define.line}
+                for define in self.missing_defines
+            ],
+            "missing_types": list(self.missing_types),
+            "missing_vars": list(self.missing_vars),
             "source_code": self.source_code if include_source else "",
         }
 
@@ -508,12 +518,15 @@ def port(
 
     if source_hit is not None:
         report.source_callees = query.callees(source_conn, source_hit.id, limit=100)
-    needs = port_deps.dependencies(target_conn, source_conn, source_record.path, source_record.kind)
-    report.missing_callees = needs.missing
-    report.substituted_callees = needs.substituted
-    report.missing_signals = port_deps.missing_signals(
-        target_conn, source_conn, source_record.path, source_record.kind
+    needs = port_deps.dependencies(
+        target_conn, source_conn, source_root, source_record.path, source_record.kind
     )
+    report.missing_callees = needs.callees
+    report.substituted_callees = needs.substituted
+    report.missing_signals = needs.signals
+    report.missing_defines = needs.defines
+    report.missing_types = needs.types
+    report.missing_vars = needs.vars
 
     if source_record.kind == "type":
         report.source_members = _member_count(source_conn, source_record.path)

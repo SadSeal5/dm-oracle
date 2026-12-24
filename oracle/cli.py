@@ -632,6 +632,23 @@ def port(
             console.print(
                 f"    [dim]… {len(report.missing_signals) - len(shown_signals)} more (use --json)[/]"
             )
+    if report.missing_defines:
+        shown_defines = report.missing_defines[:20]
+        console.print(f"  [yellow]missing defines[/] {len(report.missing_defines)} not in {report.target_name}:")
+        for define in shown_defines:
+            console.print(f"    {escape(define.name)} [dim]({escape(define.file)}:{define.line})[/]")
+        if len(report.missing_defines) > len(shown_defines):
+            console.print(
+                f"    [dim]… {len(report.missing_defines) - len(shown_defines)} more (use --json)[/]"
+            )
+    for label, paths in (("types", report.missing_types), ("vars", report.missing_vars)):
+        if not paths:
+            continue
+        console.print(f"  [yellow]missing {label}[/] {len(paths)} not in {report.target_name}:")
+        for path in paths[:20]:
+            console.print(f"    {escape(path)}")
+        if len(paths) > 20:
+            console.print(f"    [dim]… {len(paths) - 20} more (use --json)[/]")
     if report.substituted_callees:
         shown_pairs = report.substituted_callees[:10]
         console.print(

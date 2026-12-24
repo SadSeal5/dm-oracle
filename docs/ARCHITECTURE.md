@@ -767,7 +767,11 @@ distinctive enough to claim one.
 5. Find call sites in the target that would dispatch to the ported proc.
 6. Collect what the symbol itself uses (`port_deps.py`) and look each callee up
    in the target. Do the same for the signals it sends and registers: the
-   `#define` has to exist, and a registered signal needs a sender.
+   `#define` has to exist, and a registered signal needs a sender. Macros and
+   type paths are read from the source text (`dm_text.py` drops comments and
+   strings but keeps `[embedded code]`), because the index does not record where
+   they are used. Vars are read from the text as well, and each access chain
+   (`a.b.c`) is followed through the declared types.
 
 Step 6 does not compare path strings. It walks the target's own type tree the
 way dispatch would, so a proc that moved to a parent type is not missing, only
