@@ -18,7 +18,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import port_deps, query
+from . import port_deps, port_files, query
 
 DEFAULT_KINDS = ("proc", "type")
 
@@ -118,6 +118,9 @@ class PortReport:
     missing_defines: list[port_deps.MissingDefine] = field(default_factory=list)
     missing_types: list[str] = field(default_factory=list)
     missing_vars: list[str] = field(default_factory=list)
+    # Files it names that the target lacks, and tgui windows to bring along.
+    missing_files: list[port_files.MissingFile] = field(default_factory=list)
+    tgui_windows: list[port_files.Window] = field(default_factory=list)
     source_members: int = 0
     target_members: int = 0
 
@@ -185,6 +188,12 @@ class PortReport:
             ],
             "missing_types": list(self.missing_types),
             "missing_vars": list(self.missing_vars),
+            "missing_files": [
+                {"path": file.path, "here": file.here, "identical": file.identical} for file in self.missing_files
+            ],
+            "tgui_windows": [
+                {"name": window.name, "file": window.file, "differs": window.differs} for window in self.tgui_windows
+            ],
             "source_code": self.source_code if include_source else "",
         }
 
@@ -561,6 +570,8 @@ def port(
     report.missing_defines = needs.defines
     report.missing_types = needs.types
     report.missing_vars = needs.vars
+    report.missing_files = needs.files
+    report.tgui_windows = needs.windows
 
     if source_record.kind == "type":
         report.source_members = _member_count(source_conn, source_record.path)

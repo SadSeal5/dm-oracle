@@ -793,6 +793,10 @@ distinctive enough to claim one.
    (the file of the same name, or one where the target keeps the symbol or its
    type). A macro that some other file undefines still counts as present, because
    that depends on the include order.
+   `port_files.py` checks the files. A string is a path when the source repository
+   has a file there, so text that only looks like one is not reported. A tgui
+   window is a string that names an interface file, in a proc that mentions
+   `datum/tgui` or in a var such as `tgui_id` or `ui_name`.
 7. For a callee the target does have, compare the arguments of each written call
    with the target's parameter names and order. Comparing the two signatures
    alone would report every added optional parameter.

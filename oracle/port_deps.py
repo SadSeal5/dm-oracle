@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import port_meaning, query, store
+from . import port_files, port_meaning, query, store
 from .dm_text import code_only, without_directives
 from .parser import _split_args
 from .resolve import (
@@ -109,6 +109,9 @@ class Dependencies:
     types: list[str] = field(default_factory=list)
     # Var paths, `GLOB.name` for a global and `SSname` for a subsystem.
     vars: list[str] = field(default_factory=list)
+    # Icons, sounds and other files, and tgui windows.
+    files: list[port_files.MissingFile] = field(default_factory=list)
+    windows: list[port_files.Window] = field(default_factory=list)
 
 
 def _split_member(path: str) -> tuple[str, str] | None:
@@ -854,6 +857,19 @@ def _missing_defines(
     return out, "\n".join(bodies)
 
 
+def _macro_values(source_conn: sqlite3.Connection, defines: list[MissingDefine]) -> list[str]:
+    """The bodies of *defines* as written, strings included."""
+    return [
+        row["value"]
+        for define in defines
+        for row in source_conn.execute(
+            "SELECT d.value FROM defines d JOIN files f ON f.id = d.file_id "
+            "WHERE d.name = ? AND f.path = ? AND d.line = ? AND d.value IS NOT NULL",
+            (define.name, define.file, define.line),
+        )
+    ]
+
+
 def _missing_macro_callees(target: _Target, source: _Target, macro_code: str) -> list[str]:
     """Procs that the bodies of the missing macros call and the target lacks.
 
@@ -1072,6 +1088,10 @@ def dependencies(
     signals = _missing_signals(target_conn, source_conn, path, kind)
     undefined = {signal.define for signal in signals if not signal.defined}
     defines, macro_code = _missing_defines(target, source, code, undefined)
+    # With the string contents, which `code` does not have.
+    cache: dict[str, list[str]] = {}
+    raw = [query.source_span(source_root, hit, cache) for hit, _text in symbols]
+    raw += _macro_values(source_conn, defines)
     changed, suspect = _changed_callees(target, source, symbols, providers, path, kind)
     changed_parents, missing_parents = _changed_parents(target, source, symbols)
     missing = [callee for callee, found in providers.items() if found is None]
@@ -1085,4 +1105,6 @@ def dependencies(
         defines=defines,
         types=_missing_types(target, source, source_conn, f"{code}\n{macro_code}", path, kind),
         vars=_missing_vars(target, source_conn, symbols, macro_code, path, kind),
+        files=port_files.missing_files(source_root, target_root, raw),
+        windows=port_files.windows(source_root, target_root, raw),
     )
