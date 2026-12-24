@@ -63,6 +63,9 @@ class MissingDefine:
     line: int
     # The missing macro whose body needs this one, empty when the symbol uses it itself.
     used_by: str = ""
+    # The target file that defines the macro and undefines it again, so that no
+    # other file can use it. Empty when the target has no such macro at all.
+    only_in: str = ""
 
 
 @dataclass(frozen=True)
@@ -143,11 +146,62 @@ def _references(conn: sqlite3.Connection, path: str, kind: str) -> list[sqlite3.
     ).fetchall()
 
 
+class _Macros:
+    """The macros of one index, and which files can use them."""
+
+    def __init__(self, conn: sqlite3.Connection, root: Path, files: set[str]) -> None:
+        self.conn = conn
+        self.root = root
+        # Where the ported code stands.
+        self.files = files
+        self._undefined: dict[str, set[str]] = {}
+
+    def _is_private(self, name: str, file: str) -> bool:
+        """Whether *file* takes its own ``#define`` of *name* back.
+
+        A file that undefines the macro of another file is not looked for: that
+        one stays usable in the files between the two.
+        """
+        if file not in self._undefined:
+            try:
+                text = (self.root / file).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+            last = {name: directive for directive, name in _DEFINE_OR_UNDEF.findall(text)}
+            self._undefined[file] = {name for name, directive in last.items() if directive == "undef"}
+        return name in self._undefined[file]
+
+    def definition(self, name: str, user_file: str = "") -> sqlite3.Row | None:
+        """The definition the ported code sees, the one in *user_file* first."""
+        rows = self.conn.execute(
+            "SELECT f.path, d.line FROM defines d JOIN files f ON f.id = d.file_id "
+            "WHERE d.name = ? ORDER BY f.path != ?, d.id",
+            (name, user_file),
+        ).fetchall()
+        for row in rows:
+            if row["path"] == user_file or row["path"] in self.files or not self._is_private(name, row["path"]):
+                return row
+        return None
+
+    def private_file(self, name: str) -> str:
+        """The first file that keeps *name* to itself, when the ported code does not see it."""
+        if self.definition(name) is not None:
+            return ""
+        row = self.conn.execute(
+            "SELECT f.path FROM defines d JOIN files f ON f.id = d.file_id WHERE d.name = ? ORDER BY d.id LIMIT 1",
+            (name,),
+        ).fetchone()
+        return row["path"] if row is not None else ""
+
+
 class _Target:
     """Lookups in the target index, with the symbol about to be ported in mind."""
 
-    def __init__(self, conn: sqlite3.Connection, source_conn: sqlite3.Connection, owner: str) -> None:
+    def __init__(
+        self, conn: sqlite3.Connection, source_conn: sqlite3.Connection, owner: str, macros: _Macros
+    ) -> None:
         self.conn = conn
+        self.macros = macros
         self.owner = owner
         self.owner_known = self.has_type(owner)
         # The types `src` inherits from. A type the target lacks keeps its
@@ -172,7 +226,7 @@ class _Target:
         return self._exists("symbols WHERE name = ? AND kind IN ('proc', 'verb')", name)
 
     def has_define(self, name: str) -> bool:
-        return self._exists("defines WHERE name = ?", name)
+        return self.macros.definition(name) is not None
 
     def member(self, owner: str, name: str) -> str | None:
         prefix = "" if owner == "/" else owner
@@ -678,6 +732,7 @@ _WORD = re.compile(r"[A-Za-z_]\w*")
 _PATH_LITERAL = re.compile(r"(?<![\w/.)\]])((?:/[A-Za-z_]\w*)+)")
 _PASTED = re.compile(r"\w+(?:##\w+)+")
 _PLAIN_CALL = re.compile(r"(?<![\w./])([A-Za-z_]\w*)\s*\(")
+_DEFINE_OR_UNDEF = re.compile(r"^[ \t]*#[ \t]*(define|undef)[ \t]+(\w+)", re.M)
 _DEFINED_HERE = re.compile(r"^\s*#\s*define\s+(\w+)", re.M)
 
 
@@ -698,15 +753,15 @@ def _source_code(conn: sqlite3.Connection, root: Path, path: str, kind: str) -> 
     return list(spans.values())
 
 
-def _macro_code(source_conn: sqlite3.Connection, root: Path, name: str, file: str) -> str:
+def _macro_code(macros: _Macros, name: str, file: str) -> str:
     """The body of the macro *name* as *file* defines it, without its own parameters."""
-    rows = source_conn.execute(
+    rows = macros.conn.execute(
         "SELECT d.value, d.line FROM defines d JOIN files f ON f.id = d.file_id "
         "WHERE d.name = ? AND f.path = ? AND d.value IS NOT NULL ORDER BY d.id",
         (name, file),
     ).fetchall()
     try:
-        lines = (root / file).read_text(encoding="utf-8", errors="replace").split("\n") if rows else []
+        lines = (macros.root / file).read_text(encoding="utf-8", errors="replace").split("\n") if rows else []
     except OSError:
         lines = []
     bodies: list[str] = []
@@ -728,8 +783,7 @@ def _macro_code(source_conn: sqlite3.Connection, root: Path, name: str, file: st
 
 def _missing_defines(
     target: _Target,
-    source_conn: sqlite3.Connection,
-    root: Path,
+    source: _Target,
     code: str,
     signals: set[str],
 ) -> tuple[list[MissingDefine], str]:
@@ -747,31 +801,23 @@ def _missing_defines(
             if name in seen:
                 continue
             seen.add(name)
-            row = _definition(source_conn, name, user_file)
+            row = source.macros.definition(name, user_file)
             if row is not None and not target.expands(name):
-                out.append(MissingDefine(name=name, file=row["path"], line=int(row["line"]), used_by=user))
+                only_in = target.macros.private_file(name)
+                out.append(MissingDefine(name, row["path"], int(row["line"]), used_by=user, only_in=only_in))
 
     collect(without_directives(code), "", "")
     bodies: list[str] = []
     for name in sorted(signals):
-        row = _definition(source_conn, name, "")
+        row = source.macros.definition(name)
         if row is not None:
-            bodies.append(_macro_code(source_conn, root, name, row["path"]))
+            bodies.append(_macro_code(source.macros, name, row["path"]))
             collect(bodies[-1], name, row["path"])
     # `out` grows while it is read, until no body names another missing macro.
     for define in out:
-        bodies.append(_macro_code(source_conn, root, define.name, define.file))
+        bodies.append(_macro_code(source.macros, define.name, define.file))
         collect(bodies[-1], define.name, define.file)
     return out, "\n".join(bodies)
-
-
-def _definition(source_conn: sqlite3.Connection, name: str, user_file: str) -> sqlite3.Row | None:
-    """Where the macro *name* is defined, in *user_file* itself if it is there."""
-    return source_conn.execute(
-        "SELECT f.path, d.line FROM defines d JOIN files f ON f.id = d.file_id "
-        "WHERE d.name = ? ORDER BY f.path != ?, d.id LIMIT 1",
-        (name, user_file),
-    ).fetchone()
 
 
 def _missing_macro_callees(target: _Target, source: _Target, macro_code: str) -> list[str]:
@@ -959,6 +1005,7 @@ def _missing_vars(
 
 def dependencies(
     target_conn: sqlite3.Connection,
+    target_root: Path,
     source_conn: sqlite3.Connection,
     source_root: Path,
     path: str,
@@ -972,15 +1019,25 @@ def dependencies(
     """
     member = _split_member(path)
     owner = member[0] if member else path
-    target = _Target(target_conn, source_conn, owner)
-    source = _Target(source_conn, source_conn, owner)
     symbols = _source_code(source_conn, source_root, path, kind)
+    files = {hit.file for hit, _text in symbols}
+    # The code goes into the file of the same name, or where the target keeps
+    # this symbol or its type.
+    here = {
+        row["path"]
+        for row in target_conn.execute(
+            "SELECT DISTINCT f.path FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.path IN (?, ?)",
+            (path, owner),
+        )
+    }
+    target = _Target(target_conn, source_conn, owner, _Macros(target_conn, target_root, files | here))
+    source = _Target(source_conn, source_conn, owner, _Macros(source_conn, source_root, files))
     code = "\n".join(text for _hit, text in symbols)
 
     providers = _providers(target, source_conn, path, kind)
     signals = _missing_signals(target_conn, source_conn, path, kind)
     undefined = {signal.define for signal in signals if not signal.defined}
-    defines, macro_code = _missing_defines(target, source_conn, source_root, code, undefined)
+    defines, macro_code = _missing_defines(target, source, code, undefined)
     changed_parents, missing_parents = _changed_parents(target, source, symbols)
     missing = [callee for callee, found in providers.items() if found is None]
     return Dependencies(

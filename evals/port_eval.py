@@ -58,7 +58,7 @@ def main() -> None:
     conns = [store.connect_readonly(RepoPaths.discover(root).db_path) for root in (args.source, args.target)]
 
     def report(symbol: str) -> set[str]:
-        return reported_names(port_deps.dependencies(conns[1], conns[0], args.source, symbol, "proc"))
+        return reported_names(port_deps.dependencies(conns[1], args.target, conns[0], args.source, symbol, "proc"))
 
     hits = dict.fromkeys(KINDS, 0)
     totals = dict.fromkeys(KINDS, 0)

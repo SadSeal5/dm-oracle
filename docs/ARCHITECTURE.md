@@ -787,7 +787,12 @@ distinctive enough to claim one.
    they are used. Vars are read from the text as well, and each access chain
    (`a.b.c`) is followed through the declared types. The body of a missing macro
    is searched the same way, until no body names another one. Its parameters and
-   names joined with `##` do not count as uses.
+   names joined with `##` do not count as uses. A macro counts as present only if
+   the ported code can see it: when the last directive for it in every defining
+   file is an `#undef`, it exists only for code that goes into one of those files
+   (the file of the same name, or one where the target keeps the symbol or its
+   type). A macro that some other file undefines still counts as present, because
+   that depends on the include order.
 7. For a callee the target does have, compare the arguments of each written call
    with the target's parameter names and order. Comparing the two signatures
    alone would report every added optional parameter.

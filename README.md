@@ -345,7 +345,9 @@ the upstream procs that send it (`missing_signals` in `--json`).
 
 **Missing defines**, **missing types** and **missing vars** are the macros, type
 paths and vars the body uses and the target does not have. Each define comes with
-the upstream file and line, so it can be copied over. A var is looked up on the
+the upstream file and line, so it can be copied over. A macro that the target
+defines in another file and undefines again at that file's end counts as missing,
+and the report names the file (`only_in`). A var is looked up on the
 type of its receiver. When that type is unknown, the var is listed only if one
 upstream type declares it and no target type has a var of that name. Globals show
 up as `GLOB.name` and subsystems as `SSname`. A missing macro is followed: the

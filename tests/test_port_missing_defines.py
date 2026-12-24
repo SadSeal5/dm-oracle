@@ -16,12 +16,15 @@ from oracle.indexer import run_index
 runner = CliRunner()
 
 
-def _run(tmp_path: Path, source_code: str, target_code: str, symbol: str, *options: str) -> str:
+def _run(
+    tmp_path: Path, source_code: str, target_code: str, symbol: str, *options: str, target_file: str = "a.dm"
+) -> str:
+    """*target_code* is the content of *target_file*; the source is always in ``a.dm``."""
     roots = []
-    for name, text in (("source", source_code), ("target", target_code)):
+    for name, file, text in (("source", "a.dm", source_code), ("target", target_file, target_code)):
         root = tmp_path / name
         (root / "code").mkdir(parents=True)
-        (root / "code" / "a.dm").write_text(text, encoding="utf-8")
+        (root / "code" / file).write_text(text, encoding="utf-8")
         run_index(RepoPaths.discover(root), quiet=True)
         roots.append(root)
     source, target = roots
@@ -49,7 +52,7 @@ def test_a_missing_define_is_reported_with_where_it_is_defined(tmp_path: Path) -
     )
 
     assert payload["missing_defines"] == [
-        {"name": "ONLY_UPSTREAM", "file": "code/a.dm", "line": 2, "used_by": ""}
+        {"name": "ONLY_UPSTREAM", "file": "code/a.dm", "line": 2, "used_by": "", "only_in": ""}
     ]
 
 
@@ -291,3 +294,52 @@ def test_the_text_output_names_the_macro_that_needs_another(tmp_path: Path) -> N
 
     assert "OUTER (code/a.dm:1)" in output
     assert "INNER (code/a.dm:2, used by OUTER)" in output
+
+
+_USES_MW = "#define MW *1000000\n/obj/machinery/laser/proc/ported()\n\treturn 5 MW\n"
+_LASER = "/obj/machinery/laser/proc/ported"
+
+
+@pytest.mark.parametrize(
+    ("target_code", "missing"),
+    [
+        ("#define MW *1000000\n/obj/tap\n#undef MW\n", True),
+        ("#define MW *1000000\n/obj/tap\n", False),
+        # Defined again after the #undef: other files see the last one.
+        ("#define MW 1\n#undef MW\n#define MW *1000000\n/obj/tap\n", False),
+        ("#define MW *1000000\n/obj/tap\n// #undef MW\n", False),
+        ("#define MW *1000000\n/obj/tap\n#undef GW\n", False),
+    ],
+)
+def test_a_macro_another_target_file_undefines_again_is_missing(
+    tmp_path: Path, target_code: str, missing: bool
+) -> None:
+    text = _run(tmp_path, _USES_MW, target_code, _LASER, "--json", target_file="tap.dm")
+
+    expected = [{"name": "MW", "file": "code/a.dm", "line": 1, "used_by": "", "only_in": "code/tap.dm"}]
+    assert json.loads(text)["missing_defines"] == (expected if missing else [])
+
+
+@pytest.mark.parametrize(
+    ("target_code", "target_file"),
+    [
+        # The same file in both forks.
+        ("#define MW *1000000\n/obj/tap\n#undef MW\n", "a.dm"),
+        # The target keeps the ported type in the file with the macro.
+        ("#define MW *1000000\n/obj/machinery/laser\n#undef MW\n", "moved.dm"),
+    ],
+)
+def test_a_file_local_macro_is_there_for_code_that_goes_into_its_file(
+    tmp_path: Path, target_code: str, target_file: str
+) -> None:
+    text = _run(tmp_path, _USES_MW, target_code, _LASER, "--json", target_file=target_file)
+
+    assert json.loads(text)["missing_defines"] == []
+
+
+def test_the_text_report_says_where_the_target_keeps_a_file_local_macro(tmp_path: Path) -> None:
+    text = _run(
+        tmp_path, _USES_MW, "#define MW *1000000\n/obj/tap\n#undef MW\n", _LASER, target_file="tap.dm"
+    )
+
+    assert "target has it only inside code/tap.dm" in " ".join(text.split())
