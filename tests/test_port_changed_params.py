@@ -74,7 +74,6 @@ def test_a_call_that_no_longer_fits_is_reported(
         ("helper(a, b)", "user, tool", "user, ..."),
         ("helper(arglist(b))", "user, tool", "user"),
         ("helper(tool = b, user = a)", "user, tool", "tool, user"),
-        ("addtimer(CALLBACK(src, GLOBAL_PROC_REF(helper), a, b), 5)", "user, tool", "user"),
     ],
     ids=[
         "new optional parameter",
@@ -84,11 +83,108 @@ def test_a_call_that_no_longer_fits_is_reported(
         "variadic",
         "arglist",
         "named in any order",
-        "callback",
     ],
 )
 def test_a_call_that_still_fits_is_not_reported(tmp_path: Path, call: str, before: str, after: str) -> None:
     assert _changed(tmp_path, call, before, after) == []
+
+
+@pytest.mark.parametrize(
+    ("call", "problems"),
+    [
+        ("addtimer(CALLBACK(src, GLOBAL_PROC_REF(helper), a, b), 5)", ["takes 1 arguments, the call passes 2"]),
+        ("INVOKE_ASYNC(src, GLOBAL_PROC_REF(helper), a, tool = b)", ["no parameter tool"]),
+        ("addtimer(CALLBACK(src, GLOBAL_PROC_REF(helper), a), 5)", []),
+    ],
+    ids=["callback", "invoke async", "callback that fits"],
+)
+def test_the_arguments_of_a_callback_are_checked(tmp_path: Path, call: str, problems: list[str]) -> None:
+    assert [problem for changed in _changed(tmp_path, call, "user, tool", "user") for problem in changed["problems"]] == problems
+
+
+def test_a_signal_handler_is_not_checked_as_a_callback(tmp_path: Path) -> None:
+    call = "RegisterSignal(a, COMSIG_X, GLOBAL_PROC_REF(helper), TRUE)"
+    assert _changed(tmp_path, call, "user, tool, extra", "user") == []
+
+
+def _changed_new(tmp_path: Path, call: str, before: str, after: str) -> list[tuple[str, list[str]]]:
+    source = f"{before}\n\treturn\n/obj/item/proc/ported(a, b)\n\t{call}\n"
+    target = f"/obj/item\n{after}\n\treturn\n"
+    payload = json.loads(_run(tmp_path, source, target, "/obj/item/proc/ported", "--json"))
+    return [(changed["callee"], changed["problems"]) for changed in payload["changed_callees"]]
+
+
+@pytest.mark.parametrize(
+    "call",
+    ["new /datum/thing(a, b)", "var/datum/thing/made = new(a, b)", "var/static/datum/thing/made = new (a, b)"],
+)
+def test_the_arguments_of_new_are_checked(tmp_path: Path, call: str) -> None:
+    changed = _changed_new(tmp_path, call, "/datum/thing/New(holder, amount)", "/datum/thing/New(amount, holder)")
+
+    assert changed == [
+        ("/datum/thing/proc/New", ["argument 1 is amount, was holder", "argument 2 is holder, was amount"])
+    ]
+
+
+def test_new_without_a_known_type_is_not_checked(tmp_path: Path) -> None:
+    before, after = "/datum/thing/New(holder, amount)", "/datum/thing/New(amount, holder)"
+    assert _changed_new(tmp_path, "a = new(a, b)", before, after) == []
+
+
+def test_new_of_an_atom_is_checked_against_initialize(tmp_path: Path) -> None:
+    before = "/atom/New(loc, ...)\n\treturn\n/obj/New()\n\treturn ..()\n/obj/thing/Initialize(mapload, owner, amount)"
+    after = "/atom/New(loc, ...)\n\treturn\n/obj/New()\n\treturn ..()\n/obj/thing/Initialize(mapload, amount)"
+
+    assert _changed_new(tmp_path, "new /obj/thing(b, a)", before, after) == [
+        ("/obj/thing/proc/Initialize", ["argument 2 is amount, was owner"])
+    ]
+
+
+def test_an_argument_initialize_no_longer_takes_is_reported(tmp_path: Path) -> None:
+    base = "/atom/New(loc, ...)\n\treturn\n/atom/proc/Initialize(mapload, ...)\n\treturn\n"
+    before, after = "/obj/thing/Initialize(mapload, owner)", "/obj/thing/Initialize(mapload)"
+
+    assert _changed_new(tmp_path, "new /obj/thing(b, a)", base + before, base + after) == [
+        ("/obj/thing/proc/Initialize", ["takes 1 arguments, the call passes 2"])
+    ]
+
+
+def test_new_of_an_atom_that_reads_its_own_arguments(tmp_path: Path) -> None:
+    before = "/obj/thing/New(loc, owner)\n\treturn\n/obj/thing/Initialize(mapload)"
+    after = "/obj/thing/New(loc)\n\treturn\n/obj/thing/Initialize(mapload)"
+
+    assert _changed_new(tmp_path, "new /obj/thing(b, a)", before, after) == [
+        ("/obj/thing/proc/New", ["takes 1 arguments, the call passes 2"])
+    ]
+
+
+@pytest.mark.parametrize(
+    ("call", "problems"),
+    [
+        ("..()", ["argument 1 is amount, was user"]),
+        ("..(b)", ["argument 1 is amount, was user"]),
+        ("..(null, b)", []),
+        ("return", []),
+    ],
+    ids=["bare", "with an argument", "argument that still fits", "no parent call"],
+)
+def test_a_parent_call_is_checked(tmp_path: Path, call: str, problems: list[str]) -> None:
+    source = f"/obj/proc/use(user)\n\treturn\n/obj/item/use(user)\n\t{call}\n"
+    target = "/obj/item\n/obj/proc/use(amount, user)\n\treturn\n"
+    payload = json.loads(_run(tmp_path, source, target, "/obj/item/proc/use", "--json"))
+
+    assert [problem for changed in payload["changed_callees"] for problem in changed["problems"]] == problems
+
+
+def test_a_shorter_override_still_hands_arguments_to_its_parent(tmp_path: Path) -> None:
+    source = (
+        "/obj/proc/use(user, tool)\n\treturn\n/obj/item/use(user, tool)\n\treturn ..()\n"
+        "/obj/item/proc/ported(a, b)\n\tuse(a, b)\n"
+    )
+    target = "/obj/proc/use(user, tool)\n\treturn\n/obj/item/use(user)\n\treturn ..()\n"
+    payload = json.loads(_run(tmp_path, source, target, "/obj/item/proc/ported", "--json"))
+
+    assert payload["changed_callees"] == []
 
 
 def test_every_call_to_the_callee_is_checked(tmp_path: Path) -> None:
