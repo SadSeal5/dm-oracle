@@ -33,7 +33,7 @@ from .parser import (
     MACRO_BODY_FLAG, MACRO_BODY_PREFIX, ParsedFile, ParsedSymbol, _blank_block_comments, parse_source,
 )
 from .resolve import MacroProcs
-from .signatures import ChangedParams, Checker, params_by_proc
+from .signatures import ChangedParams, Checker, Misfit, params_by_proc
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _DIFF_GIT = re.compile(r"^diff --git a/(.+?) b/(.+)$")
@@ -169,6 +169,8 @@ class CIReport:
     unmapped: list[Unmapped] = field(default_factory=list)
     # Procs whose parameters changed while some calls or overrides kept the old ones.
     parameters: list[ChangedParams] = field(default_factory=list)
+    # Calls in the diff that pass arguments their callee does not take.
+    misfits: list[Misfit] = field(default_factory=list)
     affected: dict[str, Affected] = field(default_factory=dict)
     tests: list[TestSuggestion] = field(default_factory=list)
     # Limits that cut the analysis short. Reported, never silent.
@@ -237,6 +239,7 @@ class CIReport:
             ],
             "unmapped": [item.to_dict() for item in self.unmapped],
             "parameters": [item.to_dict() for item in self.parameters],
+            "misfits": [item.to_dict() for item in self.misfits],
             "affected": [
                 {
                     "path": item.symbol.path,
@@ -881,13 +884,13 @@ def removed_symbols(
     return removed
 
 
-def changed_params(
+def argument_checker(
     conn: sqlite3.Connection,
     root: Path,
     diffs: list[FileDiff],
     old_sources: dict[str, str] | None = None,
-) -> list[ChangedParams]:
-    """Procs whose parameters changed, with the calls and overrides that did not follow.
+) -> Checker:
+    """Compares call arguments with parameters, those before the diff and those after it.
 
     Without *old_sources* the old parameters come from the removed lines, so
     only a header with its whole path on one line is seen.
@@ -916,7 +919,7 @@ def changed_params(
             old_path = file_diff.old_path or file_diff.path
             parsed = parse_source(text.encode("utf-8"), old_path, defines)
             before.update(params_by_proc(parsed.params))
-    return Checker(conn, root, before, touched).run()
+    return Checker(conn, root, before, touched)
 
 
 def _materialized(parsed: ParsedFile, macro_procs: MacroProcs | None) -> list[ParsedSymbol]:
@@ -1845,6 +1848,7 @@ def analyze_diff(
                 f"{more}{symbol.callers_total:,} call sites"
             )
 
+    arguments = argument_checker(conn, root, diffs, old_sources)
     return CIReport(
         base_rev=base_rev,
         stale_files=stale,
@@ -1852,7 +1856,8 @@ def analyze_diff(
         changed=changed,
         removed=removed,
         unmapped=unmapped,
-        parameters=changed_params(conn, root, diffs, old_sources),
+        parameters=arguments.run(),
+        misfits=arguments.misfits(),
         affected=shown,
         tests=tests,
         notes=notes,

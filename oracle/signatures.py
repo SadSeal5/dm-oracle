@@ -20,6 +20,7 @@ from .dm_text import code_only
 from .port_deps import (
     _CALLBACKS,
     _COMPONENT_CALLS,
+    _NAMED,
     _PROC_REFERENCE,
     _arguments,
     _call_problems,
@@ -36,6 +37,10 @@ from .resolve import _matching_paren
 Params = tuple[str, ...]
 # File, first line, last line, caller, arguments.
 _Site = tuple[str, int, int, str | None, list[str]]
+# Callee, line, caller, what is wrong with the arguments.
+_Written = tuple[str, int, str | None, list[str]]
+
+_ARGS = re.compile(r"\bargs\b")
 
 # These hand what follows a proc reference to that proc.
 _STORING = _CALLBACKS | {"VERB_CALLBACK"}
@@ -79,6 +84,48 @@ class ChangedParams:
         }
 
 
+@dataclass(frozen=True)
+class Misfit:
+    """A call in the diff that passes arguments its callee does not take."""
+
+    callee: str
+    call: Mismatch
+
+    def to_dict(self) -> dict:
+        return {
+            "callee": self.callee,
+            "path": self.call.path,
+            "file": self.call.file,
+            "line": self.call.line,
+            "problems": list(self.call.problems),
+        }
+
+
+@dataclass
+class _Accepted:
+    """What a call can pass: the longest list and all names among the procs it can reach."""
+
+    width: int = 0
+    names: set[str] = field(default_factory=set)
+    # `...` in the header, or `args` in the body: the proc reads whatever it gets.
+    open_ended: bool = False
+
+    def add(self, params: Iterable[str], skipped: int = 0) -> None:
+        kept = list(params)[skipped:]
+        self.width = max(self.width, len(kept))
+        self.names.update(kept)
+
+    def problems(self, passed: list[str]) -> list[str]:
+        if self.open_ended or any(item.startswith("arglist(") for item in passed):
+            return []
+        named = [match.group(1) for item in passed if (match := _NAMED.match(item))]
+        problems = [f"no parameter {name}" for name in named if name not in self.names]
+        count = len(passed) - len(named)
+        if count > self.width:
+            problems.append(f"takes {self.width} arguments, the call passes {count}")
+        return problems
+
+
 def params_by_proc(rows: Iterable[tuple[str, str, str | None, int]]) -> dict[str, Params]:
     """Parameter names per proc from `ParsedFile.params`, without procs whose list is unclear."""
     names: dict[str, list[str]] = {}
@@ -102,6 +149,10 @@ class _Code:
 
     def line_of(self, index: int) -> int:
         return bisect.bisect_right(self.starts, index)
+
+    def lines(self, first: int, last: int) -> str:
+        end = self.starts[last] if last < len(self.starts) else len(self.text)
+        return self.text[self.starts[first - 1] : end] if first <= len(self.starts) else ""
 
     def calls(
         self, line: int | None = None, names: Container[str] = ()
@@ -164,6 +215,7 @@ class Checker:
         self.touched = touched
         self._children: dict[str, list[str]] | None = None
         self._defined: dict[str, dict[str, sqlite3.Row]] = {}
+        self._known: dict[tuple[str, bool], _Accepted] = {}
         self._code: dict[str, _Code | None] = {}
         self.before: dict[str, Params] = {}
         self.after: dict[str, Params] = {}
@@ -183,6 +235,127 @@ class Checker:
             if item.calls or item.overrides:
                 found.append(item)
         return found
+
+    def misfits(self) -> list[Misfit]:
+        """Calls the diff wrote or changed that pass more, or other, arguments than their callee takes.
+
+        BYOND drops the extra ones without a word, and stops at an unknown name
+        only when the call runs.
+        """
+        found: dict[tuple[str, int, str], Misfit] = {}
+        for file, ranges in sorted(self.touched.items()):
+            code = self._code_of(file) if ranges else None
+            if code is None:
+                continue
+            for callee, line, caller, problems in [*self._written(file, code), *self._handed(file, code)]:
+                if problems:
+                    call = Mismatch(caller, file, line, tuple(problems))
+                    found.setdefault((file, line, callee), Misfit(callee, call))
+        return [found[key] for key in sorted(found)]
+
+    def _written(self, file: str, code: _Code) -> Iterable[_Written]:
+        """The calls of *file* the index resolved, with what is wrong with their arguments."""
+        for row in self.conn.execute(
+            """
+            SELECT DISTINCT c.file_id, c.kind, c.line, c.callee_raw, c.callee_path, s.path AS caller
+            FROM calls c JOIN files f ON f.id = c.file_id
+            LEFT JOIN symbols s ON s.id = c.caller_symbol_id
+            WHERE f.path = ? AND c.callee_path IS NOT NULL AND c.synthetic = 0
+              AND c.kind IN ('call', 'callback', 'new')
+            ORDER BY c.line
+            """,
+            (file,),
+        ).fetchall():
+            name = _called_name(row["callee_raw"])
+            for called, arguments, line, last in code.calls(row["line"]):
+                passed = _passed(row["kind"], name, called, arguments)
+                if not passed or not self._is_touched(file, line, last) or not self._only_callee(row, name):
+                    continue
+                callee = row["callee_path"]
+                if row["kind"] == "new":
+                    problems = self._constructed(callee).problems(passed)
+                else:
+                    problems = self._accepted(callee).problems(passed)
+                    if problems and called not in store.PARENT_CALLS:
+                        # The receiver can be of a subtype whose override takes more.
+                        problems = self._accepted(callee, overrides=True).problems(passed)
+                yield callee, line, row["caller"], problems
+
+    def _handed(self, file: str, code: _Code) -> Iterable[_Written]:
+        """What `AddComponent` and its relatives in *file* hand on."""
+        row = self.conn.execute("SELECT id FROM files WHERE path = ?", (file,)).fetchone()
+        for name, arguments, line, last in code.calls(names=_COMPONENT_CALLS):
+            handed = _handed_on(name, arguments)
+            if row is None or not handed or not self._is_touched(file, line, last):
+                continue
+            owner, proc, _ = handed[0]
+            callee = _nearest_proc(self.conn, owner, proc)
+            if callee is None:
+                continue
+            # A second component of the type gets the arguments in
+            # `InheritComponent(new_one, is_original, ...)`.
+            accepted = _Accepted()
+            written = arguments[_COMPONENT_CALLS[name][0] + 1 :]
+            for reader, skipped in [(proc, len(rest) - len(written)) for _, proc, rest in handed] + [
+                ("InheritComponent", 2)
+            ]:
+                path = _nearest_proc(self.conn, owner, reader)
+                if path is not None:
+                    self._accept(accepted, path, skipped)
+            yield callee, line, self._proc_at(row["id"], line), accepted.problems(written)
+
+    def _constructed(self, owner: str) -> _Accepted:
+        """What `new` of the type *owner* can pass. An atom's `New` hands on to `Initialize`."""
+        accepted = _Accepted()
+        for name in ("New", "Initialize"):
+            path = _nearest_proc(self.conn, owner, name)
+            if path is not None:
+                self._accept(accepted, path)
+        return accepted if accepted.width else _Accepted(open_ended=True)
+
+    def _accepted(self, callee: str, overrides: bool = False) -> _Accepted:
+        """What a call to the proc *callee* can pass, also counting its overrides on request."""
+        if (callee, overrides) in self._known:
+            return self._known[callee, overrides]
+        accepted = self._known[callee, overrides] = _Accepted()
+        self._accept(accepted, callee)
+        member = _split_member(callee)
+        if overrides and member is not None and member[0] != "/":
+            defined = self._definitions(member[1])
+            queue = list(self._children_of(member[0])) if len(defined) > 1 else []
+            while queue and not accepted.open_ended:
+                owner = queue.pop()
+                queue.extend(self._children_of(owner))
+                if owner in defined:
+                    self._accept(accepted, defined[owner]["path"])
+        return accepted
+
+    def _accept(self, accepted: _Accepted, path: str, skipped: int = 0) -> None:
+        signature = _signature(self.conn, path)
+        if signature is None or signature.open_ended or any(map(self._reads_args, self._upwards(path))):
+            accepted.open_ended = True
+        else:
+            accepted.add(signature.reachable, skipped)
+
+    def _upwards(self, path: str) -> list[str]:
+        """*path* and the definitions it overrides, which get its arguments through `..()`."""
+        member = _split_member(path)
+        if member is None or member[0] == "/":
+            return [path]
+        defined = self._definitions(member[1])
+        chain = store.inheritance_chain(self.conn, member[0])[1:]
+        return [path, *(defined[owner]["path"] for owner in chain if owner in defined)]
+
+    def _reads_args(self, path: str) -> bool:
+        for row in self.conn.execute(
+            "SELECT s.start_line, s.end_line, f.path AS file FROM symbols s JOIN files f ON f.id = s.file_id "
+            "WHERE s.path = ?",
+            (path,),
+        ).fetchall():
+            code = self._code_of(row["file"])
+            if code is None or _ARGS.search(code.lines(row["start_line"], row["end_line"])):
+                return True
+        return False
 
     def _declared(self, path: str) -> sqlite3.Row | None:
         return self.conn.execute(
