@@ -317,6 +317,13 @@ them in `collect_calls` and records the facts in the `signals` table:
   name, minus the pairs whose arguments are both fixed and differ: a sender of
   `COMSIG_MOB_EMOTED(key)` reaches the handlers of `"flip"` and `"spin"`, a
   sender of `COMSIG_MOB_EMOTED("flip")` only the first.
+* `ADD_TRAIT(x, TRAIT_Y, source)` sends `SIGNAL_ADDTRAIT(TRAIT_Y)`, and
+  `REMOVE_TRAIT`, `x.add_traits(list(...), source)` and `x.remove_traits(...)`
+  send theirs the same way. The call keeps its own edge next to the `emit` row.
+  Only a trait written as a constant is recorded, and trait signals link only on
+  the same argument. A trait held in a variable, on either side, gives no edge:
+  linking it to every trait would add about 14,000 edges on PsychonautStation,
+  against about 1,200 real ones.
 * `CALLBACK(obj, PROC_REF(proc))`, `CALLBACK(obj, .proc)`,
   `CALLBACK(obj, "proc")`, `INVOKE_ASYNC`, `addtimer(CALLBACK(...))` — a
   `callback` edge composed with the receiver (`obj.proc`), so the edge
@@ -683,6 +690,9 @@ bodies, and resolves the 33 `new` calls that were left.
 Schema v16 changes no table. It marks the indexes that hold the signals sent
 through `SEND_GLOBAL_SIGNAL` and `SEND_TRANSPORT_SIGNAL` and the signals that
 take an argument (§4).
+
+Schema v17 changes no table. It marks the indexes that hold the signals sent by
+adding or removing a trait (§4).
 
 `run_index` first decides which files to parse (stat, then read and hash only
 what changed). With 64 or more to parse, it parses them in a fork-based

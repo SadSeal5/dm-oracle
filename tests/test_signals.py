@@ -330,3 +330,51 @@ def test_an_expression_is_not_a_signal_with_an_argument() -> None:
     assert _signal_name("get_signal(x)") is None
     assert _signal_name('COMSIG_A(")", f(x))') == 'COMSIG_A(")", f(x))'
     assert _signal_name("COMSIG_A(\n\tx,\n\ty)") == "COMSIG_A(x, y)"
+
+
+TRAITS = """\
+/mob/proc/on_floored()
+\treturn
+
+/mob/proc/on_unfloored()
+\treturn
+
+/mob/proc/on_any()
+\treturn
+
+/mob/proc/listen(trait)
+\tRegisterSignal(src, SIGNAL_ADDTRAIT(TRAIT_FLOORED), PROC_REF(on_floored))
+\tRegisterSignal(src, SIGNAL_REMOVETRAIT(TRAIT_FLOORED), PROC_REF(on_unfloored))
+\tRegisterSignal(src, SIGNAL_ADDTRAIT(trait), PROC_REF(on_any))
+
+/datum/proc/add_traits(list/traits, source)
+\tfor(var/trait in traits)
+\t\tADD_TRAIT(src, trait, source)
+
+/mob/proc/fall()
+\tADD_TRAIT(src, TRAIT_FLOORED, "fall")
+
+/mob/proc/stand()
+\tREMOVE_TRAIT(src, TRAIT_FLOORED, "fall")
+
+/mob/proc/faint(mob/other)
+\tother.add_traits(list(TRAIT_MUTE, TRAIT_FLOORED), "faint")
+
+/mob/proc/mute()
+\tADD_TRAIT(src, TRAIT_MUTE, "mute")
+"""
+
+
+def test_trait_changes_reach_the_handlers_of_that_trait(tmp_path) -> None:
+    paths = _indexed(tmp_path, {"code/traits.dm": TRAITS})
+
+    assert _links(paths) == {
+        ("/mob/proc/fall", "/mob/proc/on_floored"),
+        ("/mob/proc/stand", "/mob/proc/on_unfloored"),
+        ("/mob/proc/faint", "/mob/proc/on_floored"),
+    }
+    assert set(
+        _rows(paths, "SELECT signal, target_raw FROM signals WHERE kind = 'emit' AND line = 26")
+    ) == {("SIGNAL_ADDTRAIT(TRAIT_MUTE)", "other"), ("SIGNAL_ADDTRAIT(TRAIT_FLOORED)", "other")}
+    # The call to the proc itself stays.
+    assert _resolution(paths, "other.add_traits") == [("/datum/proc/add_traits", "receiver")]
