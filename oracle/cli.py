@@ -630,6 +630,19 @@ def port(
             console.print(
                 f"    [dim]… {len(report.changed_callees) - len(shown_changed)} more (use --json)[/]"
             )
+    if report.changed_parents:
+        shown_parents = report.changed_parents[:20]
+        console.print(
+            f"  [yellow]different parent[/] {len(report.changed_parents)} override(s) "
+            f"whose parent takes other parameters in {report.target_name}:"
+        )
+        for override in shown_parents:
+            console.print(f"    {escape(override.parent)}({escape(', '.join(override.parent_params))})")
+            console.print(f"      [dim]{escape('; '.join(override.problems))}[/]")
+        if len(report.changed_parents) > len(shown_parents):
+            console.print(
+                f"    [dim]… {len(report.changed_parents) - len(shown_parents)} more (use --json)[/]"
+            )
     if report.missing_signals:
         shown_signals = report.missing_signals[:20]
         console.print(
