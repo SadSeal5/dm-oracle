@@ -978,7 +978,7 @@ def ci(
             console.print(f"[dim]… {len(left_behind) - 15:,} more (use --json)[/]")
 
     if report.misfits:
-        table = Table(title="arguments the callee does not take", header_style="bold")
+        table = Table(title="arguments that do not fit the callee", header_style="bold")
         table.add_column("callee", overflow="fold")
         table.add_column("called in", overflow="fold")
         table.add_column("where", style="dim", overflow="fold")
