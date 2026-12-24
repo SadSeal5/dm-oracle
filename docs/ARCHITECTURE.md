@@ -899,9 +899,42 @@ does not use the index, contradicted none of them. Most are harmless leftovers,
 such as a third argument to `UnregisterSignal`. On the 60 commits above it
 reports 8 calls in 3 commits.
 
+**Arguments the callee needs.** `needs.py` looks for the opposite mistake. BYOND
+passes `null` for an argument a call leaves out, and the callee stops with a
+runtime error where it reads a member of it. A parameter counts as needed when
+the callee does that before any test of the parameter, or hands it to a proc,
+to `..()` or to a macro such as `SEND_SIGNAL(user, ...)` that does. It does not
+count when it has a default, or when the read sits under a condition on another
+parameter: there the caller has chosen the branch. Calls whose target the index
+only guesses are skipped, and so is a `CALLBACK` outside `addtimer`, whose
+runner can add arguments. Calls in the hunks are checked against all needed
+parameters, and the other calls against those the diff added.
+
+Run over all of PsychonautStation it reports 26 calls. Read by hand, 21 are
+mistakes. The other five are fine: the branch that reads the parameter is not
+reached, or a signal handler ends the callee first. Seven commits that fixed
+such a call were found among 120 random small fixes; run on the code before
+each of them, it names the call in five.
+
+**Procs that never run.** DM runs only the last definition of a proc, and the one
+before it when that calls `..()`. `replaced.py` lists a definition that a later
+one in the same file replaces without `..()`, when the diff touches either.
+Bodies that only return a constant are left out, and so are the two branches of
+an `#if`. Definitions in two files are left out as well: which one is last
+depends on the `.dme`, and a fork can replace a proc from another file on
+purpose. In all of PsychonautStation this lists 13 definitions. In 11 of them
+working code is lost; in the other two both versions do the same.
+
+The opposite case is listed too: a header with no body above a definition that
+calls `..()`. That call ends in the empty one and returns null, so the parent
+never runs. BYOND 516 confirms it. PsychonautStation has none; a ported vampire
+spell had one, and refused every target. An earlier definition that has a body
+but no `..()` is not listed, since leaving the parent out can be meant.
+
 `--fail-on-affected` turns the report into a gate: exit 1 if the affected set
 is non-empty, counted before `--limit` cuts it. `--fail-on-unmapped` does the
-same for unmapped changes, and `--fail-on-params` for old parameters still in use.
+same for unmapped changes, and `--fail-on-params` for the three argument checks
+and `--fail-on-replaced` for procs that never run.
 
 No list is cut silently. The walk goes on past `--limit` (up to 5,000
 affected symbols), test suggestions past their 10 (up to 200), removed symbols

@@ -135,4 +135,4 @@ read [RISKS.md](RISKS.md).
   show. One feature (3,489 lines) was ported twice, with `port` and without it,
   and `port` did not make it faster. The compiler names most of what it listed.
 - **Reverse if:** porting becomes a goal again. The last version is in commit
-  b0d0dc1.
+  7fd3436.

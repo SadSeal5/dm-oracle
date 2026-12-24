@@ -587,7 +587,13 @@ def ci(
         False,
         "--fail-on-params",
         help="Exit with status 1 when a call or override still fits a proc's old parameters, "
-        "or a call in the diff passes arguments its callee does not take.",
+        "or a call in the diff does not fit its callee.",
+    ),
+    fail_on_replaced: bool = typer.Option(
+        False,
+        "--fail-on-replaced",
+        help="Exit with status 1 when a proc in the diff never runs, or hides its parent, "
+        "because its file defines it again.",
     ),
     as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
 ) -> None:
@@ -666,6 +672,7 @@ def ci(
         (fail_on_affected and report.affected_total)
         or (fail_on_unmapped and report.unmapped)
         or (fail_on_params and (report.parameters or report.misfits))
+        or (fail_on_replaced and report.replaced)
     )
     if as_json:
         console.print_json(json.dumps(report.to_dict()))
@@ -777,7 +784,7 @@ def ci(
             console.print(f"[dim]… {len(left_behind) - 15:,} more (use --json)[/]")
 
     if report.misfits:
-        table = Table(title="arguments the callee does not take", header_style="bold")
+        table = Table(title="arguments that do not fit the callee", header_style="bold")
         table.add_column("callee", overflow="fold")
         table.add_column("called in", overflow="fold")
         table.add_column("where", style="dim", overflow="fold")
@@ -792,6 +799,19 @@ def ci(
         console.print(table)
         if len(report.misfits) > 15:
             console.print(f"[dim]… {len(report.misfits) - 15:,} more (use --json)[/]")
+
+    if report.replaced:
+        table = Table(title="procs defined again below", header_style="bold")
+        table.add_column("proc", overflow="fold")
+        table.add_column("where", style="dim", overflow="fold")
+        table.add_column("problem", overflow="fold")
+        for item in report.replaced[:15]:
+            table.add_row(
+                f"[cyan]{escape(item.path)}[/]", escape(f"{item.file}:{item.line}"), f"[red]{escape(item.problem)}[/]"
+            )
+        console.print(table)
+        if len(report.replaced) > 15:
+            console.print(f"[dim]… {len(report.replaced) - 15:,} more (use --json)[/]")
 
     if ordered:
         table = Table(title="affected downstream", header_style="bold")

@@ -33,6 +33,8 @@ from .parser import (
     MACRO_BODY_FLAG, MACRO_BODY_PREFIX, ParsedFile, ParsedSymbol, _blank_block_comments, parse_source,
 )
 from .resolve import MacroProcs
+from .needs import Needs, merge_changes
+from .replaced import Replaced, find_replaced
 from .signatures import ChangedParams, Checker, Misfit, params_by_proc
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -171,6 +173,8 @@ class CIReport:
     parameters: list[ChangedParams] = field(default_factory=list)
     # Calls in the diff that pass arguments their callee does not take.
     misfits: list[Misfit] = field(default_factory=list)
+    # Definitions that never run, because the same file defines the proc again.
+    replaced: list[Replaced] = field(default_factory=list)
     affected: dict[str, Affected] = field(default_factory=dict)
     tests: list[TestSuggestion] = field(default_factory=list)
     # Limits that cut the analysis short. Reported, never silent.
@@ -240,6 +244,7 @@ class CIReport:
             "unmapped": [item.to_dict() for item in self.unmapped],
             "parameters": [item.to_dict() for item in self.parameters],
             "misfits": [item.to_dict() for item in self.misfits],
+            "replaced": [item.to_dict() for item in self.replaced],
             "affected": [
                 {
                     "path": item.symbol.path,
@@ -1871,6 +1876,7 @@ def analyze_diff(
             )
 
     arguments = argument_checker(conn, root, diffs, old_sources)
+    needs = Needs(arguments)
     return CIReport(
         base_rev=base_rev,
         stale_files=stale,
@@ -1878,8 +1884,12 @@ def analyze_diff(
         changed=changed,
         removed=removed,
         unmapped=unmapped,
-        parameters=arguments.run(),
-        misfits=arguments.misfits(),
+        parameters=merge_changes(arguments.run(), needs.left_behind()),
+        misfits=sorted(
+            [*arguments.misfits(), *needs.misfits()],
+            key=lambda item: (item.call.file, item.call.line, item.callee),
+        ),
+        replaced=find_replaced(arguments),
         affected=shown,
         tests=tests,
         notes=notes,

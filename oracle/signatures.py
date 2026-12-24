@@ -86,7 +86,7 @@ class ChangedParams:
 
 @dataclass(frozen=True)
 class Misfit:
-    """A call in the diff that passes arguments its callee does not take."""
+    """A call in the diff that passes arguments its callee does not take, or leaves out one it needs."""
 
     callee: str
     call: Mismatch

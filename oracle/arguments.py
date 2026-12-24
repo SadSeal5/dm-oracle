@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import store
 from .parser import _split_args
@@ -28,6 +28,8 @@ _COMPONENT_CALLS: dict[str, tuple[int, tuple[tuple[str, tuple[str, ...]], ...]]]
 _PROC_REFERENCE = re.compile(r"\b(?:TYPE_|GLOBAL_)?PROC_REF\s*\((?:[^(),]+,)?\s*(\w+)\s*\)")
 # An absolute path literal, not the division in `a/b` or the tail of `foo()/2`.
 _PATH_LITERAL = re.compile(r"(?<![\w/.)\]])((?:/[A-Za-z_]\w*)+)")
+_INPUT_TYPE = re.compile(r"\s+as\s+[\w|]+(?:\s+in\s.*)?\s*$", re.S)
+_LAST_WORD = re.compile(r"(\w+)\s*$")
 
 
 def _split_member(path: str) -> tuple[str, str] | None:
@@ -158,3 +160,62 @@ def _handed_on(name: str, arguments: list[str]) -> list[tuple[str, str, list[str
         return []
     # `first` stands for what is put in front: the element's target.
     return [(arguments[skipped], proc, [*first, *arguments[skipped + 1:]]) for proc, first in procs]
+
+
+@dataclass(frozen=True)
+class Parameter:
+    name: str
+    type: str
+    default: str
+
+
+def parameters(conn: sqlite3.Connection, path: str) -> list[Parameter] | None:
+    """The parameters of the proc *path* with the defaults that take effect.
+
+    An override that declares no default hands `null` to its parent proc, and
+    the parent replaces `null` with its own default. None when *path* has no
+    clear declaration.
+    """
+    params = _declared(conn, path)
+    if params is None or "/proc/" not in path:
+        return params
+    owner, name = path.rsplit("/proc/", 1)
+    for ancestor in store.inheritance_chain(conn, owner)[1:]:
+        if all(param.default != "null" for param in params):
+            break
+        inherited = _declared(conn, f"{'' if ancestor == '/' else ancestor}/proc/{name}") or []
+        for position, (param, above) in enumerate(zip(params, inherited, strict=False)):
+            if param.default == "null":
+                params[position] = replace(param, default=above.default)
+    return params
+
+
+def _declared(conn: sqlite3.Connection, path: str) -> list[Parameter] | None:
+    """The parameters as the header of *path* writes them, or None when they are not clear.
+
+    Names and types come from ``params``. Defaults are only in the signature text,
+    which joins the lines of a declaration and keeps the comments between them.
+    """
+    signatures = conn.execute("SELECT DISTINCT signature FROM symbols WHERE path = ?", (path,)).fetchall()
+    if len(signatures) != 1 or not signatures[0]["signature"]:
+        return None
+    signature = signatures[0]["signature"].replace("\\", " ")
+    opening = signature.find("(")
+    closing = _matching_paren(signature, opening) if opening >= 0 else None
+    if closing is None:
+        return None
+    types: dict[str, str] = {}
+    for row in conn.execute("SELECT name, type FROM params WHERE proc_path = ? ORDER BY file_id, position", (path,)):
+        types.setdefault(row["name"], row["type"] or "")
+    out: list[Parameter] = []
+    for written in _split_args(signature[opening:closing + 1]):
+        if written in ("", "..."):
+            continue
+        declared, _, default = written.partition("=")
+        name = _LAST_WORD.search(_INPUT_TYPE.sub("", declared))
+        if name is None or name.group(1) not in types or "//" in default or "/*" in default:
+            return None
+        value = _INPUT_TYPE.sub("", default.strip()) or "null"
+        out.append(Parameter(name.group(1), types[name.group(1)], value))
+    # A comma in a comment would add or hide a parameter.
+    return out if [param.name for param in out] == list(types) else None
