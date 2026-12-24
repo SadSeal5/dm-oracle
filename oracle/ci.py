@@ -1318,19 +1318,20 @@ def expand(
         if not (frontier or (users and depth == 1)) or len(affected) >= limit:
             break
         next_frontier: set[str] = set()
-        items = list(frontier)
+        # Sorted, so the same diff gives the same report when a limit cuts it.
+        items = sorted(frontier)
         for start in range(0, len(items), 400):
             if len(affected) >= limit:
                 break
             chunk = items[start : start + 400]
             # A call written against a base proc can dispatch to an override in
             # the frontier, so also query the base paths, and map each back to
-            # the frontier symbol it stands for.
-            stands_for: dict[str, str] = {}
+            # every frontier symbol it stands for.
+            stands_for: dict[str, set[str]] = {}
             for item in chunk:
-                stands_for.setdefault(item, item)
+                stands_for.setdefault(item, set()).add(item)
                 for base in query.dispatch_base_paths(conn, item):
-                    stands_for.setdefault(base, item)
+                    stands_for.setdefault(base, set()).add(item)
             targets = list(stands_for)
             placeholders = ",".join("?" for _ in targets)
             rows = conn.execute(
@@ -1338,17 +1339,19 @@ def expand(
                 SELECT DISTINCT cs.path AS caller, c.callee_path AS callee
                 FROM calls c JOIN symbols cs ON cs.id = c.caller_symbol_id
                 WHERE c.callee_path IN ({placeholders}){synthetic_clause}
+                ORDER BY cs.path, c.callee_path
                 """,
                 targets,
             ).fetchall()
             for row in rows:
                 caller = row["caller"]
-                callee = stands_for.get(row["callee"], row["callee"])
                 if not caller:
                     continue
                 # Roots propagate outward, so the report can say which change
                 # a caller is downstream of.
-                roots.setdefault(caller, set()).update(roots.get(callee, set()))
+                caller_roots = roots.setdefault(caller, set())
+                for callee in stands_for.get(row["callee"], ()):
+                    caller_roots |= roots.get(callee, set())
                 if caller in seen:
                     continue
                 seen.add(caller)

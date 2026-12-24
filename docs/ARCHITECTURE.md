@@ -866,7 +866,9 @@ cycle-safe, so its only bound is memory; the cap is 200,000 rather than the
    A BFS over `calls.callee_path` walks callers outward, one SQL
    query per level and per chunk of 400 paths. Roots propagate outward with the
    frontier (`roots[caller] |= roots[callee]`), so each affected symbol can say
-   which change it is downstream of. Symbols under the test prefix are skipped:
+   which change it is downstream of. A call to a base proc can reach any changed
+   override, so it takes the roots of all of them. Each level is walked in path
+   order, so the same diff gives the same report. Symbols under the test prefix are skipped:
    tests are the verification step, not the blast radius.
 5. **Suggest tests.** Every call edge out of a test proc is matched against
    the seeds (depth 0) and the affected symbols (their depth). The seeds
