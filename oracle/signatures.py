@@ -13,7 +13,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Container, Iterable
+from typing import Container, Iterable, Iterator
 
 from . import query, store
 from .dm_text import code_only
@@ -39,6 +39,8 @@ Params = tuple[str, ...]
 _Site = tuple[str, int, int, str | None, list[str]]
 # Callee, line, caller, what is wrong with the arguments.
 _Written = tuple[str, int, str | None, list[str]]
+# Index row, name as written, arguments, first line, last line.
+Site = tuple[sqlite3.Row, str, list[str], int, int]
 
 _ARGS = re.compile(r"\bargs\b")
 
@@ -143,8 +145,8 @@ def params_by_proc(rows: Iterable[tuple[str, str, str | None, int]]) -> dict[str
 class FileCode:
     """The code of a file without comments and strings, addressed by line."""
 
-    def __init__(self, text: str) -> None:
-        self.text = code_only(text)
+    def __init__(self, text: str, keep_strings: bool = False) -> None:
+        self.text = code_only(text, keep_strings)
         self.starts = [0, *(match.end() for match in re.finditer("\n", self.text))]
 
     def line_of(self, index: int) -> int:
@@ -230,6 +232,7 @@ class Checker:
         self._defined: dict[str, dict[str, sqlite3.Row]] = {}
         self._known: dict[tuple[str, bool], _Accepted] = {}
         self._code: dict[str, FileCode | None] = {}
+        self._sites: dict[str, list[Site]] = {}
         self.before: dict[str, Params] = {}
         self.after: dict[str, Params] = {}
         for path, old in sorted(before.items()):
@@ -268,33 +271,48 @@ class Checker:
 
     def _written(self, file: str, code: FileCode) -> Iterable[_Written]:
         """The calls of *file* the index resolved, with what is wrong with their arguments."""
+        for row, called, passed, line, last in self.sites(file, code):
+            if not passed or not self._is_touched(file, line, last):
+                continue
+            callee = row["callee_path"]
+            if row["kind"] == "new":
+                problems = self._constructed(callee).problems(passed)
+            else:
+                problems = self._accepted(callee).problems(passed)
+                if problems and _called_name(row["callee_raw"]) == "UnregisterSignal" and _was_registered(code, passed):
+                    continue
+                if problems and called not in store.PARENT_CALLS:
+                    # The receiver can be of a subtype whose override takes more.
+                    problems = self._accepted(callee, overrides=True).problems(passed)
+            yield callee, line, row["caller"], problems
+
+    def sites(
+        self, file: str, code: FileCode, line: int | None = None
+    ) -> Iterable[Site]:
+        """The resolved calls in *file*, or on its *line*."""
+        if line is not None:
+            return self._read_sites(file, code, line)
+        if file not in self._sites:
+            self._sites[file] = list(self._read_sites(file, code))
+        return self._sites[file]
+
+    def _read_sites(self, file: str, code: FileCode, line: int | None = None) -> Iterator[Site]:
         for row in self.conn.execute(
-            """
-            SELECT DISTINCT c.file_id, c.kind, c.line, c.callee_raw, c.callee_path, s.path AS caller
+            f"""
+            SELECT DISTINCT c.file_id, c.kind, c.line, c.callee_raw, c.callee_path, c.resolution, s.path AS caller
             FROM calls c JOIN files f ON f.id = c.file_id
             LEFT JOIN symbols s ON s.id = c.caller_symbol_id
             WHERE f.path = ? AND c.callee_path IS NOT NULL AND c.synthetic = 0
-              AND c.kind IN ('call', 'callback', 'new')
+              AND c.kind IN ('call', 'callback', 'new') {"" if line is None else "AND c.line = ?"}
             ORDER BY c.line
             """,
-            (file,),
+            (file,) if line is None else (file, line),
         ).fetchall():
             name = _called_name(row["callee_raw"])
-            for called, arguments, line, last in code.calls(row["line"]):
+            for called, arguments, first, last in code.calls(row["line"]):
                 passed = _passed(row["kind"], name, called, arguments)
-                if not passed or not self._is_touched(file, line, last) or not self._only_callee(row, name):
-                    continue
-                callee = row["callee_path"]
-                if row["kind"] == "new":
-                    problems = self._constructed(callee).problems(passed)
-                else:
-                    problems = self._accepted(callee).problems(passed)
-                    if problems and name == "UnregisterSignal" and _was_registered(code, passed):
-                        continue
-                    if problems and called not in store.PARENT_CALLS:
-                        # The receiver can be of a subtype whose override takes more.
-                        problems = self._accepted(callee, overrides=True).problems(passed)
-                yield callee, line, row["caller"], problems
+                if passed is not None and self._only_callee(row, name):
+                    yield row, called, passed, first, last
 
     def _handed(self, file: str, code: FileCode) -> Iterable[_Written]:
         """What `AddComponent` and its relatives in *file* hand on."""

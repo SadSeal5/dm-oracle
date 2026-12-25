@@ -1,0 +1,143 @@
+"""`ci` names lines that compile and cannot do what they say."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from test_ci_params import _report
+from typer.testing import CliRunner
+
+from oracle import findings
+from oracle.cli import app
+from oracle.dm_text import code_only
+
+CODE = "/obj/var/word\n/obj/var/obj/link\n/obj/proc/go(word, obj/other, number)\n"
+
+
+def _slips(tmp_path: Path, body: str) -> list[tuple[int, str]]:
+    old = f"{CODE}\treturn\n"
+    text = CODE + "".join(f"\t{line}\n" for line in body.split("\n"))
+    report = _report(tmp_path, {"a.dm": old}, {"a.dm": text})
+    assert [item.kind for item in findings.findings_of(report)] == [findings.SLIP] * len(report.slips)
+    assert all(item.path == "/obj/proc/go" for item in report.slips)
+    # Counted from the first line of the body.
+    return [(item.line - 3, item.problem) for item in report.slips]
+
+
+@pytest.mark.parametrize(
+    ("body", "found"),
+    [
+        ("word = word", [(1, "assigns word to itself")]),
+        ("other.link = other.link // same", [(1, "assigns other.link to itself")]),
+        ("src.word = word", []),
+        ("word = other.word", []),
+        ("word += word", []),
+        ("word = word + 1", []),
+        # Named arguments pass the var on.
+        ("go(\n\tword = word,\n\tnumber = number\n)", []),
+        ("return list(\n\tword = word\n)", []),
+    ],
+)
+def test_a_var_assigned_to_itself(tmp_path: Path, body: str, found: list):
+    assert _slips(tmp_path, body) == found
+
+
+@pytest.mark.parametrize(
+    ("line", "problem"),
+    [
+        ("number = min(rand(1, 5))", "min() of one number, rand(1, 5), is that number"),
+        ("number = 2 * max(1 - number)", "max() of one number, 1 - number, is that number"),
+        ("number = min(1 - number, 0)", None),
+        # A list has many numbers.
+        ("number = min(other.values)", None),
+        ("number = max(word)", None),
+        ("new /obj/max(number - 1)", None),
+        ("number = other.max(number - 1)", None),
+        ("number = max(-1)", None),
+    ],
+)
+def test_the_smallest_of_one_number(tmp_path: Path, line: str, problem: str | None):
+    assert _slips(tmp_path, line) == ([(1, problem)] if problem else [])
+
+
+@pytest.mark.parametrize(
+    ("body", "found"),
+    [
+        ("switch(word)\n\tif(1)\n\t\tgo()\n\tif(2, 1)\n\t\tgo()", [(4, "the case 1 never gets here, line 2 takes it")]),
+        ("switch(word)\n\tif(1 to 5)\n\t\tgo()\n\n\tif(1 to 5)\n\t\tgo()", [(5, "the case 1 to 5 never gets here, line 2 takes it")]),
+        ('switch(word)\n\tif("a, b")\n\t\tgo()\n\tif("a, b")\n\t\tgo()', [(4, 'the case "a, b" never gets here, line 2 takes it')]),
+        ('switch(word)\n\tif("a")\n\t\tgo()\n\tif("b")\n\t\tgo()\n\telse\n\t\tgo()', []),
+        ("switch(word)\n\tif(1)\n\t\tif(2)\n\t\t\tgo()\n\tif(2)\n\t\tif(2)\n\t\t\tgo()", []),
+        ("switch(word)\n\tif(1)\n\t\tgo()\nswitch(word)\n\tif(1)\n\t\tgo()", []),
+        ("switch(word)\n#ifdef A\n\tif(1)\n\t\tgo()\n#else\n\tif(1)\n\t\treturn\n#endif", []),
+    ],
+)
+def test_a_case_written_twice(tmp_path: Path, body: str, found: list):
+    # The line in the text is one of the file.
+    assert _slips(tmp_path, body) == [(line, text.replace("line 2", "line 5")) for line, text in found]
+
+
+@pytest.mark.parametrize(
+    ("body", "found"),
+    [
+        ('return list("a" = 1, "b" = 2, "a" = 3)', [(1, 'the list has the key "a" twice, only the last value is kept')]),
+        ("return list(\n\t/obj/a = 1,\n\t/obj/b = 2,\n\t/obj/a = 1,\n)", [(4, "the list has the key /obj/a twice, only the last value is kept")]),
+        ('return list("a[word]" = 1, "b[word]" = 2)', []),
+        # Values, and keys of two lists.
+        ("return list(/obj/a, /obj/a)", []),
+        ('return list(list("a" = 1), list("a" = 1))', []),
+        ("return list(rand(1, 5) = 1, rand(1, 5) = 1)", []),
+        ("return list(\n#ifdef A\n\t/obj/a = 1,\n#else\n\t/obj/a = 2,\n#endif\n)", []),
+    ],
+)
+def test_a_key_written_twice(tmp_path: Path, body: str, found: list):
+    assert _slips(tmp_path, body) == found
+
+
+@pytest.mark.parametrize(
+    ("body", "line"),
+    [
+        ("if(!link && !link.word)\n\treturn", 1),
+        ("if(isnull(link) && link.word)\n\treturn", 1),
+        ("if(!link)\n\tlink.go()", 2),
+        ('if(isnull(other))\n\tword = 1\n\tgo("no [other.word]")', 3),
+        ("if(!other)\n\tgo()\n\tother.go()", 3),
+        ("if(!other) other.go()", 1),
+        ("if(link && link.word)\n\treturn", None),
+        ("if(!isnull(link) && link.word)\n\treturn", None),
+        ("if(!link || link.word)\n\treturn", None),
+        ("if(!link && other.word)\n\treturn", None),
+        ("if(!link)\n\tlink = new\n\tlink.go()", None),
+        ("if(!link)\n\treturn\nlink.go()", None),
+        ("if(!link)\n\tgo(link)\n\tlink.go()", None),
+        ("if(!link)\n\tlink?.go()", None),
+        # `go()` can fill a var of the object.
+        ("if(!link)\n\tgo()\n\tlink.go()", None),
+        ("if(!link)\n\tif(go())\n\t\tlink.go()", None),
+    ],
+)
+def test_a_read_of_what_was_just_found_null(tmp_path: Path, body: str, line: int | None):
+    found = _slips(tmp_path, body)
+    assert [item[0] for item in found] == ([line] if line else [])
+    assert all("which is null there" in item[1] for item in found)
+
+
+def test_only_touched_lines_and_the_gate(tmp_path: Path):
+    old = f"{CODE}\tword = word\n\tnumber = 1\n"
+    assert _report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("= 1", "= 2")}).slips == []
+    (tmp_path / "a.dm").write_text(old.replace("number = 1", "number = number"))
+    runner = CliRunner()
+    assert runner.invoke(app, ["-r", str(tmp_path), "index"]).exit_code == 0
+    args = ["-r", str(tmp_path), "ci", "--base", "HEAD"]
+    assert runner.invoke(app, args).exit_code == 0
+    gated = runner.invoke(app, [*args, "--fail-on-slips"])
+    assert gated.exit_code == 1 and "assigns number to itself" in gated.output
+
+
+def test_strings_that_are_kept_stay_apart():
+    text = 'a("x, \\"y") + a("x, \\"z") // "b"'
+    words = code_only(text, keep_strings=True)
+    first, second = words.split("+")
+    assert first.strip() != second.strip() and "b" not in words
+    assert "," not in words and words.count('"') == 4

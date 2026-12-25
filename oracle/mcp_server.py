@@ -363,8 +363,10 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
             "symbols, affected downstream callers, and unit tests to run. "
             "`parameters` lists calls and overrides that still fit a proc's old "
             "parameters, and `misfits` calls in the diff that pass arguments their "
-            "callee does not take or leave out one it needs, or close a parenthesis in the wrong place. `replaced` lists procs that "
-            "never run, or hide their parent, because the same file defines them again. "
+            "callee does not take, leave out one it needs, give one to the wrong parameter, or close a parenthesis "
+            "in the wrong place. `misread` lists overrides whose parameters are in another order than their "
+            "parent's, `replaced` procs that never run, or hide their parent, because the same file defines them "
+            "again, and `slips` lines that cannot do what they say, such as a var assigned to itself. "
             "The compiler accepts most of these, so fix each one."
         )
     )

@@ -927,6 +927,39 @@ has 7 such calls, and all 7 are mistakes. An eighth was fixed by its developers 
 d5d8abb2a. Four of the seven are not found by the argument count, because the
 callee takes the extra argument or is a builtin.
 
+**Arguments at the place of another.** `order.py` compares names. An argument that is a
+plain var with the name of another parameter is reported when the call gives that
+parameter nothing, a bare number, or another misplaced argument. Many calls do this
+on purpose: `implant(user)` puts the user in the place of a target. So when both the
+var and the parameter it reaches have a type, the two have to be unrelated, and two
+parameters of the same type never count. Without a matching name, the declared types
+decide, if the var fits exactly one other parameter. In all of PsychonautStation this
+names 28 calls. In 21 the value is lost or misused, and the other seven do no harm,
+for example because two swaps cancel out. Before the two rules about types and free
+places it was 238 calls, most of them right.
+
+**Overrides in another order.** A call through the parent type passes the parent's
+parameters. An override is reported when its body reads a parameter that the parent has
+at another position, and some call or signal really passes a value there. A parameter
+that only a bare `..()` hands on does no harm. Of 70 overrides with a different order,
+21 are left, and 19 of them read a wrong value. `New` and `Initialize` are skipped,
+since they are called for the type itself.
+
+**Lines that cannot work.** `slips.py` has five patterns that need no guess about the
+intent. The lines are what the check says they are in all 50 places it finds. In 13 it
+does not matter, for example a key that is twice in a list with the same value. BYOND
+516 confirms the rest: the first of two equal cases wins, and the last of two equal
+keys. Tried and dropped, since they found nothing or nothing wrong: the same condition
+twice in an `else if` chain (always a second `prob()`), equal branches, and a named
+argument that is also given by position (the named one wins). Comparing the declared types
+of arguments and parameters alone was dropped too: 982 calls differ, and most of
+them work, because DM checks no types.
+
+All three were also run on the code of August 2025. In the 16 months since, about 27
+findings were added. Three of the old ones were fixed by the developers in just the way the
+report suggests: `ChangeTurf(type, flags)`, `receive_damage(..., damage_source)` and
+the order of `transition_filter`.
+
 **The whole tree.** `audit` hands the same checks every line as touched. Arguments
 too many come last, since most are harmless: 22 of 152 are mistakes. Only one
 harmless group is left out, a handler in `UnregisterSignal` that the file registers
@@ -951,8 +984,9 @@ but no `..()` is not listed, since leaving the parent out can be meant.
 
 `--fail-on-affected` turns the report into a gate: exit 1 if the affected set
 is non-empty, counted before `--limit` cuts it. `--fail-on-unmapped` does the
-same for unmapped changes, and `--fail-on-params` for the three argument checks
-and `--fail-on-replaced` for procs that never run.
+same for unmapped changes, and `--fail-on-params` for the argument checks,
+`--fail-on-replaced` for procs that never run and `--fail-on-slips` for lines that
+cannot work.
 
 No list is cut silently. The walk goes on past `--limit` (up to 5,000
 affected symbols), test suggestions past their 10 (up to 200), removed symbols

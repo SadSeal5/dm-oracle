@@ -1,0 +1,163 @@
+"""`ci` names values that reach another parameter than the one they are for."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from test_ci_params import _report
+
+from oracle import findings
+from oracle.ci import CIReport
+
+SETUP = """/obj/item
+/obj/item/tool
+/mob/living
+/proc/hit(user, target, roll = 1, word = "hit")
+/proc/look(atom/source, atom/target)
+/proc/implant(mob/living/target, mob/user)
+/proc/refuse(mob/living/chef, obj/item/thing)
+/proc/signal(datum/source, mob/living/patient)
+/obj/proc/open(mob/user, density = TRUE)
+/obj/door/open(density, mob/user)
+/obj/lamp/Initialize(mapload, colour, power)
+"""
+
+
+def _check(tmp_path: Path, line: str) -> CIReport:
+    old = (
+        f"{SETUP}\n/obj/proc/go(mob/living/user, atom/target, obj/item/tool/held, word, roll, power, density)\n"
+        "\tvar/mob/living/patient\n\treturn\n"
+    )
+    return _report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("\treturn\n", f"\t{line}\n")})
+
+
+@pytest.mark.parametrize(
+    ("line", "problems"),
+    [
+        ("hit(user, target, word)", ["argument 3, word, goes to roll, but word is number 4"]),
+        ("hit(user, target, word, 1)", ["argument 3, word, goes to roll, but word is number 4"]),
+        ("addtimer(CALLBACK(src, GLOBAL_PROC_REF(hit), user, target, word), 1)", ["argument 3, word, goes to roll, but word is number 4"]),
+        (
+            "hit(target, user, roll)",
+            ["argument 1, target, goes to user, but target is number 2", "argument 2, user, goes to target, but user is number 1"],
+        ),
+        ("signal(patient)", ["argument 1, patient, goes to source, but patient is number 2"]),
+        ("new /obj/lamp(src, power)", ["argument 2, power, goes to colour, but power is number 3"]),
+        # The names are others, and the types can only be meant the other way round.
+        ("refuse(held, user)", ["argument 1, held, goes to chef, but thing is number 2", "argument 2, user, goes to thing, but chef is number 1"]),
+        ("refuse(user, held)", []),
+        ("hit(user, target, roll, word)", []),
+        ("hit(user, target, word = word)", []),
+        ("hit(user, target, word, word)", []),
+        ("hit(user, target, word, \"tackle\")", []),
+        ("hit(user, target, word + 1)", []),
+        # Both are atoms: looking back from the target is something one can want.
+        ("look(target, src)", []),
+        ("look(target)", []),
+        # The user as the target of an implant, too.
+        ("implant(user)", []),
+        ("new /obj/lamp(power)", []),
+        # Written for the override.
+        ("open(density, user)", []),
+    ],
+)
+def test_an_argument_at_the_place_of_another(tmp_path: Path, line: str, problems: list[str]):
+    report = _check(tmp_path, line)
+    assert [problem for item in report.misfits for problem in item.call.problems] == problems
+    assert [item.kind for item in findings.findings_of(report)] == [findings.MISORDERED] * bool(problems)
+
+
+def test_a_type_test_around_the_call_counts(tmp_path: Path):
+    assert _check(tmp_path, "if(istype(held, /mob/living))\n\t\trefuse(held)").misfits == []
+
+
+BASE = """/obj/proc/move(obj/vehicle, mob/user, direction)
+	return
+
+/obj/proc/drive(mob/user)
+	move(src, user, NORTH)
+"""
+
+
+def _misread(tmp_path: Path, old: str, override: str) -> list[tuple[str, int, str]]:
+    report = _report(tmp_path, {"a.dm": old}, {"a.dm": f"{old}\n{override}\n"})
+    kinds = [item.kind for item in findings.findings_of(report)]
+    assert kinds == [findings.MISREAD] * len(report.misread)
+    return [(item.path, item.line, item.problem) for item in report.misread]
+
+
+def test_an_override_with_its_parameters_elsewhere(tmp_path: Path):
+    line = BASE.count("\n") + 2
+    assert _misread(tmp_path, BASE, "/obj/car/move(mob/user, direction)\n\tuser.sit(direction)") == [
+        (
+            "/obj/car/proc/move",
+            line,
+            "reads user as argument 1, its parent takes that as 2; "
+            "reads direction as argument 2, its parent takes that as 3; called at a.dm:5",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        # Other names for the same thing.
+        "/obj/car/move(obj/car, mob/driver, way)\n\tdriver.sit(way)",
+        # The wrong ones are never read.
+        "/obj/car/move(mob/user, direction)\n\treturn ..()",
+        "/obj/car/move(mob/user, direction)\n\tuser = null\n\tstop(user = 1)\n\tsrc.user()",
+        # One more behind the others.
+        "/obj/car/move(obj/vehicle, mob/user, direction, speed)\n\tuser.sit(speed)",
+        # Its constructor is only called for the type itself.
+        "/obj/car/New(user, vehicle)\n\tuser.sit()",
+    ],
+)
+def test_overrides_that_do_no_harm(tmp_path: Path, override: str):
+    assert _misread(tmp_path, BASE + "\n/obj/New(vehicle, user)\n", override) == []
+
+
+@pytest.mark.parametrize(
+    ("call", "found"),
+    [
+        ("move(src, user, NORTH)", 1),
+        ("other.move(src, user, NORTH)", 1),
+        # Nothing reaches the wrong parameter.
+        ("move(null, null)", 0),
+        ("move(vehicle = src, user = user)", 0),
+        # Written for the override, or for more than the parent takes.
+        ("move(user, direction)", 0),
+        ("move(src, user, NORTH, 4)", 0),
+        ("stop()", 0),
+    ],
+)
+def test_the_parent_has_to_be_called(tmp_path: Path, call: str, found: int):
+    old = BASE.replace("move(src, user, NORTH)", call).replace("drive(mob/user)", "drive(mob/user, direction, obj/other)")
+    assert len(_misread(tmp_path, old, "/obj/car/move(mob/user, direction)\n\tuser.sit(direction)")) == found
+
+
+@pytest.mark.parametrize(
+    ("header", "call", "found"),
+    [
+        ("/obj/boat/proc/drive(mob/user)", "move", 0),
+        ("/obj/boat/proc/drive(mob/user)", "src.move", 0),
+        ("/obj/proc/drive(mob/user, obj/boat/boat)", "boat.move", 0),
+        ("/obj/proc/drive(mob/user, obj/thing)", "thing.move", 1),
+        ("/obj/proc/drive(mob/user, obj/boat/boat)", "boat.towed.move", 1),
+    ],
+)
+def test_a_call_on_another_type_does_not_reach_it(tmp_path: Path, header: str, call: str, found: int):
+    old = "/obj/boat/var/obj/towed\n" + BASE.replace("/obj/proc/drive(mob/user)", header).replace("\tmove(", f"\t{call}(")
+    assert len(_misread(tmp_path, old, "/obj/car/move(mob/user, direction)\n\tuser.sit(direction)")) == found
+
+
+@pytest.mark.parametrize(("sent", "found"), [("rod, slot", 1), ("rod, slot, user", 0)])
+def test_a_signal_handler(tmp_path: Path, sent: str, found: int):
+    """The source comes first. A signal with more than the parent takes was not written for the parent."""
+    old = (
+        '#define COMSIG_SLOTTED "slotted"\n'
+        "/obj/lure/proc/on()\n\tRegisterSignal(src, COMSIG_SLOTTED, PROC_REF(slotted))\n"
+        "/obj/lure/proc/slotted(datum/source, obj/rod, slot)\n\treturn\n"
+        f"/obj/proc/put(obj/lure/lure, obj/rod, slot, user)\n\tSEND_SIGNAL(lure, COMSIG_SLOTTED, {sent})\n"
+    )
+    assert len(_misread(tmp_path, old, "/obj/lure/led/slotted(obj/rod, slot)\n\trod.glow()")) == found
