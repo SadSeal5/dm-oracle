@@ -36,8 +36,10 @@ from .parser import (
 from .resolve import MacroProcs
 from .misplaced import TIMER, find_misplaced
 from .needs import Needs, merge_changes
+from .order import Misread, Order
 from .replaced import Replaced, find_replaced
 from .signatures import ChangedParams, Checker, Misfit, params_by_proc
+from .slips import Slip, find_slips
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _DIFF_GIT = re.compile(r"^diff --git a/(.+?) b/(.+)$")
@@ -177,6 +179,10 @@ class CIReport:
     misfits: list[Misfit] = field(default_factory=list)
     # Definitions that never run, because the same file defines the proc again.
     replaced: list[Replaced] = field(default_factory=list)
+    # Overrides whose parameters are in another order than their callers pass them.
+    misread: list[Misread] = field(default_factory=list)
+    # Lines that cannot do what they were written for.
+    slips: list[Slip] = field(default_factory=list)
     affected: dict[str, Affected] = field(default_factory=dict)
     tests: list[TestSuggestion] = field(default_factory=list)
     # Limits that cut the analysis short. Reported, never silent.
@@ -247,6 +253,8 @@ class CIReport:
             "parameters": [item.to_dict() for item in self.parameters],
             "misfits": [item.to_dict() for item in self.misfits],
             "replaced": [item.to_dict() for item in self.replaced],
+            "misread": [item.to_dict() for item in self.misread],
+            "slips": [item.to_dict() for item in self.slips],
             "affected": [
                 {
                     "path": item.symbol.path,
@@ -960,7 +968,7 @@ def argument_checker(
     return Checker(conn, root, before, touched)
 
 
-def _all_misfits(checker: Checker, needs: Needs) -> list[Misfit]:
+def _all_misfits(checker: Checker, needs: Needs, order: Order) -> list[Misfit]:
     """Every call in the touched lines whose arguments are wrong, by place."""
     misplaced = find_misplaced(checker)
     # The delay is also one argument too many for the callback: say it once.
@@ -970,6 +978,7 @@ def _all_misfits(checker: Checker, needs: Needs) -> list[Misfit]:
             *(item for item in checker.misfits() if (item.call.file, item.call.line) not in timers),
             *needs.misfits(),
             *misplaced,
+            *order.misfits(),
         ],
         key=lambda item: (item.call.file, item.call.line, item.callee),
     )
@@ -980,7 +989,13 @@ def audit(conn: sqlite3.Connection, root: Path, prefix: str = "") -> CIReport:
     files = [row["path"] for row in conn.execute("SELECT path FROM files ORDER BY path")]
     touched = {path: [(1, sys.maxsize)] for path in files if path.startswith(prefix)}
     checker = Checker(conn, root, {}, touched)
-    return CIReport(misfits=_all_misfits(checker, Needs(checker)), replaced=find_replaced(checker))
+    order = Order(checker)
+    return CIReport(
+        misfits=_all_misfits(checker, Needs(checker), order),
+        replaced=find_replaced(checker),
+        misread=order.misread(),
+        slips=find_slips(checker),
+    )
 
 
 def _materialized(parsed: ParsedFile, macro_procs: MacroProcs | None) -> list[ParsedSymbol]:
@@ -1901,7 +1916,7 @@ def analyze_diff(
             )
 
     arguments = argument_checker(conn, root, diffs, old_sources)
-    needs = Needs(arguments)
+    needs, order = Needs(arguments), Order(arguments)
     return CIReport(
         base_rev=base_rev,
         stale_files=stale,
@@ -1910,8 +1925,10 @@ def analyze_diff(
         removed=removed,
         unmapped=unmapped,
         parameters=merge_changes(arguments.run(), needs.left_behind()),
-        misfits=_all_misfits(arguments, needs),
+        misfits=_all_misfits(arguments, needs, order),
         replaced=find_replaced(arguments),
+        misread=order.misread(),
+        slips=find_slips(arguments),
         affected=shown,
         tests=tests,
         notes=notes,

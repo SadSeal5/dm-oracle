@@ -13,11 +13,18 @@ _STRING_STOPS = {
 }
 
 
-def code_only(text: str) -> str:
+def _as_word(text: str) -> str:
+    """*text* with everything but letters, digits and line breaks spelled as a number."""
+    return re.sub(r"[^A-Za-z0-9\n]", lambda match: f"_{ord(match.group()):x}_", text)
+
+
+def code_only(text: str, keep_strings: bool = False) -> str:
     """*text* without comments and string contents, line breaks kept.
 
     A string leaves ``""`` behind, so it still counts as an argument. Code
-    inside its ``[...]`` stays in front of that, because it is compiled.
+    inside its ``[...]`` stays in front of that, because it is compiled. With
+    *keep_strings*, the contents stay there as well, as words that no reader of
+    code trips over: two strings then look the same only when they are.
     """
     out: list[str] = []
     # Open strings, outermost first, each with the count of unclosed `[` in the
@@ -29,13 +36,15 @@ def code_only(text: str) -> str:
         if depth is None:
             match = _STRING_STOPS[closing].search(text, index)
             stop = match.start() if match else size
-            out.append("\n" * text.count("\n", index, stop))
+            out.append(_as_word(text[index:stop]) if keep_strings else "\n" * text.count("\n", index, stop))
             if match is None:
                 break
             token, index = match.group(), match.end()
             if token == "\\":
                 if text[index:index + 1] == "\n":
                     out.append("\n")
+                elif keep_strings:
+                    out.append(_as_word(text[index - 1:index + 1]))
                 index += 1
             elif token == "[":
                 strings[-1] = (closing, 0)

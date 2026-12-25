@@ -404,6 +404,25 @@ addtimer  code/modules/mob/living/basic/pets/orbie/orbie_ai.dm:164  has no delay
 istype    code/modules/cargo/bounties/virus.dm:27  tests only /obj/item/reagent_containers: || is inside the parentheses, so the rest is ignored
 ```
 
+An argument that reaches the parameter next to its own is in it too. The call is
+reported when the argument is named like another parameter, or its declared type
+fits only another one, and the call gives that one nothing else.
+
+```
+/proc/make_knowledge_entry
+    code/modules/antagonists/heretic/heretic_antag.dm:967  argument 2, category, goes to path, but category is number 3
+```
+
+The same happens when an override has its parameters in another order than the
+proc it overrides, since most calls go through the parent. "Overrides with another
+parameter order" (`misread` in `--json`) lists an override in the diff that reads such
+a parameter, with a call that reaches it. `--fail-on-params` covers these as well.
+
+```
+/obj/item/fishing_lure/lucky_coin/proc/on_fishing_rod_slotted  code/modules/fishing/bait.dm:236
+    reads rod as argument 1, its parent takes that as 2; called at code/modules/fishing/fishing_rod.dm:635
+```
+
 DM also accepts a proc that is defined twice for one type, and runs only the last
 definition. "Procs defined again below" (`replaced` in `--json`)
 lists a definition the diff touches, or replaces, whose code is lost because the
@@ -416,6 +435,17 @@ path left as it was. `--fail-on-replaced` exits 1 when the list is not empty.
 
 An empty header left above the real definition is listed too: the `..()` of the
 last one ends there, returns null, and the parent proc never runs.
+
+"Lines that cannot do what they say" (`slips` in `--json`) lists five more mistakes
+in the lines of the diff, and `--fail-on-slips` exits 1 for them: a var assigned to
+itself, a `switch` value that an earlier case takes, a key that is twice in one
+`list(...)`, `min()` or `max()` of one number, and a var that is read where the code
+has just found it null.
+
+```
+/datum/disease/transformation/proc/Copy  code/datums/diseases/transformation.dm:31  assigns D.new_form to itself
+/mob/living/basic/bot/proc/ejectpai  code/modules/mob/living/basic/bots/_bots.dm:744  reads mind, which is null there after the test in line 743
+```
 
 A changed `var` line on a type seeds only the procs that mention that var as a
 whole word: on the type, on its subtypes, and, for an override such as
@@ -475,8 +505,9 @@ turns a schedule off when a public repository has no activity for 60 days.
 ### `audit`
 
 The checks of `ci` that need no older version, run over the whole code: a needed
-argument left out, a parenthesis in the wrong place, a proc defined twice in one
-file, and arguments too many.
+argument left out, one given to the wrong parameter, a parenthesis in the wrong
+place, a proc defined twice in one file, an override with another parameter order,
+a line that cannot do what it says, and arguments too many.
 
 ```bash
 oracle -r <repo> audit                       # everything
@@ -486,9 +517,10 @@ oracle -r <repo> audit --json
 ```
 
 Most of these mistakes sit in old code, where no pull request shows them. All of
-PsychonautStation takes about a minute. `--likely` lists 46 places there, and 39 of
-them are mistakes when read by hand. Of the 152 calls with arguments too many only
-22 are, since BYOND drops the extra ones and most were leftovers.
+PsychonautStation takes under two minutes. `--likely` lists 145 places there. Read by
+hand, 98 of them change what the game does, and the others are harmless today. Of the 152
+calls with arguments too many only 22 are mistakes, since BYOND drops the extra ones
+and most were leftovers.
 
 ### `context` / `symbol-context`
 
@@ -615,7 +647,9 @@ oracle/
   signatures.py  call arguments against proc parameters, for `ci`
   needs.py       calls that leave out an argument their callee needs, for `ci`
   misplaced.py   a delay or type test on the wrong side of a parenthesis, for `ci`
+  order.py       arguments and overrides that mix up two parameters, for `ci`
   replaced.py    procs that never run because their file defines them again, for `ci`
+  slips.py       lines that cannot do what they say, such as `x = x`, for `ci`
   findings.py    the mistakes of a `ci` report as one list, for `audit` and `pr_watch`
   pr_watch.py    `ci` over another repository's open pull requests, reported in an issue
   signal_info.py one signal: definition, senders, handlers

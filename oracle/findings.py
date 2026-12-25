@@ -12,9 +12,12 @@ from .misplaced import CHECKED
 OLD_PARAMETERS = "still fits the old parameters"
 MISSING = "leaves out an argument"
 MISPLACED = "closes a parenthesis in the wrong place"
+MISORDERED = "gives an argument to the wrong parameter"
 EXTRA = "passes an argument its callee does not take (often harmless)"
 REMOVED = "calls something the PR removes"
 REPLACED = "is defined again in the same file"
+MISREAD = "has its parameters in another order than its parent"
+SLIP = "cannot do what the line says"
 
 
 @dataclass(frozen=True)
@@ -43,8 +46,10 @@ def findings_of(report: CIReport) -> list[Finding]:
         call = misfit.call
         if misfit.callee in CHECKED:
             kind = MISPLACED
+        elif any(problem.startswith("leaves out") for problem in call.problems):
+            kind = MISSING
         else:
-            kind = MISSING if any(problem.startswith("leaves out") for problem in call.problems) else EXTRA
+            kind = MISORDERED if any(problem.startswith("argument") for problem in call.problems) else EXTRA
         found.append(Finding(kind, call.file, call.line, misfit.callee, "; ".join(call.problems)))
     for symbol in report.removed:
         for edge in symbol.callers:
@@ -52,5 +57,7 @@ def findings_of(report: CIReport) -> list[Finding]:
             found.append(Finding(REMOVED, file, edge.line, symbol.path, f"called as {edge.callee_raw}"))
     for item in report.replaced:
         found.append(Finding(REPLACED, item.file, item.line, item.path, item.problem))
-    order = [MISSING, MISPLACED, OLD_PARAMETERS, REMOVED, REPLACED, EXTRA]
+    found += [Finding(MISREAD, item.file, item.line, item.path, item.problem) for item in report.misread]
+    found += [Finding(SLIP, item.file, item.line, item.path, item.problem) for item in report.slips]
+    order = [MISSING, MISPLACED, MISORDERED, OLD_PARAMETERS, REMOVED, REPLACED, MISREAD, SLIP, EXTRA]
     return sorted(set(found), key=lambda item: (order.index(item.kind), item.file, item.line, item.subject))
