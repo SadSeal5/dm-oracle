@@ -388,7 +388,13 @@ class Checker:
 
     def _accept(self, accepted: _Accepted, path: str, skipped: int = 0) -> None:
         signature = _signature(self.conn, path)
-        if signature is None or signature.open_ended or any(map(self._reads_args, self._upwards(path))):
+        if (
+            signature is None
+            or signature.open_ended
+            # Declared by a macro: nothing tells what it takes.
+            or self._declared(path) is None
+            or any(map(self._reads_args, self._upwards(path)))
+        ):
             accepted.open_ended = True
         else:
             accepted.add(signature.reachable, skipped)

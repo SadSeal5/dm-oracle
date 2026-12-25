@@ -295,6 +295,13 @@ those are `builtin`. The engine set answers `..()` only: a member call
 `loc.Enter(x)` on an `/atom` must still reach the code's `/turf/proc/Enter`
 through name lookup.
 
+A macro's expansion can also declare procs with a body of their own, besides the
+one the indented lines belong to: `GAME_VERB(/client, keyUp, ...)` makes
+`/client/verb/keyUp`, which the skin and other procs call. No symbol stands for
+these. A call that names one resolves to its path as `declared`, instead of to a
+proc of that name on another type, and the argument checks skip it: the index
+does not know what it takes.
+
 ### Virtual dispatch
 
 When a bare name has multiple candidates and none is on the caller's chain,

@@ -20,7 +20,8 @@ _SELF = re.compile(r"\s*(\w+(?:\.\w+)*)\s*=\s*(\w+(?:\.\w+)*)\s*;?\s*")
 _SWITCH = re.compile(r"(?m)^([ \t]*)switch[ \t]*(?=\()")
 _CASE = re.compile(r"\s*if\s*(?=\()")
 _LIST = re.compile(r"(?<![\w./])a?list\s*(?=\()")
-_KEY = re.compile(r"\s*([^()=<>!]+?)\s*=(?!=)")
+# Not `/obj/item{layer = 1}`, a changed type and no key.
+_KEY = re.compile(r"\s*([^(){}=<>!]+?)\s*=(?!=)")
 _EXTREME = re.compile(r"(?<![\w./])(min|max)\s*(?=\()")
 # One number, not a list that could hold several.
 _NUMBER = re.compile(r"[^()\[\]\"]*(?<!^)[*/%+-][^()\[\]\"]*|(?:rand|round|floor|ceil|abs|sqrt|length|clamp)\s*\(.*\)", re.S)

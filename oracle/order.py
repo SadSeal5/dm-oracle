@@ -102,7 +102,7 @@ class Order:
         for index, (argument, param) in enumerate(zip(positional, params)):
             if index < first or argument == param.name or not _NAME.fullmatch(argument) or argument in _EVERYWHERE:
                 continue
-            meant = self._meant(row, argument, param, params)
+            meant = self._meant(row, callee, argument, param, params)
             if (
                 meant is not None
                 and params[meant].name not in named
@@ -135,7 +135,9 @@ class Order:
             types.setdefault(row["name"], _absolute(row["type"]))
         return [Parameter(name, types[name], "") for name in names]
 
-    def _meant(self, row: sqlite3.Row, argument: str, param: Parameter, params: list[Parameter]) -> int | None:
+    def _meant(
+        self, row: sqlite3.Row, callee: str, argument: str, param: Parameter, params: list[Parameter]
+    ) -> int | None:
         """The position of the parameter that *argument* belongs to, when that is not *param*."""
         given, declared_here = self._type_of(row, argument)
         for position, other in enumerate(params):
@@ -147,12 +149,27 @@ class Order:
                 return position if param.type != other.type and not self._related(given, param.type) else None
         if not declared_here or given in _WIDE or param.type in _WIDE or self._related(given, param.type):
             return None
+        if self._takes_others(callee, param):
+            return None
         fitting = [
             position
             for position, other in enumerate(params)
             if other.type not in _WIDE and other.type in self._chain(given)
         ]
         return fitting[0] if len(fitting) == 1 else None
+
+    def _takes_others(self, callee: str, param: Parameter) -> bool:
+        """Whether *callee* itself asks if *param* is of a type its declaration rules out.
+
+        DM does not enforce the type of a parameter. `trans_to(obj/target)` has an
+        `istype(target, /datum/reagents)`, so its callers may well pass a mob too.
+        """
+        return any(
+            not self._related(_absolute(row["type"]), param.type)
+            for row in self.conn.execute(
+                "SELECT type FROM narrowings WHERE proc_path = ? AND name = ?", (callee, param.name)
+            )
+        )
 
     def _is_free(self, row: sqlite3.Row, positional: list[str], position: int, params: list[Parameter]) -> bool:
         """Whether the call gives the parameter at *position* nothing that could be meant for it."""

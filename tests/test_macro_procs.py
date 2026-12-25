@@ -342,3 +342,29 @@ def test_hand_written_procs_rank_before_macro_declared_ones(tmp_path) -> None:
         ]
     finally:
         conn.close()
+
+
+def test_a_call_of_the_verb_a_macro_declares(tmp_path) -> None:
+    """`GAME_VERB_NATIVE` makes a verb and the proc that holds its body. Calls name the verb."""
+    code = """\
+/datum/other/proc/uiclose()
+\treturn
+
+GAME_VERB_NATIVE(/client, uiclose, "uiclose", window_id as text)
+\treturn
+
+/client/proc/bye()
+\tuiclose("a")
+
+/mob/proc/bye(client/C)
+\tC.uiclose("a")
+\tuiclose("a")
+"""
+    paths = _indexed(tmp_path, {"code/__DEFINES/verbs.dm": DEFINES, "code/game.dm": code})
+    conn = store.connect(paths.db_path)
+    try:
+        verb = "/client/verb/uiclose"
+        assert _calls(conn, "/client/proc/bye") == [("uiclose", verb, "declared")]
+        assert _calls(conn, "/mob/proc/bye")[0] == ("C.uiclose", verb, "declared")
+    finally:
+        conn.close()

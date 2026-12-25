@@ -72,6 +72,31 @@ def test_a_type_test_around_the_call_counts(tmp_path: Path):
     assert _check(tmp_path, "if(istype(held, /mob/living))\n\t\trefuse(held)").misfits == []
 
 
+@pytest.mark.parametrize(
+    ("test", "problems"),
+    [
+        # It takes a reagent holder too, whatever its header says.
+        ("istype(target, /datum/reagents)", 0),
+        # No other type than the header has.
+        ("istype(target, /obj/item/cup)", 1),
+        ("istype(giver, /datum/reagents)", 1),
+    ],
+)
+def test_a_parameter_the_proc_itself_tests_for_other_types(tmp_path: Path, test: str, problems: int):
+    old = f"""/obj/item/cup
+/datum/reagents
+/mob/living
+/obj/proc/pour(obj/target, amount, mob/giver)
+	if({test})
+		return
+
+/obj/proc/go(mob/living/drinker)
+	return
+"""
+    new = old.replace("drinker)\n\treturn", "drinker)\n\tpour(drinker, 5)")
+    assert len(_report(tmp_path, {"a.dm": old}, {"a.dm": new}).misfits) == problems
+
+
 BASE = """/obj/proc/move(obj/vehicle, mob/user, direction)
 	return
 

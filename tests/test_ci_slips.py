@@ -86,6 +86,7 @@ def test_a_case_written_twice(tmp_path: Path, body: str, found: list):
         ('return list("a[word]" = 1, "b[word]" = 2)', []),
         # Values, and keys of two lists.
         ("return list(/obj/a, /obj/a)", []),
+        ("return list(/obj/a{layer = 1}, /obj/a{layer = 1})", []),
         ('return list(list("a" = 1), list("a" = 1))', []),
         ("return list(rand(1, 5) = 1, rand(1, 5) = 1)", []),
         ("return list(\n#ifdef A\n\t/obj/a = 1,\n#else\n\t/obj/a = 2,\n#endif\n)", []),
