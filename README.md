@@ -419,8 +419,8 @@ parameter order" (`misread` in `--json`) lists an override in the diff that read
 a parameter, with a call that reaches it. `--fail-on-params` covers these as well.
 
 ```
-/datum/component/riding/vehicle/secway/proc/driver_move  code/datums/components/riding/riding_vehicle.dm:368
-    reads user as argument 1, its parent takes that as 2; called at code/game/atom/_atom.dm:523
+/obj/item/fishing_lure/lucky_coin/proc/on_fishing_rod_slotted  code/modules/fishing/bait.dm:236
+    reads rod as argument 1, its parent takes that as 2; called at code/modules/fishing/fishing_rod.dm:635
 ```
 
 DM also accepts a proc that is defined twice for one type, and runs only the last
@@ -518,7 +518,7 @@ oracle -r <repo> audit --json
 
 Most of these mistakes sit in old code, where no pull request shows them. All of
 PsychonautStation takes under two minutes. `--likely` lists 145 places there. Read by
-hand, 116 of them change what the game does, and the others are harmless. Of the 152
+hand, 98 of them change what the game does, and the others are harmless today. Of the 152
 calls with arguments too many only 22 are mistakes, since BYOND drops the extra ones
 and most were leftovers.
 

@@ -934,19 +934,20 @@ on purpose: `implant(user)` puts the user in the place of a target. So when both
 var and the parameter it reaches have a type, the two have to be unrelated, and two
 parameters of the same type never count. Without a matching name, the declared types
 decide, if the var fits exactly one other parameter. In all of PsychonautStation this
-names 28 calls. In 21 the value is lost or misused, and the other seven do no harm,
-for example because two swaps cancel out. Before the two rules about types and free
+names 28 calls. In 15 the game does something else than the call says. The other 13 do no
+harm today, for example because two swaps cancel out, or because no caller sets the value. Before the two rules about types and free
 places it was 238 calls, most of them right.
 
 **Overrides in another order.** A call through the parent type passes the parent's
 parameters. An override is reported when its body reads a parameter that the parent has
 at another position, and some call or signal really passes a value there. A parameter
 that only a bare `..()` hands on does no harm. Of 70 overrides with a different order,
-21 are left, and 19 of them read a wrong value. `New` and `Initialize` are skipped,
+21 are left. Ten of them change what the game does; the other eleven read a value that
+nothing passes or uses today, so they wait for the next change to become a bug. `New` and `Initialize` are skipped,
 since they are called for the type itself.
 
 **Lines that cannot work.** `slips.py` has five patterns that need no guess about the
-intent. The lines are what the check says they are in all 50 places it finds. In 13 it
+intent. The lines are what the check says they are in all 50 places it finds. In 16 it
 does not matter, for example a key that is twice in a list with the same value. BYOND
 516 confirms the rest: the first of two equal cases wins, and the last of two equal
 keys. Tried and dropped, since they found nothing or nothing wrong: the same condition
