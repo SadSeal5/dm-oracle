@@ -16,7 +16,7 @@ from typing import Iterator
 from . import store
 from .arguments import _NAMED, _split_member, parameters
 from .resolve import _MacroTable
-from .signatures import _ARGS, ChangedParams, Checker, FileCode, Mismatch, Misfit, Params, _called_name, _passed
+from .signatures import _ARGS, ChangedParams, Checker, FileCode, Mismatch, Misfit, Params
 
 # The index only guesses where an ambiguous, unique or virtual call goes.
 _CALLS = """
@@ -251,11 +251,7 @@ class Needs:
         rows = self.conn.execute(f"{_CALLS} WHERE {where} AND {_RESOLVED} ORDER BY f.path, c.line", (value,))
         for row in rows.fetchall():
             code = self.checker._code_of(row["file"])
-            name = _called_name(row["callee_raw"])
-            for called, arguments, line, last in code.calls(row["line"]) if code else ():
-                passed = _passed(row["kind"], name, called, arguments)
-                if passed is None or not self.checker._only_callee(row, name):
-                    continue
+            for called, passed, line, last in self.checker.passed_by(row, code) if code else ():
                 if row["kind"] == "callback" and called != "INVOKE_ASYNC" and not _TIMER.search(code.lines(line, line)):
                     # Whoever runs the callback can add arguments.
                     continue

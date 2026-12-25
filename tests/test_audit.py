@@ -74,3 +74,37 @@ def test_a_handler_left_in_unregister_signal(tmp_path: Path, registered: str, ex
     )
     new = code.replace("return", "UnregisterSignal(thing, COMSIG_A, PROC_REF(warm))")
     assert len(_report(tmp_path, {"a.dm": code}, {"a.dm": new}).misfits) == extra
+
+
+@pytest.mark.parametrize(
+    ("line", "extra", "missing"),
+    [
+        # The name alone is the caller's own proc, which takes nothing.
+        ('world << "[warm(1)] [lid.warm(1)]"', 1, 0),
+        ('world << "[lid.warm(1)] [warm(1)]"', 1, 0),
+        ('world << "[warm()] [lid.warm(1)]"', 0, 0),
+        ('world << "[warm()] [lid.warm(1, 2)]"', 1, 0),
+        ("warm(lid.warm(1))", 1, 0),
+        ("lid.warm(warm(1))", 1, 0),
+        ("warm() || lid.warm()", 0, 1),
+        ("new /obj/pan/cup(1, 2, 3); new /obj/lid/cup(1, 2, 3)", 1, 0),
+        # A callback does not name its callee in front of the arguments: neither is judged.
+        ("CALLBACK(src, PROC_REF(warm), 1); CALLBACK(lid, TYPE_PROC_REF(/obj/lid, warm), 1, 2)", 0, 0),
+    ],
+)
+def test_two_procs_of_one_name_on_a_line(tmp_path: Path, line: str, extra: int, missing: int):
+    code = f"""/obj/lid/proc/warm(obj/source)
+	source.name = "warm"
+
+/obj/pan/proc/warm()
+
+/obj/pan/cup/New(loc, size)
+
+/obj/lid/cup/New(loc, size, color)
+
+/obj/pan/proc/cook(obj/lid/lid)
+	{line}
+"""
+    _report(tmp_path, {"pan.dm": code}, {})
+    kinds = [kind for kind, _file, at in _audit(tmp_path) if at == 11]
+    assert (kinds.count(findings.EXTRA), kinds.count(findings.MISSING)) == (extra, missing)

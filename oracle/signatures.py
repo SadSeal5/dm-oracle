@@ -49,6 +49,9 @@ _STORING = _CALLBACKS | {"VERB_CALLBACK"}
 
 _CALLED = re.compile(r"(?<!\w)([A-Za-z_]\w*|\.\.)\s*\(")
 
+# In front of a callee, these mean that more of it is to the left.
+_LONGER_CALLEE = re.compile(r"[\w.:?/)\]]")
+
 
 @dataclass(frozen=True)
 class Mismatch:
@@ -160,6 +163,13 @@ class FileCode:
         self, line: int | None = None, names: Container[str] = ()
     ) -> Iterable[tuple[str, list[str], int, int]]:
         """(name, arguments, first line, last line) of the calls that start on *line*, or to *names*."""
+        for _start, name, arguments, first, last in self.placed_calls(line, names):
+            yield name, arguments, first, last
+
+    def placed_calls(
+        self, line: int | None = None, names: Container[str] = ()
+    ) -> Iterable[tuple[int, str, list[str], int, int]]:
+        """`calls`, each with the index in the text where its name starts."""
         first, end = 0, len(self.text)
         if line is not None:
             if line > len(self.starts):
@@ -172,7 +182,15 @@ class FileCode:
             close = _matching_paren(self.text, match.end() - 1)
             arguments = _arguments(self.text, match.end() - 1)
             if close is not None and arguments is not None:
-                yield match.group(1), arguments, self.line_of(match.start()), self.line_of(close)
+                yield match.start(), match.group(1), arguments, self.line_of(match.start()), self.line_of(close)
+
+    def is_written(self, raw: str, name: str, start: int) -> bool:
+        """Whether the *name* at the index *start* ends exactly *raw*, such as `user.name`."""
+        end = start + len(name)
+        before = end - len(raw)
+        return (
+            before >= 0 and self.text[before:end] == raw and not _LONGER_CALLEE.match(self.text[max(before - 1, 0):before])
+        )
 
 
 def _passed(kind: str, name: str, called: str, arguments: list[str]) -> list[str] | None:
@@ -308,11 +326,16 @@ class Checker:
             """,
             (file,) if line is None else (file, line),
         ).fetchall():
-            name = _called_name(row["callee_raw"])
-            for called, arguments, first, last in code.calls(row["line"]):
-                passed = _passed(row["kind"], name, called, arguments)
-                if passed is not None and self._only_callee(row, name):
-                    yield row, called, passed, first, last
+            for called, passed, first, last in self.passed_by(row, code):
+                yield row, called, passed, first, last
+
+    def passed_by(self, row: sqlite3.Row, code: FileCode) -> Iterator[tuple[str, list[str], int, int]]:
+        """(name as written, arguments, first line, last line) of the calls *row* of the index stands for."""
+        name = _called_name(row["callee_raw"])
+        for start, called, arguments, first, last in code.placed_calls(row["line"]):
+            passed = _passed(row["kind"], name, called, arguments)
+            if passed is not None and self._is_callee(row, name, code, start):
+                yield called, passed, first, last
 
     def _handed(self, file: str, code: FileCode) -> Iterable[_Written]:
         """What `AddComponent` and its relatives in *file* hand on."""
@@ -472,11 +495,8 @@ class Checker:
             (callee, *kinds),
         ).fetchall():
             code = self._code_of(row["file"])
-            name = _called_name(row["callee_raw"])
-            for called, arguments, line, last in code.calls(row["line"]) if code else ():
-                passed = _passed(row["kind"], name, called, arguments)
-                if passed is not None and self._only_callee(row, name):
-                    yield row["file"], line, last, row["caller"], passed
+            for _called, passed, line, last in self.passed_by(row, code) if code else ():
+                yield row["file"], line, last, row["caller"], passed
 
     def _attached(self, path: str) -> Iterable[_Site]:
         """`AddComponent(/datum/component/x, ...)` and its relatives, which have no edge to *path*."""
@@ -545,17 +565,26 @@ class Checker:
             self._defined[name] = rows
         return self._defined[name]
 
-    def _only_callee(self, row: sqlite3.Row, name: str) -> bool:
-        """Two calls of one name on a line that reach different procs cannot be told apart."""
-        callees = {
-            other["callee_path"]
+    def _is_callee(self, row: sqlite3.Row, name: str, code: FileCode, start: int) -> bool:
+        """Whether the call written at the index *start* is the one *row* stands for.
+
+        Calls of one name on a line can reach different procs, as in
+        `"[name()] [user.name()]"`. What is written in front of the name tells
+        them apart. When it does not, the call belongs to none of them.
+        """
+        others = [
+            other
             for other in self.conn.execute(
                 "SELECT callee_raw, callee_path FROM calls WHERE file_id = ? AND line = ? AND kind = ?",
                 (row["file_id"], row["line"], row["kind"]),
             )
             if _called_name(other["callee_raw"]) == name
-        }
-        return len(callees) == 1
+        ]
+        if len({other["callee_path"] for other in others}) == 1:
+            return True
+        raw = row["callee_raw"]
+        same = {other["callee_path"] for other in others if other["callee_raw"] == raw}
+        return len(same) == 1 and row["kind"] != "callback" and code.is_written(raw, name, start)
 
     def _overrides(self, path: str) -> list[Mismatch]:
         """Overrides of *path* that read its old parameters."""
