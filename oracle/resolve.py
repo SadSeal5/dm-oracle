@@ -144,6 +144,14 @@ BUILTIN_VAR_TYPES = {
     "contents": "/list",
     "vars": "/list",
     "args": "/list",
+    "verbs": "/list",
+    "overlays": "/list",
+    "underlays": "/list",
+    "vis_contents": "/list",
+    "vis_locs": "/list",
+    "locs": "/list",
+    "images": "/list",
+    "screen": "/list",
     "type": "/type",
     "parent_type": "/type",
     "icon": "/icon",
@@ -186,6 +194,9 @@ class Resolver:
         # Global vars by name (`var/global/datum/foo/x` at file scope, or one
         # declared by a macro such as `SUBSYSTEM_DEF(tgui)` -> `SStgui`).
         self.global_vars: dict[str, str] = {}
+        # Procs and verbs that a macro declares next to the one its indented
+        # body belongs to, such as the verb that `GAME_VERB(/client, x)` makes.
+        self.macro_procs: set[str] = set()
         # istype narrowings: proc -> var -> [(type, start_line, end_line)]
         self.narrowings: dict[str, dict[str, list[tuple[str, int, int]]]] = defaultdict(
             lambda: defaultdict(list)
@@ -270,6 +281,7 @@ class Resolver:
             expanded = macros.expand(row["name"], row["args"])
             if not expanded:
                 continue
+            self.macro_procs.update(_expanded_procs(expanded))
             for owner, name, declared in _expanded_var_decls(expanded):
                 if owner is None:
                     self.global_vars.setdefault(name, declared)
@@ -298,7 +310,7 @@ class Resolver:
         other = "verb" if prefer == "proc" else "proc"
         for seg in (prefer, other):
             candidate = f"{prefix}/{seg}/{name}"
-            if candidate in self.procs_by_path:
+            if candidate in self.procs_by_path or candidate in self.macro_procs:
                 return candidate
         return None
 
@@ -376,6 +388,19 @@ class Resolver:
         caller_path: str | None,
         file_id: int | None,
         line: int | None = None,
+    ) -> tuple[str | None, str]:
+        path, resolution = self._resolve(callee_raw, caller_path, file_id, line)
+        if path in self.macro_procs and path not in self.procs_by_path:
+            # It exists, and no symbol in the index stands for it.
+            resolution = "declared"
+        return path, resolution
+
+    def _resolve(
+        self,
+        callee_raw: str,
+        caller_path: str | None,
+        file_id: int | None,
+        line: int | None,
     ) -> tuple[str | None, str]:
         raw = callee_raw.strip()
         if not raw:
@@ -476,7 +501,7 @@ class Resolver:
                     return candidate, "exact" if ancestor == owner else "inherited"
 
         global_path = f"/proc/{raw}"
-        if global_path in self.procs_by_path:
+        if global_path in self.procs_by_path or global_path in self.macro_procs:
             return global_path, "global"
 
         if raw in self.defines:
@@ -550,6 +575,8 @@ _TRAILING_TYPE_PATH = re.compile(r"(?:^|[\s;}])((?:/\w+)+)\s*$")
 _MAX_EXPANSION_DEPTH = 8
 # A proc header with no body: `/type/path/name(` up to the matching paren.
 _PROC_HEADER = re.compile(r"^(?:/\w+)+\s*\(")
+# `/client/verb/name(` where a declaration can start, so not `verb_path = /client/verb/name`.
+_PROC_DECLARATION = re.compile(r"(?:^|[;}])\s*((?:/\w+)*/(?:proc|verb)/\w+)\s*\(")
 _TYPE_PATH = re.compile(r"(?:/[A-Za-z_]\w*){2,}")
 
 
@@ -655,6 +682,16 @@ def _expanded_var_decls(text: str) -> list[tuple[str | None, str, str]]:
         owner = before.group(1) if before else None
         decls.append((owner, name, declared))
     return decls
+
+
+def _expanded_procs(text: str) -> set[str]:
+    """The procs and verbs an expansion declares with a body of its own."""
+    found = set()
+    for match in _PROC_DECLARATION.finditer(text):
+        close = _matching_paren(text, match.end() - 1)
+        if close is not None and text[close + 1 :].lstrip().startswith("{"):
+            found.add(match.group(1))
+    return found
 
 
 def _declared_type(signature: str | None, name: str) -> str | None:

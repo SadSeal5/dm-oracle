@@ -108,3 +108,46 @@ def test_two_procs_of_one_name_on_a_line(tmp_path: Path, line: str, extra: int, 
     _report(tmp_path, {"pan.dm": code}, {})
     kinds = [kind for kind, _file, at in _audit(tmp_path) if at == 11]
     assert (kinds.count(findings.EXTRA), kinds.count(findings.MISSING)) == (extra, missing)
+
+
+VERBS = """#define VERB_FOR(owner, name, args...) \\
+/datum/verb_info##owner/##name \\
+{ \\
+	path = ##owner/verb/##name; \\
+}; \\
+##owner/verb/##name(##args) \\
+{ \\
+	__body_##name(arglist(args)); \\
+}; \\
+##owner/proc/__body_##name(##args)
+
+/datum/sprint/proc/release()
+
+/datum/action/proc/Remove(mob/owner)
+
+VERB_FOR(/mob, release, key as text)
+	world << key
+
+/mob/proc/press(datum/unknown)
+	{line}
+"""
+
+
+@pytest.mark.parametrize(
+    ("line", "extra"),
+    [
+        # The verb of the macro takes the key, and the proc of that name on another type does not matter.
+        ("release(1)", 0),
+        ("src.release(1)", 0),
+        ("CALLBACK(src, TYPE_VERB_REF(/mob, release), 1)", 0),
+        ("CALLBACK(src, /mob/verb/release, 1)", 0),
+        # The list of verbs every object has.
+        ("verbs.Remove(1, 2, 3)", 0),
+        ("unknown.images.Remove(1, 2)", 0),
+        ("var/datum/action/action\n\taction.Remove(1, 2)", 1),
+        ("var/datum/sprint/sprint\n\tsprint.release(1)", 1),
+    ],
+)
+def test_calls_that_only_share_a_name(tmp_path: Path, line: str, extra: int):
+    _report(tmp_path, {"verbs.dm": VERBS.replace("{line}", line)}, {})
+    assert [kind for kind, _file, _line in _audit(tmp_path)] == [findings.EXTRA] * extra

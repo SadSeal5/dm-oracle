@@ -101,7 +101,7 @@ Call resolution after the full pipeline:
 | `callback` | 2,928 | `CALLBACK(...)` / `INVOKE_ASYNC(...)` / `GLOBAL_PROC_REF(...)` target |
 | `unique` | 1,454 | single candidate |
 | `file-local` | 690 | single candidate in the same file |
-| `declared` | 16 | declared but not defined |
+| `declared` | 16 | declared but not defined, or declared by a macro such as `GAME_VERB` |
 
 `macro` and `builtin` are deliberately *not* treated as failures — they are
 most of the noise in a naive call graph. `signal` edges are synthetic: every
@@ -406,7 +406,8 @@ istype    code/modules/cargo/bounties/virus.dm:27  tests only /obj/item/reagent_
 
 An argument that reaches the parameter next to its own is in it too. The call is
 reported when the argument is named like another parameter, or its declared type
-fits only another one, and the call gives that one nothing else.
+fits only another one, and the call gives that one nothing else. The type does not
+count when the proc itself tests the parameter for a type its header rules out.
 
 ```
 /proc/make_knowledge_entry
