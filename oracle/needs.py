@@ -37,15 +37,22 @@ _ASKS_NULL = r"isnull|QDELETED|QDELING|ASSERT|length|LAZYLEN"
 _ASKS_KIND = r"is\w+|IS_\w+|HAS_\w+"
 _WORD = re.compile(r"(?<![\w.])[A-Za-z_]\w*")
 _DEPENDS = re.compile(r"&&|\|\||\?")
+_EXIT = re.compile(r"(?:return|CRASH|qdel\(src\))\b")
+_STATE = re.compile(r"(!?)\s*([a-z_]\w*)|([a-z_]\w*)\s*([!=]=)\s*(\w+)")
 
 
 @dataclass(frozen=True)
 class Need:
-    """The parameter *name* is read at *file*:*line*, in the proc itself or in one it hands it to."""
+    """The parameter *name* is read at *file*:*line*, in the proc itself or in one it hands it to.
+
+    That happens when the call gives the parameters *given*, and the vars of the object are in the *state*.
+    """
 
     name: str
     file: str
     line: int
+    given: frozenset[str] = frozenset()
+    state: frozenset[tuple[str, str]] = frozenset()
 
 
 def _without_differences(name: str, code: str) -> str:
@@ -106,7 +113,78 @@ def _runs(name: str, others: list[str], lines: list[str], index: int, column: in
         not _tested(name, conditions, holds=True)
         and not any(re.search(rf"(?<![\w.]){re.escape(other)}\b", conditions) for other in others)
         and not _knows(name, lines[:index], conditions)
+        and not _is_tested_as_other(name, lines[:index], conditions)
     )
+
+
+def _is_tested_as_other(name: str, before: list[str], conditions: str) -> bool:
+    """Whether a var that got the value of *name* has one there, as in `child.parent = new_parent; if(child.parent)`."""
+    copied = re.compile(rf"\s*(?:var/(?:\w+/)*)?([\w.]+)\s*=\s*{re.escape(name)}\s*;?\s*")
+    return any(
+        _tested(match.group(1), conditions, holds=True) for line in before if (match := copied.fullmatch(line))
+    )
+
+
+def _needed_with(others: list[str], lines: list[str], index: int, column: int) -> frozenset[str]:
+    """Those of the parameters *others* without which a condition on the place fails, as with `gang = user?.get_gang()`."""
+    conditions = _conditions(lines, index, column)
+    return frozenset(
+        other
+        for other in others
+        for var in set(_WORD.findall(conditions))
+        if _tested(var, conditions, holds=True)
+        and any(re.search(rf"(?<![\w.]){var}\s*=\s*{re.escape(other)}\s*\?\s*\.", line) for line in lines[:index])
+    )
+
+
+def _state(lines: list[str], index: int, column: int, own: set[str]) -> frozenset[tuple[str, str]]:
+    """What holds for vars of the object where that code runs, as (var, "true" | "false" | "== X" | "!= X").
+
+    Vars in *own* belong to the proc, and those it changes before can have any value.
+    """
+    parts = [
+        (part, False)
+        for line in _conditions(lines, index, column).split("\n")
+        if not line.lstrip().startswith("else") and "||" not in line and "?" not in line
+        for part in line.split("&&")
+    ]
+    for number, line in enumerate(lines[:index]):
+        match = re.fullmatch(r"\s*if\s*\((.*)\)\s*(\S.*)?", line)
+        after = match and (match.group(2) or (lines[number + 1].strip() if number + 1 < index else ""))
+        # Not one in a block that has ended.
+        around = all(_indent(later) >= _indent(line) for later in lines[number : index + 1] if later.strip())
+        if match and around and _EXIT.match(after or "") and "&&" not in line:
+            parts += [(part, True) for part in match.group(1).split("||")]
+    found = set()
+    for part, denied in parts:
+        # Both `if(!boosted)` and the left side of `boosted && user.ckey`.
+        text = re.sub(r"^\s*(?:else\s+)?(?:if|while)\s*\(|^\s*", "", part).strip()
+        match = _STATE.fullmatch(text) or _STATE.fullmatch(text.removesuffix(")"))
+        if match is None:
+            continue
+        var = match.group(2) or match.group(3)
+        if match.group(2):
+            fact = "false" if bool(match.group(1)) != denied else "true"
+        else:
+            fact = f"{match.group(4) if not denied else {'==': '!=', '!=': '=='}[match.group(4)]} {match.group(5)}"
+        if var not in own and not any(re.search(rf"\b{var}\s*[+|-]?=(?!=)", line) for line in lines[:index]):
+            found.add((var, fact))
+    return frozenset(found)
+
+
+def _contradict(one: frozenset[tuple[str, str]], other: frozenset[tuple[str, str]]) -> bool:
+    """Whether the two states of an object cannot be the same."""
+    for var, fact in one:
+        for same, second in other:
+            if var != same or fact == second:
+                continue
+            if {fact, second} == {"true", "false"} or fact[2:] == second[2:]:
+                return True
+            values = fact.partition(" ")[2], second.partition(" ")[2]
+            # Two different constants. Two vars could be equal.
+            if fact.startswith("==") and second.startswith("==") and all(re.fullmatch(r"[A-Z\d_]+", value) for value in values):
+                return True
+    return False
 
 
 def _knows(name: str, before: list[str], conditions: str) -> bool:
@@ -119,14 +197,15 @@ def _knows(name: str, before: list[str], conditions: str) -> bool:
     return False
 
 
-def _first_read(name: str, others: list[str], lines: list[str]) -> int | None:
-    """Index of the first line that reads a member of *name*, unless it was tested before."""
+def _first_read(name: str, others: list[str], lines: list[str]) -> tuple[int, int] | None:
+    """Index of the first line that reads a member of *name*, and the column, unless it was tested before."""
     read = re.compile(rf"(?<![\w.]){re.escape(name)}\s*(?:\.\s*\w|\[)")
     for index, line in enumerate(lines):
         match = read.search(line)
         if match:
             before = "\n".join([*lines[:index], line[: match.start()]])
-            return index if not _tested(name, before) and _runs(name, others, lines, index, match.start()) else None
+            runs = not _tested(name, before) and _runs(name, others, lines, index, match.start())
+            return (index, match.start()) if runs else None
     return None
 
 
@@ -182,7 +261,7 @@ class Needs:
                 continue
             for row, passed, line, last in self._sites("f.path = ?", file):
                 if self.checker._is_touched(file, line, last):
-                    problems = self._left_out(row, passed)
+                    problems = self._left_out(row, passed, line)
                     if problems:
                         call = Mismatch(row["caller"], file, line, tuple(problems))
                         found.setdefault((file, line, row["callee_path"]), Misfit(row["callee_path"], call))
@@ -196,7 +275,7 @@ class Needs:
             calls = {}
             for row, passed, line, last in self._sites("c.callee_path = ?", path):
                 if not self.checker._is_touched(row["file"], line, last):
-                    problems = self._left_out(row, passed, known=before)
+                    problems = self._left_out(row, passed, line, known=before)
                     if problems:
                         calls[row["file"], line] = Mismatch(row["caller"], row["file"], line, tuple(problems))
             if calls:
@@ -222,8 +301,8 @@ class Needs:
             }
         return self._macros
 
-    def _left_out(self, row: sqlite3.Row, passed: list[str], known: Params = ()) -> list[str]:
-        """The needed parameters the call does not give, except those in *known*."""
+    def _left_out(self, row: sqlite3.Row, passed: list[str], line: int, known: Params = ()) -> list[str]:
+        """The needed parameters the call on *line* does not give, except those in *known*."""
         if row["callee_raw"] in store.PARENT_CALLS and not passed:
             # `..()` hands on everything.
             return []
@@ -238,6 +317,8 @@ class Needs:
             if need.name not in named
             and need.name not in known
             and (position >= len(positional) or _is_absent(positional[position]))
+            and self._is_met(need, row["callee_path"], passed)
+            and not self._is_ruled_out(need, row, line)
             and not self._is_dropped_below(row, position)
         ]
 
@@ -291,11 +372,17 @@ class Needs:
             if param.default != "null":
                 continue
             others = [other.name for other in params if other.name != param.name]
-            line = _first_read(param.name, others, lines)
-            if line is None:
-                line = self._macro_read(param.name, others, lines, code, proc["start_line"])
-            if line is not None:
-                found[position] = Need(param.name, proc["file"], proc["start_line"] + line)
+            place = _first_read(param.name, others, lines) or self._macro_read(
+                param.name, others, lines, code, proc["start_line"]
+            )
+            if place is not None:
+                found[position] = Need(
+                    param.name,
+                    proc["file"],
+                    proc["start_line"] + place[0],
+                    _needed_with(others, lines, *place),
+                    _state(lines, *place, self._own(path)),
+                )
                 continue
             if handed is None:
                 handed = list(self._sites("c.caller_symbol_id = ?", proc["id"]))
@@ -305,20 +392,58 @@ class Needs:
                 everything = row["callee_raw"] in store.PARENT_CALLS and not passed
                 target = position if everything else _position_of(param.name, passed)
                 need = self.of(callee).get(target) if target is not None else None
-                if need is None:
+                if need is None or not everything and not self._is_met(need, callee, passed):
                     continue
                 call = re.search(rf"\b{re.escape(callee.rsplit('/', 1)[-1])}\b|\.\.", lines[index])
                 column = call.start() if call else 0
                 before = "\n".join([*lines[:index], lines[index][:column]])
                 if not _tested(param.name, before) and _runs(param.name, others, lines, index, column):
-                    found[position] = Need(param.name, need.file, need.line)
+                    found[position] = Need(
+                        param.name,
+                        need.file,
+                        need.line,
+                        _needed_with(others, lines, index, column),
+                        _state(lines, index, column, self._own(path)),
+                    )
                     break
         return found
 
+    def _own(self, path: str) -> set[str]:
+        """The names of the parameters and local vars of the proc *path*."""
+        return {
+            row["name"]
+            for row in self.conn.execute(
+                "SELECT name FROM locals WHERE proc_path = ? UNION SELECT name FROM params WHERE proc_path = ?", (path, path)
+            )
+        }
+
+    def _is_met(self, need: Need, callee: str, passed: list[str]) -> bool:
+        """Whether the call gives *callee* all that it takes to come to the place of *need*."""
+        names = [param.name for param in parameters(self.conn, callee) or []]
+        named = {match.group(1) for argument in passed if (match := _NAMED.match(argument))}
+        positional = [argument for argument in passed if not _NAMED.match(argument)]
+        given = named.union(name for name, argument in zip(names, positional) if not _is_absent(argument))
+        return need.given <= given
+
+    def _is_ruled_out(self, need: Need, row: sqlite3.Row, line: int) -> bool:
+        """Whether the caller has just made sure that its object is in another state than *need* takes."""
+        if not need.state or "." in row["callee_raw"].removeprefix("src."):
+            return False
+        code = self.checker._code_of(row["file"])
+        caller = self.conn.execute(
+            "SELECT start_line, end_line FROM symbols WHERE path = ? AND file_id = ? AND start_line <= ? AND end_line >= ?",
+            (row["caller"], row["file_id"], line, line),
+        ).fetchone()
+        if code is None or caller is None:
+            return False
+        lines = code.lines(caller["start_line"], line).rstrip("\n").split("\n")
+        column = max(lines[-1].find(row["callee_raw"].rpartition(".")[2]), 0)
+        return _contradict(need.state, _state(lines, len(lines) - 1, column, self._own(row["caller"])))
+
     def _macro_read(
         self, name: str, others: list[str], lines: list[str], code: FileCode, start: int
-    ) -> int | None:
-        """Index of the first line that gives *name* to a macro that needs it."""
+    ) -> tuple[int, int] | None:
+        """Index and column of the first line that gives *name* to a macro that needs it."""
         for index, line in enumerate(lines):
             if name not in line:
                 continue
@@ -328,5 +453,6 @@ class Needs:
                     continue
                 column = line.index(macro)
                 before = "\n".join([*lines[:index], line[:column]])
-                return index if not _tested(name, before) and _runs(name, others, lines, index, column) else None
+                runs = not _tested(name, before) and _runs(name, others, lines, index, column)
+                return (index, column) if runs else None
         return None

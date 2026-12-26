@@ -872,7 +872,7 @@ def ci(
 def audit(
     ctx: typer.Context,
     path: str = typer.Argument("", help="Only files under this path, e.g. code/modules/mining."),
-    likely: bool = typer.Option(False, "--likely", help="Leave out the arguments too many, which are often harmless."),
+    likely: bool = typer.Option(False, "--likely", help="Leave out what is often harmless: arguments too many, and code that never runs."),
     as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
 ) -> None:
     """List the mistakes in the whole code that compile without a warning."""
@@ -880,12 +880,17 @@ def audit(
     from itertools import groupby
 
     from .findings import EXTRA, findings_of, grouped
+    from .flow import never_run
+    from .signatures import Checker
 
     conn = _conn(ctx)
     prefix = path.replace("\\", "/").removeprefix("./")
-    found = findings_of(ci_mod.audit(conn, _paths(ctx).root, prefix))
+    root = _paths(ctx).root
+    found = findings_of(ci_mod.audit(conn, root, prefix))
     if likely:
         found = [item for item in found if item.kind != EXTRA]
+        idle = never_run(Checker(conn, root, {}, {}), {(item.file, item.line) for item in found})
+        found = [item for item in found if (item.file, item.line) not in idle]
     if as_json:
         rows = [
             {

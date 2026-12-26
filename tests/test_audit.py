@@ -161,3 +161,35 @@ VERB_FOR(/mob, release, key as text)
 def test_calls_that_only_share_a_name(tmp_path: Path, line: str, extra: int):
     _report(tmp_path, {"verbs.dm": VERBS.replace("{line}", line)}, {})
     assert [kind for kind, _file, _line in _audit(tmp_path)] == [findings.EXTRA] * extra
+
+
+@pytest.mark.parametrize(
+    ("other", "likely"),
+    [
+        # Nothing names it, or only a comment does.
+        ("", 0),
+        ("// heat() was called here\n", 0),
+        ("/obj/pan/proc/cook()\n\theat(1)\n", 1),
+        ('/obj/pan/proc/cook()\n\tcall(src, "heat")(1)\n', 1),
+        ("/obj/pan/verb/cook()\n\tset src in view()\n\tverbs += /obj/pan/proc/heat\n", 1),
+    ],
+)
+def test_code_that_nothing_calls(tmp_path: Path, other: str, likely: int):
+    code = f"/obj/pan/proc/heat(word)\n\tif(!src && src.name)\n\t\treturn min(1 - word)\n\n{other}"
+    _report(tmp_path, {"pan.dm": code}, {})
+    assert findings.SLIP in [kind for kind, *_ in _audit(tmp_path)]
+    assert len({line for _kind, _file, line in _audit(tmp_path, "--likely") if line < 5}) >= likely
+    assert likely or _audit(tmp_path, "--likely") == []
+
+
+def test_files_that_nothing_includes(tmp_path: Path):
+    files = {f"{name}.dm": f"/obj/{name}/proc/heat(word)\n\treturn min(1 - word)\n" for name in ("pan", "lid", "cup", "pot")}
+    use = "/obj/proc/use(obj/pan/pan)\n\tpan.heat(1)\n"
+    _report(tmp_path, {**files, "use.dm": use}, {})
+    everything = {"pan.dm", "lid.dm", "cup.dm", "pot.dm"}
+    assert {file for _kind, file, _line in _audit(tmp_path, "--likely")} == everything
+    (tmp_path / "maps").mkdir()
+    (tmp_path / "game.dme").write_text('#include "Pan.dm"\n#include "maps\\\\start.dme"\n// #include "cup.dm"\n')
+    (tmp_path / "maps" / "start.dme").write_text('#include "../lid.dm"\n')
+    assert {file for _kind, file, _line in _audit(tmp_path, "--likely")} == {"pan.dm", "lid.dm"}
+    assert {file for _kind, file, _line in _audit(tmp_path)} == everything

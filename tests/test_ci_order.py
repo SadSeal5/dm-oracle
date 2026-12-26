@@ -14,13 +14,19 @@ SETUP = """/obj/item
 /obj/item/tool
 /mob/living
 /proc/hit(user, target, roll = 1, word = "hit")
+	return list(user, target, roll, word)
 /proc/look(atom/source, atom/target)
+	return list(source, target)
 /proc/implant(mob/living/target, mob/user)
+	return list(target, user)
 /proc/refuse(mob/living/chef, obj/item/thing)
+	return list(chef, thing)
 /proc/signal(datum/source, mob/living/patient)
+	return list(source, patient)
 /obj/proc/open(mob/user, density = TRUE)
 /obj/door/open(density, mob/user)
 /obj/lamp/Initialize(mapload, colour, power)
+	return list(colour, power)
 """
 
 
@@ -260,3 +266,72 @@ def test_an_override_with_the_names_swapped(tmp_path: Path):
 def test_a_caller_the_type_replaces(tmp_path: Path, parent_call: str, found: int):
     override = "/obj/car/move(mob/user, direction)\n\tuser.sit(direction)\n"
     assert len(_misread(tmp_path, BASE, f"{override}/obj/car/drive(mob/user)\n\tuser.sit()\n{parent_call}")) == found
+
+
+@pytest.mark.parametrize(
+    ("body", "problems"),
+    [
+        ("return second", 1),
+        # Neither of the two is read, here or below.
+        ("return third", 0),
+        ("return ..()", 0),
+        ("return length(args)", 1),
+        # The call has to give the first one, and can leave out the second.
+        ("return first.name", 0),
+    ],
+)
+def test_a_value_the_callee_does_not_read(tmp_path: Path, body: str, problems: int):
+    old = f"/proc/hit(obj/first, second, third)\n\t{body}\n\n/obj/proc/go(second)\n\treturn\n"
+    report = _report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("\treturn\n", "\thit(second)\n")})
+    assert len(report.misfits) == problems
+
+
+@pytest.mark.parametrize(
+    ("use", "problems"),
+    [
+        # Nobody calls it yet, or somebody has a value.
+        ("return", 1),
+        ("go(1)", 1),
+        ("go(number)", 1),
+        ("go(second = 1)", 1),
+        # What every call leaves empty is empty wherever it goes.
+        ("pass()\n\tgo()", 0),
+        ("pass()\n\tgo(null)", 0),
+        ("pass()", 0),
+        ("pass()\n\tpass(1)", 1),
+        # Whoever holds the reference can call it with anything.
+        ("pass()\n\treturn PROC_REF(go)", 1),
+        ("pass()\n\tINVOKE_ASYNC(src, PROC_REF(go))", 0),
+        ("pass()\n\tINVOKE_ASYNC(src, PROC_REF(go), 1)", 1),
+    ],
+)
+def test_a_value_that_no_caller_has(tmp_path: Path, use: str, problems: int):
+    old = f"""/proc/hit(first, second)
+	return list(first, second)
+
+/obj/proc/go(second)
+	return
+
+/obj/proc/pass(value)
+	go(value)
+
+/obj/proc/use()
+	var/number = 1
+	{use}
+"""
+    report = _report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("\treturn\n\n/obj/proc/pass", "\thit(second)\n\n/obj/proc/pass")})
+    assert len(report.misfits) == problems
+
+
+def test_a_null_in_the_place_of_a_default_counts(tmp_path: Path):
+    old = """/proc/hit(first = 5, second)
+	return list(first, second)
+
+/obj/proc/go(second)
+	return
+
+/obj/proc/use()
+	go()
+"""
+    report = _report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("\treturn\n", "\thit(second)\n")})
+    assert len(report.misfits) == 1

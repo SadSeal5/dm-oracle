@@ -27,6 +27,7 @@ def _replaced(tmp_path: Path, old: str, new: str) -> list[tuple[str, int, int]]:
         # The later one does all of it too.
         ("/obj/walk/go()\n\tslow()\n", False),
         ("/obj/walk/go()\n\tif(TRUE)\n\t\tslow()\n\tfast()\n", False),
+        ("/obj/walk/go()\n\tsrc.slow()\n\tfast()\n", False),
     ],
 )
 def test_a_second_definition(tmp_path: Path, second: str, lost: bool):
