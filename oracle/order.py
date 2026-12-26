@@ -40,6 +40,8 @@ class Misread:
     file: str
     line: int
     problem: str
+    # The proc it overrides, whose parameters the callers go by.
+    base: str = ""
 
     def to_dict(self) -> dict:
         return {"path": self.path, "file": self.file, "line": self.line, "problem": self.problem}
@@ -64,7 +66,9 @@ class Order:
             code = self.checker._code_of(file) if ranges else None
             if code is None:
                 continue
-            for row, _name, passed, line, _last in self.checker.sites(file, code):
+            for row, _name, passed, line, last in self.checker.sites(file, code):
+                if not self.checker._is_touched(file, line, last):
+                    continue
                 callee = row["callee_path"]
                 if row["kind"] == "new":
                     callee = _constructor(self.conn, callee) or callee
@@ -87,9 +91,9 @@ class Order:
             ).fetchall()
             for row in rows:
                 if self.checker._is_touched(file, row["start_line"], row["end_line"]):
-                    problem = self._read_wrong(row["path"])
+                    problem, base = self._read_wrong(row["path"])
                     if problem:
-                        found.append(Misread(row["path"], file, row["start_line"], problem))
+                        found.append(Misread(row["path"], file, row["start_line"], problem, base))
         return found
 
     # Calls
@@ -285,12 +289,12 @@ class Order:
 
     # Overrides
 
-    def _read_wrong(self, path: str) -> str:
-        """What the override *path* reads that a call through a parent type means for something else."""
+    def _read_wrong(self, path: str) -> tuple[str, str]:
+        """What the override *path* reads that a call through a parent type means for something else, and that parent."""
         member = _split_member(path)
         own = _params(self.conn, path)
         if member is None or not own or member[1] in _CONSTRUCTORS:
-            return ""
+            return "", ""
         used = [position for position, name in enumerate(own) if self._is_used(path, name)]
         between: list[tuple[str, Params]] = []
         defined = self.checker._definitions(member[1])
@@ -329,8 +333,8 @@ class Order:
                     )
                 ]
                 if problems:
-                    return f"{'; '.join(problems)}; called at {file}:{line}"
-        return ""
+                    return f"{'; '.join(problems)}; called at {file}:{line}", above
+        return "", ""
 
     def _is_left_at(self, wrong: dict[int, str], own: Params, base: Params, path: str, params: Params) -> bool:
         """Whether *path*, an override in between, left the order of *base* in the same way already.

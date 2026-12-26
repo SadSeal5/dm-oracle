@@ -1,0 +1,80 @@
+name: dm-oracle
+description: Finds mistakes in BYOND/DM (SS13) code that compile without a warning.
+author: SadSeal5
+branding:
+  icon: search
+  color: purple
+
+inputs:
+  mode:
+    description: >-
+      "interaction" lists only mistakes between the changed code and the rest of the code.
+      "all" lists every mistake in the whole code, those of the change first.
+    default: interaction
+  fail:
+    description: Set to "true" to fail the job when the change has a likely mistake. Old code never fails it.
+    default: "false"
+  base:
+    description: >-
+      The branch, tag or commit to compare with. By default the target of the pull request or merge queue, or
+      what the branch was before the push.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # In a folder of its own, so it is not in the way of other steps. Only code is downloaded, no icons or maps.
+    - name: Download the code
+      uses: actions/checkout@v7
+      with:
+        path: .dm-oracle
+        fetch-depth: 2
+        sparse-checkout-cone-mode: false
+        sparse-checkout: |
+          *.[dD][mM]
+          *.[dD][mM][eE]
+    - uses: actions/setup-python@v7
+      with:
+        python-version: "3.12"
+    - name: Install dm-oracle
+      shell: bash
+      env:
+        SOURCE: ${{ github.action_path }}
+      run: pip install --quiet --disable-pip-version-check "$SOURCE"
+    - name: Check
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        FAIL: ${{ inputs.fail }}
+        BASE: ${{ inputs.base }}
+        EVENT: ${{ github.event_name }}
+        BEFORE: ${{ github.event.before || github.event.merge_group.base_sha }}
+      # Text from the pull request is only read from files and never becomes part of a command.
+      run: |
+        cd .dm-oracle
+        if [ -z "$BASE" ]; then
+          case "$EVENT" in
+            # GitHub checks out the merge of the pull request. Its first parent is the target branch.
+            pull_request) BASE=$(git rev-parse HEAD^1) ;;
+            push | merge_group) BASE=$BEFORE ;;
+            pull_request_target)
+              echo "::error::dm-oracle needs the event pull_request. With pull_request_target the changed code is not there."
+              exit 2 ;;
+          esac
+          # A push that creates a branch has no commit before it.
+          case "$BASE" in *[!0]*) ;; ?*) BASE=$(git rev-parse HEAD^1) ;; esac
+        fi
+        if [ -z "$BASE" ]; then
+          if [ "$MODE" != all ]; then
+            echo "::error::The event $EVENT brings no change to check. Set base, or use mode: all."
+            exit 2
+          fi
+          BASE=HEAD
+        fi
+        if ! git rev-parse --verify --quiet --end-of-options "$BASE^{commit}" > /dev/null; then
+          git fetch --quiet --depth=1 --filter=blob:none -- origin "$BASE"
+          BASE=$(git rev-parse FETCH_HEAD)
+        fi
+        options=(--mode "$MODE" --base "$BASE" --github)
+        if [ "$FAIL" = true ]; then options+=(--fail); fi
+        oracle -r . check "${options[@]}"

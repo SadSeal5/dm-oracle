@@ -25,7 +25,7 @@ import re
 import sqlite3
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import query, store
@@ -403,9 +403,9 @@ def git_diff(root: Path, base: str | None = "HEAD", staged: bool = False) -> str
         command.append("--cached")
     if base:
         _validate_git_ref(base)
-        command.extend(["--end-of-options", base, "--"])
-    else:
-        command.append("--")
+        command.extend(["--end-of-options", base])
+    # The rest is dropped later anyway, and a partial clone would download every changed icon for it.
+    command.extend(["--", "*.dm"])
     result = subprocess.run(
         command,
         capture_output=True,
@@ -981,6 +981,30 @@ def _all_misfits(checker: Checker, needs: Needs, order: Order) -> list[Misfit]:
             *order.misfits(),
         ],
         key=lambda item: (item.call.file, item.call.line, item.callee),
+    )
+
+
+def find_mistakes(
+    conn: sqlite3.Connection,
+    root: Path,
+    diffs: list[FileDiff],
+    old_sources: dict[str, str] | None = None,
+) -> CIReport:
+    """The mistakes in a diff, or left behind by it, without the walk that finds what it affects."""
+    removed = removed_symbols(conn, diffs, limit=REMOVED_LIMIT + 1, old_sources=old_sources)
+    removed_limit = Limit(limit=REMOVED_LIMIT)
+    removed_limit.add(min(len(removed), REMOVED_LIMIT), len(removed), exact=len(removed) <= REMOVED_LIMIT)
+    arguments = argument_checker(conn, root, diffs, old_sources)
+    needs, order = Needs(arguments), Order(arguments)
+    return CIReport(
+        diffs=diffs,
+        removed=removed[:REMOVED_LIMIT],
+        parameters=merge_changes(arguments.run(), needs.left_behind()),
+        misfits=_all_misfits(arguments, needs, order),
+        replaced=find_replaced(arguments),
+        misread=order.misread(),
+        slips=find_slips(arguments),
+        limits={"removed": removed_limit},
     )
 
 
@@ -1807,21 +1831,16 @@ def analyze_diff(
         old_sources = read_old_sources(root, diffs, base_rev)
 
     notes: list[str] = []
+    report = find_mistakes(conn, root, diffs, old_sources)
     limits = {
         "affected": Limit(limit=limit),
         "tests": Limit(limit=test_limit),
-        "removed": Limit(limit=REMOVED_LIMIT),
+        "removed": report.limits["removed"],
         "seeds": Limit(limit=MEMBER_LIMIT),
     }
 
     changed = changed_symbols(conn, diffs, include_vars=include_vars)
-    removed = removed_symbols(
-        conn, diffs, limit=REMOVED_LIMIT + 1, old_sources=old_sources
-    )
-    limits["removed"].add(
-        min(len(removed), REMOVED_LIMIT), len(removed), exact=len(removed) <= REMOVED_LIMIT
-    )
-    removed = removed[:REMOVED_LIMIT]
+    removed = report.removed
 
     unmapped = unmapped_changes(conn, root, diffs, set(stale), old_sources)
     users, user_vars = find_users(conn, root, unmapped, notes, limits["seeds"])
@@ -1915,20 +1934,12 @@ def analyze_diff(
                 f"{more}{symbol.callers_total:,} call sites"
             )
 
-    arguments = argument_checker(conn, root, diffs, old_sources)
-    needs, order = Needs(arguments), Order(arguments)
-    return CIReport(
+    return replace(
+        report,
         base_rev=base_rev,
         stale_files=stale,
-        diffs=diffs,
         changed=changed,
-        removed=removed,
         unmapped=unmapped,
-        parameters=merge_changes(arguments.run(), needs.left_behind()),
-        misfits=_all_misfits(arguments, needs, order),
-        replaced=find_replaced(arguments),
-        misread=order.misread(),
-        slips=find_slips(arguments),
         affected=shown,
         tests=tests,
         notes=notes,

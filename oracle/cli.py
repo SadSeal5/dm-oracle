@@ -877,8 +877,8 @@ def audit(
 ) -> None:
     """List the mistakes in the whole code that compile without a warning."""
     import json
-    from itertools import groupby
 
+    from .check import as_row
     from .findings import EXTRA, findings_of, grouped
     from .flow import never_run
     from .signatures import Checker
@@ -892,20 +892,16 @@ def audit(
         idle = never_run(Checker(conn, root, {}, {}), {(item.file, item.line) for item in found})
         found = [item for item in found if (item.file, item.line) not in idle]
     if as_json:
-        rows = [
-            {
-                "kind": item.kind,
-                "file": item.file,
-                "line": item.line,
-                "subject": item.subject,
-                "problem": item.problem,
-                "also_at": [f"{other.file}:{other.line}" for other in others],
-            }
-            for item, others in grouped(found)
-        ]
-        console.print_json(json.dumps(rows))
+        console.print_json(json.dumps([as_row(item, others) for item, others in grouped(found)]))
         return
     shown = grouped(found)
+    _print_findings(shown)
+    console.print(f"\n[bold]{len(shown):,}[/] finding(s). Read each one before changing code: some are harmless.")
+
+
+def _print_findings(shown: list) -> None:
+    from itertools import groupby
+
     for kind, items in groupby(shown, key=lambda entry: entry[0].kind):
         rows = list(items)
         console.print(f"\n[bold]{escape(kind)}[/] [dim]({len(rows):,})[/]")
@@ -919,7 +915,74 @@ def audit(
                     soft_wrap=True,
                     highlight=False,
                 )
-    console.print(f"\n[bold]{len(shown):,}[/] finding(s). Read each one before changing code: some are harmless.")
+
+
+@app.command()
+def check(
+    ctx: typer.Context,
+    mode: str = typer.Option(
+        "interaction",
+        "--mode",
+        help="'interaction': only mistakes between the changed code and the rest. "
+        "'all': every mistake in the whole code, those of the change first.",
+    ),
+    base: str = typer.Option(
+        "HEAD", "--base", help="What the change is compared with, such as origin/main. Default: the last commit."
+    ),
+    fail: bool = typer.Option(
+        False, "--fail", help="Exit with status 1 when the change has a likely mistake. Old code never counts."
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
+    github: bool = typer.Option(
+        False, "--github", help="For GitHub Actions: mark the lines in the pull request and write the run's summary."
+    ),
+) -> None:
+    """Index the code and list the mistakes that compile without a warning."""
+    import json
+    import os
+
+    from . import check as check_mod
+    from .github import annotations, summary
+
+    if mode not in check_mod.MODES:
+        console.print(f"[red]--mode is {' or '.join(check_mod.MODES)}, not {escape(mode)}[/]")
+        raise typer.Exit(2)
+    paths = _paths(ctx)
+    try:
+        checked = check_mod.run(paths, mode, base, quiet=as_json or github)
+    except store.SchemaMismatch as exc:
+        console.print(f"[red]{exc}[/] — rebuild it with [bold]oracle -r {paths.root} index --force[/]")
+        raise typer.Exit(2) from exc
+    except (OSError, RuntimeError, ValueError, sqlite3.OperationalError) as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(2) from exc
+
+    if as_json:
+        console.print_json(json.dumps(checked.to_dict()))
+    elif github:
+        server, repo, sha = (os.environ.get(f"GITHUB_{name}", "") for name in ("SERVER_URL", "REPOSITORY", "SHA"))
+        for line in annotations(checked):
+            print(line)
+        print(" ".join([f"dm-oracle: {checked.headline}. The summary of this run has the whole list.", *checked.notes]))
+        target = os.environ.get("GITHUB_STEP_SUMMARY")
+        if target:
+            with open(target, "a", encoding="utf-8") as file:
+                file.write(summary(checked, f"{server}/{repo}/blob/{sha}"))
+    else:
+        for title, shown in (
+            ("In this change, often harmless", checked.harmless),
+            ("Already in the code", checked.old),
+            ("Already in the code, often harmless", checked.old_harmless),
+        ):
+            if shown:
+                console.print(f"\n[bold underline]{title}[/] ({len(shown):,})")
+                _print_findings(shown)
+        _print_findings(checked.change)
+        console.print(f"\n[bold]{checked.headline}[/]")
+        for note in checked.notes:
+            console.print(escape(note), highlight=False)
+    if fail and checked.change:
+        raise typer.Exit(1)
 
 
 @app.command("eval")

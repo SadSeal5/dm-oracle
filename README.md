@@ -64,6 +64,48 @@ the machine.
 
 ---
 
+## Check your project's pull requests
+
+Any BYOND project on GitHub can have its pull requests checked for mistakes that
+compile without a warning. Add this file as `.github/workflows/dm-oracle.yml`:
+
+```yaml
+name: dm-oracle
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: SadSeal5/dm-oracle@main
+```
+
+It needs no token and no other step, and works for pull requests from forks. The
+findings are marked on the lines of the pull request, as far as GitHub shows them (it
+stops after a few), and the summary of the run lists them all. For a codebase the size of
+tgstation it takes about two minutes, with `mode: all` up to four. A pull request without `.dm` files
+takes a few seconds.
+
+| input | default | |
+|---|---|---|
+| `mode` | `interaction` | `interaction` lists only mistakes between the changed code and the rest of the code. `all` lists every mistake in the whole code, those of the pull request first. |
+| `fail` | `false` | `true` fails the job when the change has a likely mistake. Old code never fails it. |
+| `base` | | A branch, tag or commit to compare with instead of the target branch. |
+
+```yaml
+      - uses: SadSeal5/dm-oracle@main
+        with:
+          mode: all
+```
+
+To look through the whole code now and then, without a pull request, use `mode: all` in a
+workflow with `on: workflow_dispatch`. About a quarter of the findings are harmless (see
+[`audit`](#audit)), so read a finding before changing code for it. The same check runs on your own
+computer with [`oracle check`](#check).
+
+---
+
 ## What it indexes
 
 For a 1.25M-line SS13 fork:
@@ -306,6 +348,34 @@ changed, 3,079 only upstream, 1,070 only here, 16 renamed, in about 2 s. The
 renames are real refactors — a light overlay component becoming a datum, a
 keybinding datum renamed, a tongue organ moved under `/fish/`.
 
+### `check`
+
+Indexes the code and lists the mistakes that compile without a warning. This is what the
+GitHub Action [above](#check-your-projects-pull-requests) runs.
+
+```bash
+oracle -r <repo> check                     # what you changed since the last commit
+oracle -r <repo> check --base origin/main  # what your branch changed
+oracle -r <repo> check --mode all          # the whole code
+oracle -r <repo> check --fail --json
+```
+
+The default mode, `interaction`, is about where a change meets the rest of the code:
+
+* an old call or override that still fits the parameters a proc had before the change;
+* an old call of a proc that the change removed;
+* a new call that leaves out an argument an old proc needs, gives it to the wrong
+  parameter, or passes one too many;
+* a new override with its parameters in another order than its old parent;
+* a new definition that takes the place of an old one in the same file, or is replaced by it.
+
+A mistake that the new code makes all by itself is only counted, such as a new proc that
+calls another new one wrongly, or a line like `x = x`. `--mode all` lists those too, and
+then every mistake that was in the code before. [`ci`](#ci) and [`audit`](#audit) describe each check.
+
+New files count before they are added to git. What the base branch got since your branch
+left it does not. `--fail` exits 1 for a likely mistake of the change, and never for old code.
+
 ### `ci`
 
 Change impact for CI: given a diff, list the symbols that changed, everything
@@ -470,7 +540,7 @@ plausible but wrong report, so `ci` now checks the SHA-1 of every changed file
 against the index and prints a warning (and `stale_files` in `--json`) when the
 index predates the change.
 
-In GitHub Actions:
+In GitHub Actions, when you want the impact report and not only the mistakes:
 
 ```yaml
 - uses: actions/checkout@v4
@@ -680,7 +750,9 @@ oracle/
   replaced.py    procs that never run because their file defines them again, for `ci`
   slips.py       lines that cannot do what they say, such as `x = x`, for `ci`
   flow.py        whether a value or a line can matter at all, for `order.py` and `audit`
-  findings.py    the mistakes of a `ci` report as one list, for `audit` and `pr_watch`
+  findings.py    the mistakes of a `ci` report as one list, for `audit`, `check` and `pr_watch`
+  check.py       the two modes of `oracle check` and of the GitHub Action (`action.yml`)
+  github.py      findings as Markdown and as marks on the lines of a pull request
   pr_watch.py    `ci` over another repository's open pull requests, reported in an issue
   signal_info.py one signal: definition, senders, handlers
   ci.py          diff → changed symbols → impact → test suggestions

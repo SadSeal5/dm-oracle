@@ -27,3 +27,14 @@ jobs:
         run: ruff check oracle tests
       - name: Test
         run: python -m pytest -q
+
+  # The action other projects use, run the way they run it. There is no game code here to complain about.
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+      - uses: ./
+        with:
+          mode: all
+          fail: "true"
