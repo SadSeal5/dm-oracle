@@ -105,6 +105,32 @@ def _member_procs(
     return paths[:limit], len(paths)
 
 
+def _callers(
+    conn: sqlite3.Connection, chunk: list[str], include_synthetic: bool
+) -> tuple[dict[str, set[str]], list[sqlite3.Row]]:
+    """The calls that can reach a proc in *chunk*, and which of them each callee stands for."""
+    # A call written against a base proc can dispatch to an override in
+    # the frontier, so also query the base paths, and map each back to
+    # every frontier symbol it stands for.
+    stands_for: dict[str, set[str]] = {}
+    for item in chunk:
+        stands_for.setdefault(item, set()).add(item)
+        for base in query.dispatch_base_paths(conn, item):
+            stands_for.setdefault(base, set()).add(item)
+    targets = list(stands_for)
+    placeholders = ",".join("?" for _ in targets)
+    rows = conn.execute(
+        f"""
+        SELECT DISTINCT cs.path AS caller, c.callee_path AS callee
+        FROM calls c JOIN symbols cs ON cs.id = c.caller_symbol_id
+        WHERE c.callee_path IN ({placeholders}){"" if include_synthetic else " AND c.synthetic = 0"}
+        ORDER BY cs.path, c.callee_path
+        """,
+        targets,
+    ).fetchall()
+    return stands_for, rows
+
+
 def expand(
     conn: sqlite3.Connection,
     seeds: list[query.SymbolHit],
@@ -196,7 +222,6 @@ def expand(
     seen = set(roots)
     affected: dict[str, Affected] = {}
     frontier = set(roots)
-    synthetic_clause = "" if include_synthetic else " AND c.synthetic = 0"
 
     for depth in range(1, max_depth + 1):
         if not (frontier or (users and depth == 1)) or len(affected) >= limit:
@@ -207,26 +232,7 @@ def expand(
         for start in range(0, len(items), 400):
             if len(affected) >= limit:
                 break
-            chunk = items[start : start + 400]
-            # A call written against a base proc can dispatch to an override in
-            # the frontier, so also query the base paths, and map each back to
-            # every frontier symbol it stands for.
-            stands_for: dict[str, set[str]] = {}
-            for item in chunk:
-                stands_for.setdefault(item, set()).add(item)
-                for base in query.dispatch_base_paths(conn, item):
-                    stands_for.setdefault(base, set()).add(item)
-            targets = list(stands_for)
-            placeholders = ",".join("?" for _ in targets)
-            rows = conn.execute(
-                f"""
-                SELECT DISTINCT cs.path AS caller, c.callee_path AS callee
-                FROM calls c JOIN symbols cs ON cs.id = c.caller_symbol_id
-                WHERE c.callee_path IN ({placeholders}){synthetic_clause}
-                ORDER BY cs.path, c.callee_path
-                """,
-                targets,
-            ).fetchall()
+            stands_for, rows = _callers(conn, items[start : start + 400], include_synthetic)
             for row in rows:
                 caller = row["caller"]
                 if not caller:

@@ -30,7 +30,7 @@ from .impact import MEMBER_LIMIT, expand, find_users, removed_impact
 from .mistakes import REMOVED_LIMIT, find_mistakes
 from .readers import LazyResolver, var_seed_procs
 from .removed import materialized, removed_symbols
-from .report import Affected, CIReport, Limit, Unmapped
+from .report import Affected, CIReport, Limit, RemovedSymbol, Unmapped
 from .suggest import suggest_tests
 
 __all__ = [
@@ -53,6 +53,36 @@ def _cut_affected(affected: dict[str, Affected], limit: int) -> dict[str, Affect
         key=lambda item: (item[1].depth, item[1].symbol.path if item[1].symbol else item[0]),
     )
     return dict(ordered[: max(limit, 0)])
+
+
+def _limit_notes(limits: dict[str, Limit], removed: list[RemovedSymbol]) -> list[str]:
+    """One sentence for each list that a limit cut."""
+    notes = []
+    for name, item in limits.items():
+        if not item.truncated:
+            continue
+        total = f"{item.total:,}" if item.total_exact else f"at least {item.total:,}"
+        if name == "affected":
+            notes.append(
+                f"affected downstream: showing {item.shown:,} of {total} "
+                "(raise --limit to see more)"
+            )
+        elif name == "tests":
+            notes.append(f"suggested tests: showing {item.shown:,} of {total}")
+        elif name == "removed":
+            notes.append(
+                f"removed symbols: showing {item.shown:,} of {total} "
+                f"(limit {REMOVED_LIMIT:,})"
+            )
+        # Seed cuts are noted per type by `expand`.
+    for symbol in removed:
+        if symbol.callers_total > len(symbol.callers) or not symbol.callers_total_exact:
+            more = "" if symbol.callers_total_exact else "at least "
+            notes.append(
+                f"{symbol.path}: showing {len(symbol.callers):,} of "
+                f"{more}{symbol.callers_total:,} call sites"
+            )
+    return notes
 
 
 def analyze_diff(
@@ -164,31 +194,7 @@ def analyze_diff(
     shown = _cut_affected(affected, limit)
     limits["affected"].add(len(shown), len(affected), exact=affected_exact)
 
-    for name, item in limits.items():
-        if not item.truncated:
-            continue
-        total = f"{item.total:,}" if item.total_exact else f"at least {item.total:,}"
-        if name == "affected":
-            notes.append(
-                f"affected downstream: showing {item.shown:,} of {total} "
-                "(raise --limit to see more)"
-            )
-        elif name == "tests":
-            notes.append(f"suggested tests: showing {item.shown:,} of {total}")
-        elif name == "removed":
-            notes.append(
-                f"removed symbols: showing {item.shown:,} of {total} "
-                f"(limit {REMOVED_LIMIT:,})"
-            )
-        # Seed cuts are noted per type by `expand`.
-    for symbol in removed:
-        if symbol.callers_total > len(symbol.callers) or not symbol.callers_total_exact:
-            more = "" if symbol.callers_total_exact else "at least "
-            notes.append(
-                f"{symbol.path}: showing {len(symbol.callers):,} of "
-                f"{more}{symbol.callers_total:,} call sites"
-            )
-
+    notes += _limit_notes(limits, removed)
     return replace(
         report,
         base_rev=base_rev,

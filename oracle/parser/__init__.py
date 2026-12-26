@@ -27,7 +27,7 @@ from .calls import ALL_CAPS_WORD_RE, PARAM_SIGNAL_RE, TRAIT_SIGNALS, collect_cal
 from .model import IMPLICIT_TYPE_FLAG, MACRO_BODY_FLAG, MACRO_BODY_PREFIX, ParsedFile, ParsedSymbol
 from .nodes import VAR_MODIFIERS, named_children
 from .source import VAR_ACCESS_MACRO, blank_block_comments, scan_defines, shorten_deep_headers
-from .symbols import walk
+from .symbols import SymbolWalker
 
 __all__ = [
     "ALL_CAPS_WORD_RE", "IMPLICIT_TYPE_FLAG", "MACRO_BODY_FLAG", "MACRO_BODY_PREFIX", "PARAM_SIGNAL_RE", "ParsedFile",
@@ -89,9 +89,7 @@ def parse_source(
         top_level = [child for root in roots for child in named_children(root)]
         if len(roots) > 1:
             top_level.sort(key=lambda child: child.start_byte)
-        walk(
-            roots[0], source, None, parsed, proc_paths, lines, children_override=top_level
-        )
+        SymbolWalker(source, lines, parsed, proc_paths).walk(top_level)
         # `#define` is line-oriented and the grammar drops some of them, so the
         # text scan is the authoritative source.
         parsed.defines = scan_defines(text)

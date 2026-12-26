@@ -18,7 +18,7 @@ read [RISKS.md](RISKS.md).
 - **Evidence:** a plain index of the tgstation checkout (7,531 files) finished
   with 0 files failed. Known grammar gaps are handled in code:
   `#define` is scanned from the text because the grammar drops some (see
-  `_scan_defines` in `parser.py`).
+  `scan_defines` in `parser/source.py`).
 - **Reverse if:** the grammar stops tracking DM syntax changes upstream, or a
   build needs the compiler's exact define handling.
 

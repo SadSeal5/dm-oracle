@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 
 from .. import query, store
+from ..arguments import split_member
 from .readers import LazyResolver
 from .removed import calls_of_removed, escape_like, owner_of
 from .report import TestSuggestion
@@ -45,30 +46,127 @@ def _created_targets(seed_paths: set[str]) -> dict[str, str]:
     return targets
 
 
-def _tests_creating(
-    conn: sqlite3.Connection,
-    ancestors,
-    targets: dict[str, str],
-    escaped_prefix: str,
-) -> list[tuple[str, str, str]]:
-    """(test proc, created type, changed proc) for test procs that create a subtype of a target."""
-    rows = conn.execute(
-        """
-        SELECT s.path, symbols_fts.body AS body
-        FROM symbols s JOIN symbols_fts ON symbols_fts.rowid = s.id
-        WHERE s.kind IN ('proc', 'verb') AND s.path LIKE ? ESCAPE '\\'
-        """,
-        (f"{escaped_prefix}%",),
-    ).fetchall()
-    found: list[tuple[str, str, str]] = []
-    for row in rows:
-        for literal in sorted(set(_CREATED_LITERAL.findall(row["body"] or ""))):
-            literal = literal.rstrip("/")
-            target = next((t for t in ancestors(literal) if t in targets), None)
-            if target is not None:
-                found.append((row["path"], literal, targets[target]))
-                break
-    return found
+class _Tests:
+    """The tests found so far, each with the closest way it reaches the change."""
+
+    def __init__(
+        self, conn: sqlite3.Connection, test_prefix: str, resolver: LazyResolver, changed_paths: set[str] | None
+    ) -> None:
+        self.conn = conn
+        self.prefix = test_prefix
+        self.like = f"{escape_like(test_prefix)}%"
+        self.resolver = resolver
+        self.changed_paths = changed_paths
+        # test datum -> (rank, reason)
+        self.best: dict[str, tuple[tuple[int, int, int], str]] = {}
+        self._parents = store.parent_map(conn)
+        self._ancestors: dict[str, list[str]] = {}
+
+    def add(self, path: str, rank: tuple[int, int, int], reason: str) -> None:
+        test_path = _test_datum(path)
+        current = self.best.get(test_path)
+        if current is None or rank < current[0]:
+            self.best[test_path] = (rank, reason)
+
+    def _is_changed(self, path: str) -> bool:
+        return self.changed_paths is None or path in self.changed_paths
+
+    def _seed_word(self, path: str) -> str:
+        return f"changed {path}" if self._is_changed(path) else f"{path}, which reads a changed var"
+
+    def ancestors(self, type_path: str) -> list[str]:
+        """*type_path* and its ancestors, nearest first."""
+        if type_path not in self._ancestors:
+            self._ancestors[type_path] = store.walk_ancestors(type_path, self._parents)
+        return self._ancestors[type_path]
+
+    def _may_dispatch(self, raw: str, caller: str, line: int, target: str) -> bool:
+        if "." not in raw:
+            return True
+        receiver_type = self.resolver.get().infer_receiver(raw.rsplit(".", 1)[0], caller, line)
+        if not receiver_type:
+            return True
+        owner = owner_of(target)
+        return receiver_type in self.ancestors(owner) or owner in self.ancestors(receiver_type)
+
+    def add_seeds(self, seeds: set[str]) -> None:
+        """Tests that the diff itself changed, or that read a changed var."""
+        for path in sorted(seeds):
+            if path.startswith(self.prefix) and "/proc/" in path:
+                self.add(path, (0, 0, 0), "is changed by this diff" if self._is_changed(path) else "reads a changed var")
+
+    def add_callers(self, depths: dict[str, int]) -> None:
+        """Tests that call a proc in *depths*, which has the distance of each from the change."""
+        # Targets by proc name, for the calls that name a base proc: a call of
+        # `/obj/item/proc/attack_self` may dispatch to any target override on a
+        # subtype of `/obj/item` (what `query.dispatch_base_paths` finds, turned
+        # around so the few test calls are walked instead of every target).
+        by_name: dict[str, list[tuple[int, str, str]]] = {}
+        for path, depth in depths.items():
+            member = split_member(path)
+            if member:
+                by_name.setdefault(member[1].lower(), []).append((depth, path, member[0]))
+        for row in self.conn.execute(
+            """
+            SELECT cs.path AS path, c.callee_path AS callee, c.callee_raw AS raw, c.line AS line
+            FROM calls c JOIN symbols cs ON cs.id = c.caller_symbol_id
+            WHERE c.callee_path IS NOT NULL AND cs.path LIKE ? ESCAPE '\\'
+            ORDER BY c.id
+            """,
+            (self.like,),
+        ).fetchall():
+            callee = row["callee"]
+            options: list[tuple[int, int, str]] = []
+            if callee in depths:
+                options.append((depths[callee], 0, callee))
+            base = split_member(callee)
+            # A global proc is not inherited by any type.
+            if base and base[0] != "/":
+                for depth, target, owner in by_name.get(base[1].lower(), ()):
+                    if target != callee and base[0] in self.ancestors(owner)[1:]:
+                        options.append((depth, 1, target))
+            for depth, dispatch, target in sorted(options):
+                if not dispatch or self._may_dispatch(row["raw"], row["path"], row["line"], target):
+                    what = f"calls affected {target} (depth {depth})" if depth else f"calls {self._seed_word(target)}"
+                    self.add(row["path"], (depth, dispatch, 0), f"{what} via {callee}" if dispatch else what)
+                    break
+
+    def add_creators(self, targets: dict[str, str]) -> None:
+        """Tests that create a subtype of one of the types *targets*, whose changed constructor it names."""
+        for row in self.conn.execute(
+            """
+            SELECT s.path, symbols_fts.body AS body
+            FROM symbols s JOIN symbols_fts ON symbols_fts.rowid = s.id
+            WHERE s.kind IN ('proc', 'verb') AND s.path LIKE ? ESCAPE '\\'
+            """,
+            (self.like,),
+        ).fetchall() if targets else ():
+            for literal in sorted(set(_CREATED_LITERAL.findall(row["body"] or ""))):
+                literal = literal.rstrip("/")
+                target = next((t for t in self.ancestors(literal) if t in targets), None)
+                if target is not None:
+                    self.add(
+                        row["path"], (0, 2, 0), f"creates {literal}, which runs {self._seed_word(targets[target])}"
+                    )
+                    break
+
+    def add_broken(self, removed_paths: set[str]) -> None:
+        """Tests that call something the diff removed."""
+        for removed in sorted(removed_paths):
+            rows, _complete = calls_of_removed(self.conn, removed, self.prefix)
+            for row in rows:
+                self.add(row["caller_path"], (0, 0, 0), f"calls {removed}, which this diff removes")
+
+    def add_mentions(self, changed_files: list[str]) -> None:
+        """Tests whose text has the name of a changed file."""
+        for file_path in changed_files:
+            stem = Path(file_path).stem
+            if len(stem) < 4:
+                continue
+            # FTS splits on underscores, so search the words rather than the stem.
+            for hit, _snippet in query.search_text(self.conn, stem.replace("_", " "), limit=30):
+                if hit.path.startswith(self.prefix):
+                    self.add(hit.path, (1 << 30, 0, 0), f"mentions {stem}")
 
 
 def suggest_tests(
@@ -108,137 +206,20 @@ def suggest_tests(
     *removed_paths* are symbols the diff deleted. Their call edges are already
     unresolved, so they are matched by raw name instead of by resolved path.
     """
-    # test datum -> (rank, reason)
-    best: dict[str, tuple[tuple[int, int, int], str]] = {}
-
-    def add(path: str, rank: tuple[int, int, int], reason: str) -> None:
-        test_path = _test_datum(path)
-        current = best.get(test_path)
-        if current is None or rank < current[0]:
-            best[test_path] = (rank, reason)
-
+    seeds = seed_paths or set()
     # A seed type is not matched by call: its var change already seeded the
     # procs that read it, and a header-only edit has nothing for a test to run.
-    depths: dict[str, int] = {
-        path: 0 for path in seed_paths or () if "/proc/" in path or "/verb/" in path
-    }
-    if isinstance(affected_paths, dict):
-        for path, depth in affected_paths.items():
-            depths.setdefault(path, depth)
-    else:
-        for path in affected_paths:
-            depths.setdefault(path, 1)
+    depths = {path: 0 for path in seeds if split_member(path)}
+    if not isinstance(affected_paths, dict):
+        affected_paths = dict.fromkeys(affected_paths, 1)
+    for path, depth in affected_paths.items():
+        depths.setdefault(path, depth)
 
-    lazy = resolver or LazyResolver(conn)
-    parents = store.parent_map(conn)
-    ancestor_cache: dict[str, list[str]] = {}
-
-    def ancestors(type_path: str) -> list[str]:
-        """*type_path* and its ancestors, nearest first."""
-        if type_path not in ancestor_cache:
-            ancestor_cache[type_path] = store.walk_ancestors(type_path, parents)
-        return ancestor_cache[type_path]
-
-    def may_dispatch(raw: str, caller: str, line: int, target: str) -> bool:
-        if "." not in raw:
-            return True
-        receiver_type = lazy.get().infer_receiver(raw.rsplit(".", 1)[0], caller, line)
-        if not receiver_type:
-            return True
-        owner = owner_of(target)
-        return receiver_type in ancestors(owner) or owner in ancestors(receiver_type)
-
-    # Targets by proc name, for the calls that name a base proc: a call of
-    # `/obj/item/proc/attack_self` may dispatch to any target override on a
-    # subtype of `/obj/item` (what `query.dispatch_base_paths` finds, turned
-    # around so the few test calls are walked instead of every target).
-    by_name: dict[str, list[tuple[int, str, str]]] = {}
-    for path, depth in depths.items():
-        for marker in ("/proc/", "/verb/"):
-            if marker in path:
-                owner, name = path.rsplit(marker, 1)
-                by_name.setdefault(name.lower(), []).append((depth, path, owner or "/"))
-                break
-
-    def seed_word(path: str) -> str:
-        if changed_paths is None or path in changed_paths:
-            return f"changed {path}"
-        return f"{path}, which reads a changed var"
-
-    for path in sorted(seed_paths or ()):
-        if path.startswith(test_prefix) and "/proc/" in path:
-            if changed_paths is None or path in changed_paths:
-                add(path, (0, 0, 0), "is changed by this diff")
-            else:
-                add(path, (0, 0, 0), "reads a changed var")
-
-    escaped_prefix = escape_like(test_prefix)
-    rows = conn.execute(
-        """
-        SELECT cs.path AS path, c.callee_path AS callee, c.callee_raw AS raw, c.line AS line
-        FROM calls c JOIN symbols cs ON cs.id = c.caller_symbol_id
-        WHERE c.callee_path IS NOT NULL AND cs.path LIKE ? ESCAPE '\\'
-        ORDER BY c.id
-        """,
-        (f"{escaped_prefix}%",),
-    ).fetchall()
-    for row in rows:
-        callee = row["callee"]
-        options: list[tuple[int, int, str]] = []
-        if callee in depths:
-            options.append((depths[callee], 0, callee))
-        for marker in ("/proc/", "/verb/"):
-            if marker in callee:
-                base_owner, name = callee.rsplit(marker, 1)
-                if not base_owner:
-                    break  # a global proc is not inherited by any type
-                for depth, target, owner in by_name.get(name.lower(), ()):
-                    if target != callee and base_owner in ancestors(owner)[1:]:
-                        options.append((depth, 1, target))
-                break
-        options.sort()
-        reached = next(
-            (
-                option
-                for option in options
-                if not option[1] or may_dispatch(row["raw"], row["path"], row["line"], option[2])
-            ),
-            None,
-        )
-        if reached is None:
-            continue
-        depth, dispatch, target = reached
-        if depth == 0:
-            what = f"calls {seed_word(target)}"
-        else:
-            what = f"calls affected {target} (depth {depth})"
-        if dispatch:
-            what += f" via {callee}"
-        add(row["path"], (depth, dispatch, 0), what)
-
-    created = _created_targets(seed_paths or set())
-    if created:
-        for path, literal, proc in _tests_creating(conn, ancestors, created, escaped_prefix):
-            add(path, (0, 2, 0), f"creates {literal}, which runs {seed_word(proc)}")
-
-    removed_rank = (0, 0, 0)
-    for removed in sorted(removed_paths or ()):
-        rows, _complete = calls_of_removed(conn, removed, test_prefix)
-        for row in rows:
-            add(row["caller_path"], removed_rank, f"calls {removed}, which this diff removes")
-
-    mention_rank = (1 << 30, 0, 0)
-    for file_path in changed_files:
-        stem = Path(file_path).stem
-        if len(stem) < 4:
-            continue
-        # FTS splits on underscores, so search the words rather than the stem.
-        for hit, _snippet in query.search_text(conn, stem.replace("_", " "), limit=30):
-            if not hit.path.startswith(test_prefix):
-                continue
-            add(hit.path, mention_rank, f"mentions {stem}")
-
-    ordered = sorted(best.items(), key=lambda item: (item[1][0], item[0]))
-    return [
-        TestSuggestion(path=path, reason=reason) for path, (_rank, reason) in ordered[:limit]
-    ]
+    tests = _Tests(conn, test_prefix, resolver or LazyResolver(conn), changed_paths)
+    tests.add_seeds(seeds)
+    tests.add_callers(depths)
+    tests.add_creators(_created_targets(seeds))
+    tests.add_broken(removed_paths or set())
+    tests.add_mentions(changed_files)
+    ordered = sorted(tests.best.items(), key=lambda item: (item[1][0], item[0]))
+    return [TestSuggestion(path=path, reason=reason) for path, (_rank, reason) in ordered[:limit]]

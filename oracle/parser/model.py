@@ -12,7 +12,7 @@ VERB_SEGMENT = "verb"
 
 # The body of a top-level macro call (`ADMIN_VERB(...)` and its indented
 # lines) is indexed as a provisional proc under this prefix and flag until the
-# resolver knows which proc the macro declares (see `record_macro_body`).
+# resolver knows which proc the macro declares (see `SymbolWalker` in `symbols.py`).
 MACRO_BODY_PREFIX = "/__macro__/"
 MACRO_BODY_FLAG = "macro"
 
