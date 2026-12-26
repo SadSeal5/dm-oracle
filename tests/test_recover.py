@@ -11,9 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from helpers import build_index
 from oracle import ci, recover, store
-from oracle.config import RepoPaths
-from oracle.indexer import run_index
 from oracle.parser import ParsedFile, parse_source
 
 NEXT = "\n/datum/thing/proc/next_one(mob/user)\n\tafter(user)\n\treturn TRUE\n"
@@ -193,9 +192,7 @@ def test_a_file_full_of_damage_stays_affordable() -> None:
 
 def test_ci_sees_an_edit_behind_the_damage(tmp_path: Path) -> None:
     text = "/datum/thing/proc/hard_one(power)\n" + HARD["multi-line define"] + "\tlast(power)\n" + NEXT
-    (tmp_path / "a.dm").write_text(text)
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
+    paths = build_index(tmp_path, {"a.dm": text})
 
     line = text.split("\n").index("\treturn TRUE") + 1
     diff = ci.parse_unified_diff(

@@ -1,3 +1,5 @@
+"""`oracle ci`: reading a diff, finding the changed symbols and following their callers."""
+
 from __future__ import annotations
 
 import hashlib
@@ -497,3 +499,99 @@ def test_stale_files_reports_a_deleted_file_still_in_the_index(
     assert ci.stale_files(conn, tmp_path, _diff_for("code/gone.dm", deleted=True)) == [
         "code/gone.dm"
     ]
+
+
+def test_changed_symbols_suppresses_enclosing_type_when_hunk_hits_child(
+    conn: sqlite3.Connection,
+) -> None:
+    fid = store.insert_file(conn, "code/item.dm", 40, "sha", 0.0)
+    add_symbol(conn, fid, "type", "/obj/item", start_line=1, end_line=35)
+    add_symbol(conn, fid, "var", "/obj/item/var/force", parent="/obj/item", start_line=2, end_line=2)
+    add_symbol(conn, fid, "proc", "/obj/item/proc/hit", parent="/obj/item", start_line=10, end_line=20)
+    add_symbol(conn, fid, "verb", "/obj/item/verb/inspect", parent="/obj/item", start_line=25, end_line=30)
+    conn.commit()
+
+    # Hunk inside /obj/item/proc/hit only -> /obj/item must NOT be added.
+    patch_proc = (
+        "diff --git a/code/item.dm b/code/item.dm\n"
+        "--- a/code/item.dm\n"
+        "+++ b/code/item.dm\n"
+        "@@ -12,1 +12,1 @@\n"
+        "-old\n+new\n"
+    )
+    assert [h.path for h in ci.changed_symbols(conn, ci.parse_unified_diff(patch_proc))] == [
+        "/obj/item/proc/hit"
+    ]
+
+    # Hunk inside /obj/item/verb/inspect only -> /obj/item must NOT be added.
+    patch_verb = (
+        "diff --git a/code/item.dm b/code/item.dm\n"
+        "--- a/code/item.dm\n"
+        "+++ b/code/item.dm\n"
+        "@@ -26,1 +26,1 @@\n"
+        "-old\n+new\n"
+    )
+    assert [h.path for h in ci.changed_symbols(conn, ci.parse_unified_diff(patch_verb))] == [
+        "/obj/item/verb/inspect"
+    ]
+
+    # Hunk on var/force: with include_vars=True -> var only; with include_vars=False -> /obj/item.
+    patch_var = (
+        "diff --git a/code/item.dm b/code/item.dm\n"
+        "--- a/code/item.dm\n"
+        "+++ b/code/item.dm\n"
+        "@@ -2,1 +2,1 @@\n"
+        "-old\n+new\n"
+    )
+    assert [
+        h.path for h in ci.changed_symbols(conn, ci.parse_unified_diff(patch_var), include_vars=True)
+    ] == ["/obj/item/var/force"]
+    assert [
+        h.path for h in ci.changed_symbols(conn, ci.parse_unified_diff(patch_var), include_vars=False)
+    ] == ["/obj/item"]
+
+
+def test_ci_expand_include_synthetic_and_chunk_limit_break(conn: sqlite3.Connection) -> None:
+    fid = store.insert_file(conn, "code/ci.dm", 1000, "sha", 0.0)
+    _seed_id = add_symbol(conn, fid, "proc", "/proc/seed")
+    real_caller = add_symbol(conn, fid, "proc", "/proc/real_caller")
+    syn_caller = add_symbol(conn, fid, "proc", "/proc/syn_caller")
+    store.insert_calls(
+        conn,
+        [
+            store.CallRow(real_caller, fid, "seed", "/proc/seed", "global", "call", 1, 1, synthetic=0),
+            store.CallRow(syn_caller, fid, "SIG", "/proc/seed", "signal", "signal", 2, 1, synthetic=1),
+        ],
+    )
+    conn.commit()
+
+    seed_hit = query.get_symbol(conn, "/proc/seed")[0]
+    with_syn = ci.expand(conn, [seed_hit], max_depth=1, include_synthetic=True)
+    without_syn = ci.expand(conn, [seed_hit], max_depth=1, include_synthetic=False)
+    assert set(with_syn) == {"/proc/real_caller", "/proc/syn_caller"}
+    assert set(without_syn) == {"/proc/real_caller"}
+
+    # Outer chunk loop must stop once limit is reached across >400 frontier items.
+    type_id = add_symbol(conn, fid, "type", "/obj/many")
+    assert type_id > 0
+    big_seeds: list[query.SymbolHit] = []
+    for idx in range(450):
+        _mid = add_symbol(conn, fid, "proc", f"/obj/many/proc/m_{idx}", parent="/obj/many")
+        top = add_symbol(conn, fid, "proc", f"/proc/top_{idx}")
+        store.insert_calls(
+            conn,
+            [store.CallRow(top, fid, f"m_{idx}", f"/obj/many/proc/m_{idx}", "global", "call", idx + 1, 1)],
+        )
+        big_seeds.append(query.get_symbol(conn, f"/obj/many/proc/m_{idx}")[0])
+    conn.commit()
+
+    executed_sql: list[str] = []
+    conn.set_trace_callback(executed_sql.append)
+    try:
+        limited = ci.expand(conn, big_seeds, max_depth=1, limit=5)
+    finally:
+        conn.set_trace_callback(None)
+
+    assert len(limited) == 5
+    expand_queries = [sql for sql in executed_sql if "FROM calls c JOIN symbols cs" in sql]
+    assert len(expand_queries) == 1

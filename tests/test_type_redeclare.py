@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from helpers import build_index
 from oracle import store
 from oracle.config import RepoPaths
 from oracle.indexer import ensure_fresh, run_index
@@ -19,12 +20,7 @@ UNRELATED = "/mob/proc/unrelated()\n\treturn 1\n"
 
 
 def _repo(tmp_path: Path) -> RepoPaths:
-    (tmp_path / "a.dm").write_text(WINNER, encoding="utf-8")
-    (tmp_path / "b.dm").write_text(OTHER, encoding="utf-8")
-    (tmp_path / "c.dm").write_text(UNRELATED, encoding="utf-8")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
-    return paths
+    return build_index(tmp_path, {"a.dm": WINNER, "b.dm": OTHER, "c.dm": UNRELATED})
 
 
 def _type_files(paths: RepoPaths, type_path: str) -> list[str]:

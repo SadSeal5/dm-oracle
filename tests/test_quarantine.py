@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from helpers import build_index, write
 from oracle import indexer, store
 from oracle.cli import app
 from oracle.config import RepoPaths
@@ -32,10 +33,6 @@ def broken_parser(monkeypatch: pytest.MonkeyPatch):
     return fake
 
 
-def _write(root: Path, name: str, text: str) -> None:
-    (root / name).write_text(text, encoding="utf-8")
-
-
 def _file_row(paths: RepoPaths, rel: str) -> tuple:
     conn = store.connect(paths.db_path)
     try:
@@ -58,8 +55,8 @@ def _symbol_count(paths: RepoPaths, rel: str) -> int:
 
 
 def test_failed_parse_is_not_recorded_as_indexed(tmp_path: Path, broken_parser) -> None:
-    _write(tmp_path, "good.dm", "/obj/thing/proc/act()\n\treturn 1\n")
-    _write(tmp_path, "bad.dm", "/obj/other/proc/hurt()\n\treturn 2\n# BROKEN\n")
+    write(tmp_path, "good.dm", "/obj/thing/proc/act()\n\treturn 1\n")
+    write(tmp_path, "bad.dm", "/obj/other/proc/hurt()\n\treturn 2\n# BROKEN\n")
     paths = RepoPaths.discover(tmp_path)
 
     report = run_index(paths, quiet=True)
@@ -74,9 +71,7 @@ def test_failed_parse_is_not_recorded_as_indexed(tmp_path: Path, broken_parser) 
 
 
 def test_failed_file_is_retried_on_next_run(tmp_path: Path, broken_parser) -> None:
-    _write(tmp_path, "bad.dm", "/obj/other/proc/hurt()\n\treturn 2\n# BROKEN\n")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
+    paths = build_index(tmp_path, {"bad.dm": "/obj/other/proc/hurt()\n\treturn 2\n# BROKEN\n"})
 
     # Unchanged file, same mtime and size: the fast path must not skip it.
     second = run_index(paths, quiet=True)
@@ -85,11 +80,9 @@ def test_failed_file_is_retried_on_next_run(tmp_path: Path, broken_parser) -> No
 
 
 def test_fixed_file_is_indexed_after_repair(tmp_path: Path, broken_parser) -> None:
-    _write(tmp_path, "bad.dm", "/obj/other/proc/hurt()\n\treturn 2\n# BROKEN\n")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
+    paths = build_index(tmp_path, {"bad.dm": "/obj/other/proc/hurt()\n\treturn 2\n# BROKEN\n"})
 
-    _write(tmp_path, "bad.dm", "/obj/other/proc/hurt()\n\treturn 2\n")
+    write(tmp_path, "bad.dm", "/obj/other/proc/hurt()\n\treturn 2\n")
     report = run_index(paths, quiet=True)
 
     assert report.files_failed == 0
@@ -99,19 +92,17 @@ def test_fixed_file_is_indexed_after_repair(tmp_path: Path, broken_parser) -> No
 
 
 def test_failed_file_replaces_old_symbols(tmp_path: Path, broken_parser) -> None:
-    _write(tmp_path, "f.dm", "/obj/other/proc/hurt()\n\treturn 2\n")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
+    paths = build_index(tmp_path, {"f.dm": "/obj/other/proc/hurt()\n\treturn 2\n"})
     assert _symbol_count(paths, "f.dm") > 0
 
     # The edit breaks the parse: the old symbols must not survive as if current.
-    _write(tmp_path, "f.dm", "/obj/other/proc/hurt()\n\treturn 2\n# BROKEN\n")
+    write(tmp_path, "f.dm", "/obj/other/proc/hurt()\n\treturn 2\n# BROKEN\n")
     run_index(paths, quiet=True)
     assert _symbol_count(paths, "f.dm") == 0
 
 
 def test_strict_index_exits_nonzero_on_failure(tmp_path: Path, broken_parser) -> None:
-    _write(tmp_path, "bad.dm", "/obj/other/proc/hurt()\n\treturn 2\n# BROKEN\n")
+    write(tmp_path, "bad.dm", "/obj/other/proc/hurt()\n\treturn 2\n# BROKEN\n")
 
     result = runner.invoke(app, ["-r", str(tmp_path), "index", "--quiet", "--strict"])
     assert result.exit_code == 1

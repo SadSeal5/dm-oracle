@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers import build_index
 from oracle import indexer, query, store
 from oracle.config import RepoPaths
 from oracle.indexer import run_index
@@ -30,9 +31,7 @@ def _trigger_names(conn) -> set[str]:
 
 
 def test_a_full_build_leaves_the_triggers_and_a_consistent_index(tmp_path: Path) -> None:
-    (tmp_path / "a.dm").write_text(SOURCE, encoding="utf-8")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
+    paths = build_index(tmp_path, {"a.dm": SOURCE})
 
     conn = store.connect(paths.db_path)
     try:
@@ -43,9 +42,7 @@ def test_a_full_build_leaves_the_triggers_and_a_consistent_index(tmp_path: Path)
 
 
 def test_incremental_edits_after_a_full_build_keep_the_index_in_step(tmp_path: Path) -> None:
-    (tmp_path / "a.dm").write_text(SOURCE, encoding="utf-8")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
+    paths = build_index(tmp_path, {"a.dm": SOURCE})
 
     (tmp_path / "b.dm").write_text("/datum/proc/after_build()\n\treturn 4\n", encoding="utf-8")
     run_index(paths, quiet=True)
@@ -64,9 +61,7 @@ def test_a_failed_full_build_keeps_the_triggers(
     # Every step runs inside the build transaction, so a failure anywhere
     # rolls a forced rebuild back to the previous index: its triggers, and
     # symbols the trigram index holds.
-    (tmp_path / "a.dm").write_text(SOURCE, encoding="utf-8")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
+    paths = build_index(tmp_path, {"a.dm": SOURCE})
 
     def fail(*args: object, **kwargs: object) -> None:
         raise RuntimeError("build failed")

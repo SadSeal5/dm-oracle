@@ -7,9 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from helpers import build_index
 from oracle import indexer, store
-from oracle.config import RepoPaths
-from oracle.indexer import run_index
 
 FILES = {
     "code/a.dm": (
@@ -34,12 +33,7 @@ TABLES = [
 
 
 def _build(root: Path, jobs: int) -> dict[str, list[tuple]]:
-    for rel, text in FILES.items():
-        target = root / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
-    paths = RepoPaths.discover(root)
-    run_index(paths, quiet=True, jobs=jobs)
+    paths = build_index(root, FILES, jobs=jobs)
     conn = store.connect(paths.db_path)
     conn.row_factory = None
     try:

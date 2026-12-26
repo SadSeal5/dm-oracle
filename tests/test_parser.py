@@ -1,8 +1,10 @@
+"""What the parser reads from one DM file, and what it must not take for a declaration."""
+
 from __future__ import annotations
 
 from pathlib import Path
 
-from oracle.parser import parse_file
+from oracle.parser import parse_file, parse_source
 from oracle.parser.procs import stands_in_code
 
 SNIPPET = '''/// A test item.
@@ -470,3 +472,123 @@ def test_a_call_the_grammar_takes_for_a_definition() -> None:
         if stands_in_code(name, lines, number - 1)
     ]
     assert found == [3, 6]
+
+
+def test_parser_rejects_error_recovered_fake_procs_and_broken_types() -> None:
+    source = (
+        "/datum/ticket_history_holder\n"
+        "\tvar/list/ticket_histories = list()\n"
+        "\n"
+        "/datum/ticket_history_holder/proc/cache_history_for_ckey(ckey, entries = 5)\n"
+        "\tfor(var/s in lookup_targets)\n"
+        "\t\tASYNC\n"
+        "\t\t\tvar/x = 1\n"
+        "\tUNTIL(lookup_targets.len == 0)\n"
+        "\tif(!length(history_cache))\n"
+        "\t\tto_chat(usr, span_adminnotice(\"No ticket history!\"))\n"
+        "\t\treturn\n"
+        "\tto_chat(usr, span_adminnotice(\"Done!\"))\n"
+        "\n"
+        "/datum/ticket_history_holder/ui_state(mob/user)\n"
+        "\treturn GLOB.admin_state\n"
+    )
+    parsed = parse_source(source.encode("utf-8"), "code/ticket.dm")
+    paths = {s.path for s in parsed.symbols}
+    assert "/datum/proc/to_chat" not in paths
+    assert "/datum/proc/UNTIL" not in paths
+    assert "/datum/ticket_history_holder/proc/cache_history_for_ckey" in paths
+    assert "/datum/ticket_history_holder/proc/ui_state" in paths
+
+
+def test_parser_rejects_prefix_chain_trailing_siblings_and_broken_path_fragment() -> None:
+    source = (
+        "/datum/controller/subsystem/shuttle/proc/generate_transit()\n"
+        "\tif(WEST)\n"
+        "\t\ttransit_path = /turf/open/space/transit/west\n"
+        "\tvar/x = 1\n"
+        "\tif(!midpoint)\n"
+        "\t\tqdel(proposal)\n"
+        "\t\treturn FALSE\n"
+        "\n"
+        "/datum/controller/subsystem/shuttle/proc/transit_space_clearing(datum/source)\n"
+        "\tSIGNAL_HANDLER\n"
+        "\ttransit_utilized -= (source.width + 2) * (source.height + 2)\n"
+        "\n"
+        "/datum/controller/subsystem/shuttle/Recover()\n"
+        "\tinitialized = SSshuttle.initialized\n"
+        "\n"
+        "/datum/controller/subsystem/shuttle/proc/load_template()\n"
+        "\tif(!found)\n"
+        "\t\tfor(var/t in affected)\n"
+        "\t\t\tvar/turf/T0 = t\n"
+        "\t\t\tT0.empty()\n"
+        "\t\tmessage_admins(msg)\n"
+        "\t\tWARNING(msg)\n"
+        "\t\treturn\n"
+        "\n"
+        "/datum/controller/subsystem/shuttle/ui_data(mob/user)\n"
+        "\tvar/list/data = list()\n"
+        "\treturn data\n"
+    )
+    parsed = parse_source(source.encode("utf-8"), "code/shuttle.dm")
+    paths = {s.path for s in parsed.symbols}
+    assert "/turf" not in paths
+    assert "/turf/proc/qdel" not in paths
+    assert "/datum/controller/proc/message_admins" not in paths
+    assert "/datum/controller/proc/WARNING" not in paths
+    assert "/datum/controller/subsystem/shuttle/proc/empty" not in paths
+    assert "/datum/controller/subsystem/shuttle/proc/transit_space_clearing" in paths
+    assert "/datum/controller/subsystem/shuttle/proc/ui_data" in paths
+    assert not any("\n" in c.callee_raw or "\r" in c.callee_raw for c in parsed.calls)
+
+
+def test_parser_rejects_macro_proc_overrides_but_keeps_valid_procs() -> None:
+    source = (
+        "/mob/bot\n"
+        "\tCOOLDOWN_DECLARE(attack_cd)\n"
+        "\tSET_BASE_PIXEL(4, 4)\n"
+        "\tADD_TRAIT(src, TRAIT_X, INNATE_TRAIT)\n"
+        "\n"
+        "/mob/bot/New()\n"
+        "\t..()\n"
+        "\n"
+        "/mob/bot/Destroy()\n"
+        "\treturn ..()\n"
+        "\n"
+        "/mob/bot/ATTACK()\n"
+        "\treturn 1\n"
+        "\n"
+        "/mob/bot/zap_act(power, zap_flags) // :::^^^)))\n"
+        "\treturn power\n"
+        "\n"
+        "/mob/bot/update_icon_state(streak = \"\", time = 2 SECONDS)\n"
+        "\treturn\n"
+    )
+    parsed = parse_source(source.encode("utf-8"), "code/bot.dm")
+    procs = {s.path for s in parsed.symbols if s.kind == "proc"}
+    assert "/mob/bot/proc/COOLDOWN_DECLARE" not in procs
+    assert "/mob/bot/proc/SET_BASE_PIXEL" not in procs
+    assert "/mob/bot/proc/ADD_TRAIT" not in procs
+    assert {
+        "/mob/bot/proc/New",
+        "/mob/bot/proc/Destroy",
+        "/mob/bot/proc/ATTACK",
+        "/mob/bot/proc/zap_act",
+        "/mob/bot/proc/update_icon_state",
+    } <= procs
+
+
+def test_defines_after_slash_star_banner_and_trailing_comments() -> None:
+    source = (
+        "///***Food price classes***\n"
+        "#define FOOD_PRICE_WORTHLESS 0\n"
+        "#define FOOD_PRICE_TRASH 25 // cheap food\n"
+        "#define COMSIG_HIT \"comsig_hit\" // hit signal\n"
+        "#define URL_EXAMPLE \"https://example.com\" // keep url\n"
+    )
+    parsed = parse_source(source.encode("utf-8"), "code/__DEFINES/food.dm")
+    defines = {name: val for name, val, _line in parsed.defines}
+    assert defines["FOOD_PRICE_WORTHLESS"] == "0"
+    assert defines["FOOD_PRICE_TRASH"] == "25"
+    assert defines["COMSIG_HIT"] == '"comsig_hit"'
+    assert defines["URL_EXAMPLE"] == '"https://example.com"'

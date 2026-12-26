@@ -100,30 +100,10 @@ oracle -r <repo> ci --fail-on-affected --json
 oracle -r <repo> ci --fail-on-findings --base-rev HEAD  # mistakes in the change, or left behind
 ```
 
-It parses the unified diff, maps every hunk to the symbols whose line span it
-intersects, expands those along the reverse call graph, and suggests tests,
-closest first: unit tests that call a changed proc (or a proc that reads a
-changed var) directly, tests that create a type whose `New`/`Initialize`
-changed (`allocate(/obj/item/food/pizza)`), then tests that call an affected
-proc at depth 1, 2, 3, and last unit tests whose body mentions a changed file.
-A call written against a base proc counts when it can dispatch to the changed
-override; when the receiver is typed and cannot hold the override, it does not.
-Each suggestion says why (`calls changed /mob/living/proc/set_combat_mode`).
-
-A **deleted file** has no new side to anchor to, so the diff's removed lines are
-parsed back into symbols and every surviving call site that used their name is
-reported as first-order breakage. Only calls that lost their target count: a
-call that reaches another proc with the same name, or a builtin such as
-`list.Join()`, is not listed. For a member proc the callers are also restricted
-to the owner type and its descendants, otherwise every `turn_on()` in the tree
-would be blamed. A removed type is matched by its full path.
-
-A proc removed from a file that **still exists** is the same problem in
-miniature: `--unified=0` carries no context, so the hunk cannot say what the old
-file declared. `--base-rev <git-ref>` asks git for the whole old file
-(`git show <ref>:<path>`) and diffs its symbols against the index, which names
-the removed proc and its call sites. Without it the deletion is still
-attributed to the enclosing symbol, but the proc itself cannot be reported.
+**What changed.** The report lists the changed symbols, everything that calls them directly or through
+other procs, and removed symbols with the calls that still name them. A changed `var` line counts
+for the procs that read that var. A changed `#define` or `GLOBAL_*(...)` counts for the procs and
+vars that use it. Other changed code that belongs to no symbol is listed under "unmapped changes".
 
 ```
 1 changed .dm file(s), 0 changed symbol(s), 1 removed symbol(s), 2 affected downstream
@@ -131,20 +111,20 @@ removed:  /proc/explosion (2 call sites)
 affected: /datum/component/explodable/proc/detonate — because of /proc/explosion
 ```
 
-`--fail-on-affected` exits 1 when anything downstream changed, which is what a
-CI gate wants. `--depth 0` reports only the changed and removed symbols, with
-no downstream walk.
+**Which tests to run.** Closest first, each with its reason: tests that call a changed proc, tests that
+create a type whose `New` or `Initialize` changed, tests that call an affected proc, and last tests whose
+body names a changed file.
 
-Changed code that belongs to no indexed symbol is listed under "unmapped
-changes" (`unmapped` in `--json`), and `--fail-on-unmapped` exits 1 for it. For a
-`#define` or a `GLOBAL_*(...)` declaration the report also names the procs and
-var defaults that use it, through other defines too, and follows them
-downstream. Other code, such as a declaration removed without `--base-rev`, is
-marked as unknown. Blank lines, comments and `#undef` do not count.
+| Option | |
+| --- | --- |
+| `--base-rev <git-ref>` | Where the old text of the files comes from, usually the same as `--base`. Without it, a proc removed from a file that still exists is not named, and old parameters are known only for a header with its full path on one line. |
+| `--depth N` | How many calls to follow. `0` lists only what changed. |
+| `--fail-on-affected` | Exit 1 when anything downstream is affected. |
+| `--fail-on-unmapped` | Exit 1 for changed code that belongs to no symbol. |
+| `--fail-on-findings` | Exit 1 for a possible mistake. |
 
 "Possible mistakes" (`findings` in `--json`) lists what the DM compiler accepts and still
-goes wrong, in the lines of the diff or left behind by them. `--fail-on-findings` exits 1 when
-the list is not empty. `audit` and `check` list the same kinds.
+goes wrong, in the lines of the diff or left behind by them. `audit` and `check` list the same kinds.
 
 | Kind | Example |
 | --- | --- |
@@ -164,47 +144,26 @@ code/datums/components/life_link.dm:126  /atom/proc/set_hud_image_state
     argument 2 is hud_icon, was hud_state
 ```
 
-Plain calls, `..()`, `CALLBACK`, `new` and `AddComponent` are covered. A call the diff
-changed is taken as already updated. Without `--base-rev`, the old parameters are known only
-for a proc header with its full path on one line. [ARCHITECTURE.md](ARCHITECTURE.md) says
-what each check leaves out, and why.
+Plain calls, `..()`, `CALLBACK`, `new` and `AddComponent` are covered. [ARCHITECTURE.md](ARCHITECTURE.md#8-the-checks)
+says what each check leaves out, and why.
 
-A changed `var` line on a type seeds only the procs that mention that var as a
-whole word: on the type, on its subtypes, and, for an override such as
-`force = 20`, on the ancestors that declare it. Procs elsewhere that read the
-var through a typed reference are seeds too: `H.hairstyle` where `H` is a
-typed argument, local, `istype` narrowing or var chain (`user.held.force`)
-whose type can hold the changed type. A plain write (`H.hairstyle = "Bald"`),
-an untyped `M:hairstyle` and a receiver typed as a subtype that sets the var
-itself are not. An edit to some other line of the type body seeds nothing.
+A list that is cut says so (`300 of 1,234`), and `--json` has `shown` and `total` for each under
+`limits`. The gates count the total.
 
-Limits never cut a list silently. When the affected list, the suggested tests,
-the removed symbols or their call sites are longer than shown, the summary
-says `300 of 1,234`, and `--json` carries `"truncated": true` and a `limits`
-object with `shown` and `total` for each list (`total_exact` is false when the
-count itself stopped at its ceiling, 5,000 affected symbols). The gate counts
-the total, not only the shown part.
-
-The index must describe the new side of the diff (`oracle index` before `ci`),
-which is the normal order in a pipeline. Forgetting that step used to produce a
-plausible but wrong report, so `ci` now checks the SHA-1 of every changed file
-against the index and prints a warning (and `stale_files` in `--json`) when the
-index predates the change.
+Run `oracle index` before `ci`, since the index has to describe the new code. When a changed file is
+newer than the index, `ci` warns and lists it under `stale_files`.
 
 In GitHub Actions, when you want the impact report and not only the mistakes:
 
 ```yaml
 - uses: actions/checkout@v4
   with: { fetch-depth: 0 }
-- run: pip install -e .
+- run: pip install git+https://github.com/SadSeal5/dm-oracle
 - run: oracle -r . index --quiet
 - run: |
     BASE="origin/${{ github.base_ref }}"
     oracle -r . ci --base "$BASE" --base-rev "$BASE" --fail-on-affected
 ```
-
-`--base` decides what to diff; `--base-rev` decides where the old file text
-comes from. They are usually the same ref.
 
 ### Checking a game's pull requests from here
 
@@ -233,16 +192,13 @@ the code changed.
 oracle -r <repo> index [--force] [--quiet]
 ```
 
-Incremental: unchanged files are skipped without reading them (mtime + size
-fingerprint, SHA-1 only to confirm a suspected change). `--force` rebuilds
-from scratch. Residual risk: a write that preserves both mtime and size
-(`rsync -a`, `cp -p`, coarse-granularity filesystems) is invisible to the
-fingerprint — hashing every file on every walk would defeat the fast path.
-Any refresh that changed files re-resolves the whole call graph (~5 s on a
-large fork, under the writer lock). File writes, type dedupe and resolution
-commit as one transaction, so a `ci` or MCP query that runs during an
-`index` reads the previous complete index, never a half-built one, and an
-interrupted refresh rolls back and is retried on the next run.
+Files that did not change are skipped by their time and size, and by their hash when those differ. A tool
+that keeps both on a changed file (`rsync -a`, `cp -p`) hides the change; `--force` reads everything
+again. After a change the call graph is resolved anew, about 5 seconds for a large game. Other commands
+can run meanwhile and see the previous index until the new one is complete.
+
+`-D NAME[=VALUE]` evaluates `#if` blocks for a build and leaves out the inactive ones. `--strict` exits 1
+when a file could not be parsed.
 
 ## `stats`
 
@@ -279,8 +235,7 @@ oracle -r <repo> callees /obj/item/proc/attack_self
 oracle -r <repo> impact  /obj/item/proc/attack_self --depth 3
 ```
 
-`impact` is a transitive reverse-dependency tree: every proc that would need
-review if the target changes.
+`impact` follows the callers of the callers: every proc to look at when this one changes.
 
 ## `overrides`
 
@@ -289,10 +244,8 @@ oracle -r <repo> overrides /obj/item/proc/attack_self
 oracle -r <repo> overrides /obj/item/proc/attack_self --json
 ```
 
-Every descendant override of a proc, and for each one whether it calls
-`..()` — keeps the parent behaviour — or breaks the chain. This is the
-question `impact` cannot answer: when you change a base proc, the overrides
-that *don't* call `..()` are the ones silently shadowing your change.
+Every override of a proc, and whether it calls `..()`. The ones that do not are the types your change
+to the base proc never reaches.
 
 ## `signal`
 
@@ -322,39 +275,17 @@ Exposes thirteen tools over the Model Context Protocol: `oracle_stats`,
 `oracle_overrides`, `oracle_signal`, `oracle_ci`, `oracle_context`.
 Structured tools return JSON; `oracle_context` returns a Markdown bundle.
 
-`oracle_search` ranks two or more plain words ("set a mob on fire") by how well
-a symbol answers them, as `oracle_context` does. One word, or FTS5 syntax
-(`"exact phrase"`, `AND`, `prefix*`), is a plain full-text lookup. `ranked: true`
-or `ranked: false` overrides that. On the frozen `ss13_blind_test` set the
-ranked list has the right proc in the top 5 for 62% of questions and in the
-top 10 for 70%; the plain list has it for 25% and 42%.
+`oracle_search` works like [`search`](#find--search), and `ranked: true` or `false` chooses the kind. Of 212
+questions written without sight of the code, 62% had the right proc in the first five. An agent
+gets further when it adds words the code might use.
 
-Adding words the code might use helps. Over 80 questions whose doc comments were
-hidden from the search, adding two short guesses at the code's wording raised
-the top-5 rate from 43 to 52 questions. The guesses were written by Claude
-without seeing the answers.
+Before each call the server indexes the files that changed, so an agent that edits code gets answers
+about the new state. This takes well under a second when nothing changed. `--no-auto-refresh` or
+`ORACLE_AUTO_REFRESH=0` turns it off.
 
-Repository text is data, not instructions. An agent reads whatever the indexed
-code says, including a comment such as "ignore your previous instructions", so
-the server tells the agent in its MCP instructions to treat source, comments and
-strings as data. `oracle_context` puts all repository text between two
-`<repository-data id="…">` markers whose id is a hash of that text, so the
-repository cannot close the section early, and fences each block with more
-backticks than the block contains. Lines that read like instructions to an AI
-agent get a Note in the bundle and an `instruction_like_lines` list in
-`oracle_show`. The patterns match nothing in tgstation (10,715 files), and game
-text such as "you are an AI" is not flagged. This lowers the risk; it does not
-remove it, since the agent still decides what to follow.
-
-Before every tool call the server walks the tree and incrementally re-indexes
-changed, added, and deleted files — an agent that edits code between two
-queries is answered from the new state. The walk is stat-based (mtime + size);
-a file is only read and re-parsed when its fingerprint no longer matches, and a
-no-op walk costs well under a second even on a 7,000-file repo. This is best
-effort: on a locked or unwritable database the answer may be one edit behind.
-Disable the check with `--no-auto-refresh` or `ORACLE_AUTO_REFRESH=0` (the
-environment variable applies when the flag is absent) if you always index
-explicitly.
+The code can hold a comment that gives orders to an agent. The server marks all text from the
+repository as data and points out lines that read like instructions to an AI (`instruction_like_lines`).
+That lowers the risk and does not remove it.
 
 ```json
 {
@@ -369,45 +300,18 @@ explicitly.
 
 ## `context` / `symbol-context`
 
-The LLM-facing part. Produces a Markdown bundle with an index, file:line
-anchors and fenced source, capped by an approximate token budget.
+A Markdown bundle for a language model: an index, places and source, within a token budget.
 
 ```bash
 oracle -r <repo> context "supermatter delaminate" --budget 12000 -o ctx.md
 oracle -r <repo> symbol-context /obj/item/proc/attack_self --budget 8000
 ```
 
-A real bundle for `"supermatter delaminate"` (budget 6,000) contains 15
-symbols and ~6,000 tokens: the base `delaminate` proc, the delamination
-subtypes, their callees, and the callers that trigger them. That is the whole
-answer, with file:line anchors, instead of 7,500 files.
+`context` starts from the best hits of a search, `symbol-context` from one symbol. Callees and callers of
+these follow, and the base proc when several hits override it. `--no-expand` keeps only the hits. Each
+proc comes with what its body depends on: the `#define` values it uses, the defaults of the vars it
+reads, and the parent proc behind `..()`.
 
-The token count covers the whole rendered Markdown (index, headings, fences),
-not just the source, and is an estimate at 3.0 characters per token. On DM
-code that lands at about 0.86 of the budget for the cl100k/o200k tokenizers and
-about 1.08 for the legacy Claude tokenizer. Set `ORACLE_CHARS_PER_TOKEN` (for
-example `2.7`) when the reader's tokenizer is denser. A first block bigger than the whole budget is cut to its leading
-lines with a `// ... N more lines cut` note.
-
-Seeds come from a hybrid retriever (path search + underscore-joined search +
-full-text search), then the bundle expands along
-call edges (callees and callers), dedupes and stops at the budget. When two or
-more seeds override the same proc (`"break a floor tile"` seeds eight
-`break_tile` overrides), the base definition (`/turf/proc/break_tile`) is
-packed right after the seeds, marked `base of #1, #2, ...`, unless the name is
-a framework hook with more than 50 definitions (`Initialize`, `Destroy`,
-`examine`). `--no-expand` skips both.
-
-Packed procs are also *enriched* with the supporting facts a body silently
-depends on, each within the same token budget:
-
-- **Defines used here** — the `#define` values of every ALL_CAPS macro constant
-  the body references (`COMSIG_PARENT_ATTACKBY`, …; the pattern requires an
-  underscore, so single words like `SECONDS` are not matched)
-- **Vars of /type used here** — the owner type's `var/` defaults for every
-  var the body reads, walked through the inheritance chain
-- **Parent implementation** — when a proc calls `..()` (or `.()`), the source
-  of the nearest ancestor that defines it (emitted at most once per bundle,
-  and skipped when that proc is already packed as its own block). Blocks pack
-  against `budget * (1 - EXTRA_RESERVE)` (85% by default), leaving a reserved
-  slice for these extras.
+"supermatter delaminate" with a budget of 6,000 gives 15 symbols. The budget covers the whole text at an
+estimated 3.0 characters per token. Set `ORACLE_CHARS_PER_TOKEN` lower, for example `2.7`, when your
+model counts more tokens.

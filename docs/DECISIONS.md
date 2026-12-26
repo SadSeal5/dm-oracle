@@ -2,7 +2,7 @@
 
 Each record gives the choice, the options that were considered, what was
 measured, and what would make us reverse the decision. Numbers come from the
-tgstation checkout (7,531 files, 1.25M lines of DM) unless noted. For how the
+tgstation checkout (7,531 files, 1.25M lines of DM) unless noted. D7 is gone with `diff`, see D11. For how the
 system works, read [ARCHITECTURE.md](ARCHITECTURE.md). For what can go wrong,
 read [RISKS.md](RISKS.md).
 
@@ -79,10 +79,6 @@ read [RISKS.md](RISKS.md).
   a base can reach a sibling override instead.
 - **Reverse if:** the extra callers make `ci --fail-on-affected` unusable on
   real pull requests.
-
-## D7. Removed
-
-This record was about `diff`, see D11.
 
 ## D8. Build defines: opt-in preprocessing, stored in the index
 

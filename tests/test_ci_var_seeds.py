@@ -7,10 +7,9 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
+from helpers import build_index
 from oracle import ci, store
 from oracle.cli import app
-from oracle.config import RepoPaths
-from oracle.indexer import run_index
 
 SOURCE = (
     "/obj/item\n"                               # 1
@@ -51,9 +50,7 @@ SOURCE = (
 
 
 def _setup(tmp_path: Path, source: str = SOURCE):
-    (tmp_path / "a.dm").write_text(source, encoding="utf-8")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
+    paths = build_index(tmp_path, {"a.dm": source})
     return store.connect(paths.db_path)
 
 

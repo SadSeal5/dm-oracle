@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 from typing import Callable
 
 import pytest
 
-from oracle import ci, query, store
+from helpers import build_index, ci_report, rows
+from oracle import query, store
 from oracle.config import RepoPaths
 from oracle.indexer import ensure_fresh, run_index
 
@@ -56,30 +56,10 @@ FILES = {
 OWNER = "/datum/controller/subsystem/air"
 
 
-def _write(root: Path, files: dict[str, str]) -> None:
-    for name, text in files.items():
-        (root / name).write_text(text)
-
-
-def _index(root: Path, files: dict[str, str] = FILES) -> RepoPaths:
-    _write(root, files)
-    paths = RepoPaths.discover(root)
-    run_index(paths, quiet=True)
-    return paths
-
-
-def _rows(paths: RepoPaths, sql: str) -> list[tuple]:
-    conn = store.connect(paths.db_path)
-    try:
-        return [tuple(row) for row in conn.execute(sql)]
-    finally:
-        conn.close()
-
-
 def _dump(paths: RepoPaths) -> list[tuple]:
     """Every symbol with its text and search rows, and the tables a type also writes to."""
     return sorted(
-        _rows(
+        rows(
             paths,
             """
             SELECT s.kind, s.path, s.parent, s.name, s.flags, s.start_line, s.end_line,
@@ -89,21 +69,21 @@ def _dump(paths: RepoPaths) -> list[tuple]:
             LEFT JOIN symbols_fts t ON t.rowid = s.id LEFT JOIN search_fts r ON r.rowid = s.id
             """,
         )
-        + _rows(
+        + rows(
             paths,
             "SELECT 'declared', d.path, f.path, d.span FROM type_declarations d "
             "JOIN files f ON f.id = d.file_id",
         )
-        + _rows(paths, "SELECT DISTINCT 'inherits', child, parent FROM inherits")
-        + _rows(paths, "SELECT 'local', proc_path, name FROM locals"),
+        + rows(paths, "SELECT DISTINCT 'inherits', child, parent FROM inherits")
+        + rows(paths, "SELECT 'local', proc_path, name FROM locals"),
         key=repr,
     )
 
 
 def test_the_type_and_its_vars(tmp_path: Path) -> None:
-    paths = _index(tmp_path)
+    paths = build_index(tmp_path, FILES)
 
-    assert _rows(
+    assert rows(
         paths,
         "SELECT kind, path, start_line, end_line, flags, doc FROM symbols "
         f"WHERE path = '{OWNER}' OR parent = '{OWNER}' ORDER BY file_id, start_line",
@@ -126,18 +106,18 @@ def test_the_type_and_its_vars(tmp_path: Path) -> None:
 
 
 def test_a_body_that_is_a_proc_keeps_its_vars_as_locals(tmp_path: Path) -> None:
-    paths = _index(tmp_path)
+    paths = build_index(tmp_path, FILES)
 
-    assert _rows(paths, "SELECT kind, path FROM symbols WHERE path LIKE '/mob/%'") == [
+    assert rows(paths, "SELECT kind, path FROM symbols WHERE path LIKE '/mob/%'") == [
         ("proc", "/mob/proc/wave")
     ]
-    assert _rows(paths, "SELECT proc_path, name FROM locals") == [("/mob/proc/wave", "count")]
+    assert rows(paths, "SELECT proc_path, name FROM locals") == [("/mob/proc/wave", "count")]
 
 
 def test_procs_of_the_type_are_found_by_its_name(tmp_path: Path) -> None:
-    paths = _index(tmp_path)
+    paths = build_index(tmp_path, FILES)
 
-    assert _rows(
+    assert rows(
         paths,
         "SELECT r.label, r.type_doc FROM search_fts r JOIN symbols s ON s.id = r.rowid "
         "WHERE s.name = 'total'",
@@ -172,7 +152,7 @@ def _edit(name: str, old: str, new: str) -> Callable[[Path], None]:
 def test_a_refresh_gives_the_same_rows_as_a_rebuild(
     tmp_path: Path, edit: Callable[[Path], None]
 ) -> None:
-    paths = _index(tmp_path)
+    paths = build_index(tmp_path, FILES)
     edit(tmp_path)
 
     assert ensure_fresh(paths) is not None
@@ -185,37 +165,17 @@ def test_a_refresh_gives_the_same_rows_as_a_rebuild(
 def test_the_type_survives_the_loss_of_another_declaration(tmp_path: Path) -> None:
     """Dedupe drops the smaller declaration; when the larger one goes, it must come back."""
     big = OWNER + "\n" + "".join(f"\tvar/filler_{n} = {n}\n" for n in range(40))
-    paths = _index(tmp_path, {**FILES, "other.dm": big})
-    assert _rows(paths, f"SELECT flags FROM symbols WHERE path = '{OWNER}'") == [("",)]
+    paths = build_index(tmp_path, {**FILES, "other.dm": big})
+    assert rows(paths, f"SELECT flags FROM symbols WHERE path = '{OWNER}'") == [("",)]
 
     (tmp_path / "other.dm").write_text("/proc/nothing()\n\treturn\n")
     assert ensure_fresh(paths) is not None
 
-    assert _rows(paths, f"SELECT flags FROM symbols WHERE path = '{OWNER}'") == [("macro",)]
-
-
-def _report(root: Path, new: str) -> ci.CIReport:
-    def git(*args: str) -> None:
-        subprocess.run(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
-            cwd=root, check=True, capture_output=True,
-        )
-
-    git("init", "-q")
-    _write(root, FILES)
-    git("add", ".")
-    git("commit", "-qm", "old")
-    paths = _index(root, {**FILES, "air.dm": new})
-    conn = store.connect(paths.db_path)
-    try:
-        diffs = ci.parse_unified_diff(ci.git_diff(root))
-        return ci.analyze_diff(conn, root, diffs, base_rev="HEAD")
-    finally:
-        conn.close()
+    assert rows(paths, f"SELECT flags FROM symbols WHERE path = '{OWNER}'") == [("macro",)]
 
 
 def test_ci_follows_a_changed_subsystem_var(tmp_path: Path) -> None:
-    report = _report(tmp_path, AIR.replace("cost_turfs = 0", "cost_turfs = 7"))
+    report = ci_report(tmp_path, FILES, {"air.dm": AIR.replace("cost_turfs = 0", "cost_turfs = 7")})
 
     assert [hit.path for hit in report.changed] == [OWNER]
     assert report.unmapped == []
@@ -225,7 +185,7 @@ def test_ci_follows_a_changed_subsystem_var(tmp_path: Path) -> None:
 
 def test_ci_names_a_removed_subsystem(tmp_path: Path) -> None:
     start, end = AIR.index("/// Moves"), AIR.index("/datum/controller/subsystem/air/proc")
-    report = _report(tmp_path, AIR[:start] + AIR[end:].replace(OWNER + "/proc/total", "/proc/total"))
+    report = ci_report(tmp_path, FILES, {"air.dm": AIR[:start] + AIR[end:].replace(OWNER + "/proc/total", "/proc/total")})
 
     removed = {symbol.path for symbol in report.removed}
     assert f"{OWNER}/proc/total" in removed

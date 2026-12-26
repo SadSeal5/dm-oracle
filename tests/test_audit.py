@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 
 import pytest
-from test_ci_params import _misfits, _report
 from typer.testing import CliRunner
 
+from helpers import ci_report, misfits
 from oracle import findings
 from oracle.cli import app
 
@@ -28,7 +28,7 @@ CODE = """/obj/proc/heat(obj/source)
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     # Committed and unchanged: `ci` has nothing to say about it.
-    assert _report(tmp_path, {"pan.dm": CODE, "lid.dm": "/obj/lid/warm()\n\theat()\n"}, {}).findings == []
+    assert ci_report(tmp_path, {"pan.dm": CODE, "lid.dm": "/obj/lid/warm()\n\theat()\n"}, {}).findings == []
     return tmp_path
 
 
@@ -57,7 +57,7 @@ def test_the_text_output(repo: Path):
 def test_many_times_the_same_is_one_finding(tmp_path: Path):
     calls = "".join(f"/obj/lid/proc/use{number}()\n\theat()\n\n" for number in range(findings.REPEATED))
     code = f"/obj/proc/heat(obj/source)\n\tsource.warm()\n\n/obj/proc/cool(obj/source)\n\tsource.warm()\n\n{calls}"
-    _report(tmp_path, {"lid.dm": f"{code}/obj/lid/proc/rest()\n\tcool()\n"}, {})
+    ci_report(tmp_path, {"lid.dm": f"{code}/obj/lid/proc/rest()\n\tcool()\n"}, {})
     result = CliRunner().invoke(app, ["-r", str(tmp_path), "audit", "--json"])
     assert [(item["line"], len(item["also_at"])) for item in json.loads(result.output)] == [(8, 9), (38, 0)]
     text = CliRunner().invoke(app, ["-r", str(tmp_path), "audit"]).output
@@ -83,7 +83,7 @@ def test_a_handler_left_in_unregister_signal(tmp_path: Path, registered: str, ex
         "/obj/proc/off(thing)\n\treturn\n"
     )
     new = code.replace("return", "UnregisterSignal(thing, COMSIG_A, PROC_REF(warm))")
-    assert len(_misfits(_report(tmp_path, {"a.dm": code}, {"a.dm": new}))) == extra
+    assert len(misfits(ci_report(tmp_path, {"a.dm": code}, {"a.dm": new}))) == extra
 
 
 @pytest.mark.parametrize(
@@ -115,7 +115,7 @@ def test_two_procs_of_one_name_on_a_line(tmp_path: Path, line: str, extra: int, 
 /obj/pan/proc/cook(obj/lid/lid)
 	{line}
 """
-    _report(tmp_path, {"pan.dm": code}, {})
+    ci_report(tmp_path, {"pan.dm": code}, {})
     kinds = [kind for kind, _file, at in _audit(tmp_path) if at == 11]
     assert (kinds.count(findings.EXTRA), kinds.count(findings.MISSING)) == (extra, missing)
 
@@ -159,7 +159,7 @@ VERB_FOR(/mob, release, key as text)
     ],
 )
 def test_calls_that_only_share_a_name(tmp_path: Path, line: str, extra: int):
-    _report(tmp_path, {"verbs.dm": VERBS.replace("{line}", line)}, {})
+    ci_report(tmp_path, {"verbs.dm": VERBS.replace("{line}", line)}, {})
     assert [kind for kind, _file, _line in _audit(tmp_path)] == [findings.EXTRA] * extra
 
 
@@ -176,7 +176,7 @@ def test_calls_that_only_share_a_name(tmp_path: Path, line: str, extra: int):
 )
 def test_code_that_nothing_calls(tmp_path: Path, other: str, likely: int):
     code = f"/obj/pan/proc/heat(word)\n\tif(!src && src.name)\n\t\treturn min(1 - word)\n\n{other}"
-    _report(tmp_path, {"pan.dm": code}, {})
+    ci_report(tmp_path, {"pan.dm": code}, {})
     assert findings.SLIP in [kind for kind, *_ in _audit(tmp_path)]
     assert len({line for _kind, _file, line in _audit(tmp_path, "--likely") if line < 5}) >= likely
     assert likely or _audit(tmp_path, "--likely") == []
@@ -185,7 +185,7 @@ def test_code_that_nothing_calls(tmp_path: Path, other: str, likely: int):
 def test_files_that_nothing_includes(tmp_path: Path):
     files = {f"{name}.dm": f"/obj/{name}/proc/heat(word)\n\treturn min(1 - word)\n" for name in ("pan", "lid", "cup", "pot")}
     use = "/obj/proc/use(obj/pan/pan)\n\tpan.heat(1)\n"
-    _report(tmp_path, {**files, "use.dm": use}, {})
+    ci_report(tmp_path, {**files, "use.dm": use}, {})
     everything = {"pan.dm", "lid.dm", "cup.dm", "pot.dm"}
     assert {file for _kind, file, _line in _audit(tmp_path, "--likely")} == everything
     (tmp_path / "maps").mkdir()

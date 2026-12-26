@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from helpers import build_index
 from oracle import indexer, store
 from oracle.cli import app
 from oracle.config import RepoPaths
@@ -49,13 +50,6 @@ print(json.dumps({
 
 OLD_PROCS = ["/obj/item/proc/go", "/proc/helper"]
 NEW_PROCS = ["/obj/item/proc/go", "/obj/item/proc/later", "/proc/helper"]
-
-
-def _indexed(tmp_path: Path) -> RepoPaths:
-    (tmp_path / "a.dm").write_text(BASE, encoding="utf-8")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
-    return paths
 
 
 def _probe_in_process(db_path: Path) -> dict:
@@ -114,7 +108,7 @@ def _pause_between_phases(monkeypatch: pytest.MonkeyPatch, reader) -> list[str]:
 def test_a_concurrent_reader_sees_only_complete_indexes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refresh: str
 ) -> None:
-    paths = _indexed(tmp_path)
+    paths = build_index(tmp_path, {"a.dm": BASE})
     (tmp_path / "b.dm").write_text(ADDED, encoding="utf-8")
 
     def reader() -> None:
@@ -148,7 +142,7 @@ def test_a_concurrent_reader_sees_only_complete_indexes(
 def test_a_forced_rebuild_keeps_serving_the_old_index(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    paths = _indexed(tmp_path)
+    paths = build_index(tmp_path, {"a.dm": BASE})
     (tmp_path / "b.dm").write_text(ADDED, encoding="utf-8")
 
     def reader() -> None:
@@ -188,7 +182,7 @@ def test_a_first_build_in_progress_refuses_with_a_clear_message(
 def test_a_failed_refresh_rolls_back_to_the_previous_index(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refresh: str
 ) -> None:
-    paths = _indexed(tmp_path)
+    paths = build_index(tmp_path, {"a.dm": BASE})
     (tmp_path / "b.dm").write_text(ADDED, encoding="utf-8")
 
     def crash(conn, *args, **kwargs):
@@ -214,7 +208,7 @@ def test_a_failed_refresh_rolls_back_to_the_previous_index(
 def test_a_marker_from_an_older_build_still_refuses_then_is_cleared(tmp_path: Path) -> None:
     # Builds before the one-transaction indexer committed file rows and
     # `needs_resolve = 1` before resolving; a crash left that state behind.
-    paths = _indexed(tmp_path)
+    paths = build_index(tmp_path, {"a.dm": BASE})
     conn = store.connect(paths.db_path)
     store.set_meta(conn, "needs_resolve", "1")
     conn.execute("UPDATE calls SET callee_path = NULL, resolution = 'unresolved'")

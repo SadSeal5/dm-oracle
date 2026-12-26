@@ -1,9 +1,13 @@
+"""Lookups in the index: find, search, callers, callees and impact."""
+
 from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
 
-from helpers import add_call, add_symbol
+import pytest
+
+from helpers import add_call, add_symbol, build_index
 from oracle import query, store
 
 
@@ -187,3 +191,96 @@ def test_find_and_get_symbol_ignore_nul_bytes(conn: sqlite3.Connection) -> None:
     assert [hit.path for hit in query.find(conn, "attack\x00_self")] == ["/obj/item/proc/attack_self"]
     assert query.get_symbol(conn, "\x00") == []
     assert query.get_symbol(conn, "") == []
+
+
+def test_call_edges_carry_kind_and_synthetic(tmp_path: Path) -> None:
+    from oracle.query import callers
+
+    source = (
+        "#define COMSIG_X \"comsig_x\"\n"
+        "\n"
+        "/datum/proc/handler()\n"
+        "\treturn\n"
+        "\n"
+        "/datum/proc/register()\n"
+        "\tRegisterSignal(src, COMSIG_X, PROC_REF(handler))\n"
+        "\tSEND_SIGNAL(src, COMSIG_X)\n"
+        "\treturn\n"
+    )
+    paths = build_index(tmp_path, {"code/edges.dm": source})
+    conn = store.connect(paths.db_path)
+    try:
+        edges = callers(conn, "/datum/proc/handler")
+        by_raw = {e.callee_raw: e for e in edges if e.caller_path == "/datum/proc/register"}
+        # The registration edge is a real, written call site.
+        reg = by_raw["handler"]
+        assert reg.kind == "signal" and reg.synthetic == 0
+        # The emission edge is synthetic and still marked as signal kind.
+        emit = by_raw["COMSIG_X"]
+        assert emit.kind == "signal" and emit.synthetic == 1
+    finally:
+        conn.close()
+
+
+def test_callers_and_callees_include_file_for_top_level_calls(conn: sqlite3.Connection) -> None:
+    fid_a = store.insert_file(conn, "code/a.dm", 10, "sha_a", 0.0)
+    fid_b = store.insert_file(conn, "code/b.dm", 10, "sha_b", 0.0)
+    target = add_symbol(conn, fid_a, "proc", "/proc/target", start_line=1)
+    caller = add_symbol(conn, fid_b, "proc", "/proc/caller", start_line=5)
+    # Top-level call (`caller_symbol_id=None`) in file a.dm at line 9
+    add_call(conn, fid_a, None, "target", line=9)
+    # Proc call in file b.dm at line 6
+    add_call(conn, fid_b, caller, "target", line=6)
+    conn.execute("UPDATE calls SET callee_path = '/proc/target'")
+    conn.commit()
+
+    edges = query.callers(conn, "/proc/target")
+    assert [(e.caller_path, e.caller_file, e.line) for e in edges] == [
+        (None, "code/a.dm", 9),
+        ("/proc/caller", "code/b.dm", 6),
+    ]
+    callees = query.callees(conn, caller)
+    assert len(callees) == 1
+    assert callees[0].caller_file == "code/b.dm"
+    assert target > 0
+
+
+def test_search_text_operational_error_fallback_tries_or_tokens_first(
+    conn: sqlite3.Connection,
+) -> None:
+    fid = store.insert_file(conn, "code/fts.dm", 20, "sha", 0.0)
+    sym = add_symbol(conn, fid, "proc", "/proc/plasma_fire", start_line=1)
+    store.insert_fts(
+        conn, sym, "/proc/plasma_fire", "plasma_fire", "plasma_fire()", None,
+        "ignites plasma gas and triggers fire alarm",
+    )
+    conn.commit()
+
+    # "plasma:alarm" triggers FTS5 OperationalError (no column `plasma`), so
+    # fallback joins content tokens with OR instead of quoting the literal string.
+    hits = query.search_text(conn, "plasma:alarm")
+    assert [hit.path for hit, _snip in hits] == ["/proc/plasma_fire"]
+
+    # Punctuation-only query has no content tokens -> falls back to safe quoting.
+    assert query.search_text(conn, "???") == []
+
+
+def test_hybrid_search_deduplicates_find_patterns(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fid = store.insert_file(conn, "code/h.dm", 10, "sha", 0.0)
+    sym = add_symbol(conn, fid, "proc", "/proc/explosion", start_line=1)
+    store.insert_fts(conn, sym, "/proc/explosion", "explosion", "explosion()", None, "boom")
+    conn.commit()
+
+    called: list[str] = []
+    real_find = query.find
+
+    def spy_find(c, pattern, kind=None, limit=50):
+        called.append(pattern)
+        return real_find(c, pattern, kind=kind, limit=limit)
+
+    monkeypatch.setattr(query, "find", spy_find)
+    hits = query.hybrid_search(conn, "explosion")
+    assert [h.path for h in hits] == ["/proc/explosion"]
+    assert [p.lower() for p in called] == ["explosion"]

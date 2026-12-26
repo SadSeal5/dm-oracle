@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+from helpers import commit, git
 from oracle import check, findings, github
 from oracle.check import Checked
 from oracle.cli import app
@@ -38,23 +38,10 @@ ALONE = """/obj/pan/proc/fry(obj/source)
 """
 
 
-def _git(root: Path, *args: str) -> str:
-    identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
-    return subprocess.run(["git", "-C", str(root), *identity, *args], check=True, capture_output=True, text=True).stdout
-
-
-def _commit(root: Path, files: dict[str, str]) -> str:
-    for name, text in files.items():
-        (root / name).write_text(text)
-    _git(root, "add", "-A")
-    _git(root, "commit", "-qm", "x")
-    return _git(root, "rev-parse", "HEAD").strip()
-
-
 @pytest.fixture
 def game(tmp_path: Path) -> Path:
-    _git(tmp_path, "init", "-q", "-b", "main")
-    _commit(tmp_path, {"stove.dm": STOVE, ".gitignore": ".oracle\n"})
+    git(tmp_path, "init", "-q", "-b", "main")
+    commit(tmp_path, {"stove.dm": STOVE, ".gitignore": ".oracle\n"})
     return tmp_path
 
 
@@ -91,9 +78,9 @@ def test_all_lists_the_change_first_and_then_the_old_code(game: Path):
 def test_an_old_call_left_behind_is_named_once(game: Path, mode: str):
     """The old code did not change, but what it calls did."""
     old = STOVE.replace("\theat()", "\theat(src)") + "\n/obj/proc/boil()\n\n/obj/lid/warm()\n\tboil()\n"
-    base = _commit(game, {"stove.dm": old})
+    base = commit(game, {"stove.dm": old})
     new = old.replace("heat(obj/source)", "heat(mob/user, obj/source)").replace("/boil", "/simmer")
-    _commit(game, {"stove.dm": new})
+    commit(game, {"stove.dm": new})
     found = _check(game, "--mode", mode, "--base", base)
     assert _places(found["change"]) == [
         (findings.OLD_PARAMETERS, "stove.dm", 7),
@@ -125,7 +112,7 @@ def test_old_mistakes_in_a_changed_file_are_not_the_change(game: Path):
 /obj/lure/warm()
 	return max(1 - 5)
 {STOVE}"""
-    _commit(game, {"stove.dm": "/obj/tin\n", "all.dm": old})
+    commit(game, {"stove.dm": "/obj/tin\n", "all.dm": old})
     before = _check(game, "--mode", "all")
     kinds = {row["kind"] for row in before["old"] + before["old_harmless"]}
     assert kinds == {
@@ -139,7 +126,7 @@ def test_old_mistakes_in_a_changed_file_are_not_the_change(game: Path):
 
 
 def test_a_call_that_reaches_the_parent_of_a_removed_override_works(game: Path):
-    _commit(game, {"pan.dm": "/obj/pan/warm()\n\t..()\n\n/obj/pan/cook()\n\twarm()\n"})
+    commit(game, {"pan.dm": "/obj/pan/warm()\n\t..()\n\n/obj/pan/cook()\n\twarm()\n"})
     (game / "pan.dm").write_text("/obj/pan/cook()\n\twarm()\n")
     found = _check(game)
     assert found["changed_files"] == 1 and found["change"] == found["harmless"] == []
@@ -155,7 +142,7 @@ def test_a_call_that_reaches_the_parent_of_a_removed_override_works(game: Path):
     ],
 )
 def test_a_proc_that_replaces_another(game: Path, old: str, listed: int):
-    _commit(game, {"pan.dm": old})
+    commit(game, {"pan.dm": old})
     new = "/obj/pan/cook()\n\theat(src)\n\n/obj/pan/cook()\n\twarm()\n"
     (game / "pan.dm").write_text(new)
     found = _check(game)
@@ -169,7 +156,7 @@ def test_an_override_in_another_order_than_its_parent(game: Path):
     together.write_text(f"{parent}\n{override}")
     assert _check(game)["inside_new_code"] == 1
     together.unlink()
-    _commit(game, {"parent.dm": parent})
+    commit(game, {"parent.dm": parent})
     (game / "lure.dm").write_text(override)
     assert _places(_check(game)["change"]) == [(findings.MISREAD, "lure.dm", 1)]
 
@@ -183,11 +170,11 @@ def test_a_proc_that_moved_is_not_new(game: Path):
 
 
 def test_what_the_base_branch_got_since_is_not_the_change(game: Path):
-    _git(game, "checkout", "-q", "-b", "work")
-    _commit(game, {"pan.dm": "/obj/pan/proc/use()\n\theat()\n"})
-    _git(game, "checkout", "-q", "main")
-    _commit(game, {"stove.dm": STOVE + "\n/obj/proc/later()\n"})
-    _git(game, "checkout", "-q", "work")
+    git(game, "checkout", "-q", "-b", "work")
+    commit(game, {"pan.dm": "/obj/pan/proc/use()\n\theat()\n"})
+    git(game, "checkout", "-q", "main")
+    commit(game, {"stove.dm": STOVE + "\n/obj/proc/later()\n"})
+    git(game, "checkout", "-q", "work")
     found = _check(game, "--base", "main")
     assert found["changed_files"] == 1 and _places(found["change"]) == [(findings.MISSING, "pan.dm", 2)]
 

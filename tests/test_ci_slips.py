@@ -5,9 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from test_ci_params import _report
 from typer.testing import CliRunner
 
+from helpers import ci_report
 from oracle import findings
 from oracle.cli import app
 from oracle.dm_text import code_only
@@ -18,7 +18,7 @@ CODE = "/obj/var/word\n/obj/var/obj/link\n/obj/var/old_link\n/obj/var/amount\n/o
 def _slips(tmp_path: Path, body: str) -> list[tuple[int, str]]:
     old = f"{CODE}\treturn\n"
     text = CODE + "".join(f"\t{line}\n" for line in body.split("\n"))
-    report = _report(tmp_path, {"a.dm": old}, {"a.dm": text})
+    report = ci_report(tmp_path, {"a.dm": old}, {"a.dm": text})
     assert all(item.kind == findings.SLIP and item.subject == "/obj/proc/go" for item in report.findings)
     # Counted from the first line of the body.
     return [(item.line - 5, item.problem) for item in report.findings]
@@ -158,13 +158,13 @@ def test_a_static_var_needs_no_object(tmp_path: Path):
     for number, (member, count) in enumerate({"all": 0, "power": 1}.items()):
         folder = tmp_path / str(number)
         folder.mkdir()
-        report = _report(folder, {"a.dm": old}, {"a.dm": old.replace("\treturn\n", body.format(member))})
+        report = ci_report(folder, {"a.dm": old}, {"a.dm": old.replace("\treturn\n", body.format(member))})
         assert len(report.findings) == count
 
 
 def test_only_touched_lines_and_the_gate(tmp_path: Path):
     old = f"{CODE}\tword = word\n\tnumber = 1\n"
-    assert _report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("= 1", "= 2")}).findings == []
+    assert ci_report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("= 1", "= 2")}).findings == []
     (tmp_path / "a.dm").write_text(old.replace("number = 1", "amount = amount"))
     runner = CliRunner()
     assert runner.invoke(app, ["-r", str(tmp_path), "index"]).exit_code == 0

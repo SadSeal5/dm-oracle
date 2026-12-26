@@ -7,16 +7,21 @@ from pathlib import Path
 
 import pytest
 
+from helpers import build_index
 from oracle import store
-from oracle.arguments import arguments_at, call_problems, constructor_of, handed_on, param_names, Signature, signature_of
-from oracle.config import RepoPaths
-from oracle.indexer import run_index
+from oracle.arguments import (
+    Signature,
+    arguments_at,
+    call_problems,
+    constructor_of,
+    handed_on,
+    param_names,
+    signature_of,
+)
 
 
 def _index(root: Path, code: str) -> sqlite3.Connection:
-    (root / "a.dm").write_text(code)
-    paths = RepoPaths.discover(root)
-    run_index(paths, quiet=True)
+    paths = build_index(root, {"a.dm": code})
     return store.connect(paths.db_path)
 
 

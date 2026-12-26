@@ -5,9 +5,8 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+from helpers import build_index
 from oracle import query, store
-from oracle.config import RepoPaths
-from oracle.indexer import run_index
 
 
 def test_name_words_split_at_case_changes_and_underscores() -> None:
@@ -87,8 +86,7 @@ def test_indexed_camelcase_proc_is_found_by_its_words(tmp_path: Path) -> None:
         "\treturn\n",
         encoding="utf-8",
     )
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
+    paths = build_index(tmp_path)
     conn = store.connect(paths.db_path)
     try:
         hits = query.hybrid_search(conn, "scrape away a turf")

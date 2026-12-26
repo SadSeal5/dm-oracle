@@ -11,9 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from helpers import build_index
 from oracle import ci, store
-from oracle.config import RepoPaths
-from oracle.indexer import run_index
 from oracle.parser import ParsedFile, parse_source
 from oracle.parser.source import shorten_deep_headers
 
@@ -124,8 +123,7 @@ def test_ci_sees_an_edit_inside_a_deep_proc(tmp_path: Path) -> None:
     (tmp_path / "deep.dm").write_text(
         f"{deep}/proc/Setup()\n\tvar/a = 1\n\treturn a\n\n/proc/caller()\n\tvar{deep}/T = new()\n\tT.Setup()\n"
     )
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
+    paths = build_index(tmp_path)
     diffs = ci.parse_unified_diff("--- a/deep.dm\n+++ b/deep.dm\n@@ -3 +3 @@\n-\treturn 0\n+\treturn a\n")
     conn = store.connect(paths.db_path)
     try:

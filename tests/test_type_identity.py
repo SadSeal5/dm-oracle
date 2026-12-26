@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from helpers import build_index
 from oracle import ci, store
 from oracle.config import RepoPaths
-from oracle.indexer import run_index
 
 # Winner (larger span): b.dm. The var that changes lives in the smaller a.dm.
 A_SOURCE = "/obj/item\n\tvar/force = 1\n"
@@ -33,11 +33,7 @@ FORCE_HUNK = "diff --git a/a.dm b/a.dm\n--- a/a.dm\n+++ b/a.dm\n@@ -2 +2 @@\n-\t
 
 
 def _repo(tmp_path: Path) -> RepoPaths:
-    (tmp_path / "a.dm").write_text(A_SOURCE, encoding="utf-8")
-    (tmp_path / "b.dm").write_text(B_SOURCE, encoding="utf-8")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
-    return paths
+    return build_index(tmp_path, {"a.dm": A_SOURCE, "b.dm": B_SOURCE})
 
 
 def test_var_in_a_non_winning_declaration_reaches_ci(tmp_path: Path) -> None:
