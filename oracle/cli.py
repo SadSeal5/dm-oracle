@@ -18,6 +18,7 @@ from . import ci as ci_mod
 from . import context as context_mod
 from . import query, store
 from .config import RepoPaths
+from .findings import grouped
 from .indexer import print_report, run_index
 
 app = typer.Typer(
@@ -302,22 +303,10 @@ def ci(
         "--fail-on-unmapped",
         help="Exit with status 1 when changed code belongs to no indexed symbol.",
     ),
-    fail_on_params: bool = typer.Option(
+    fail_on_findings: bool = typer.Option(
         False,
-        "--fail-on-params",
-        help="Exit with status 1 when a call or override still fits a proc's old parameters, "
-        "or a call or an override in the diff does not fit the proc it is for.",
-    ),
-    fail_on_replaced: bool = typer.Option(
-        False,
-        "--fail-on-replaced",
-        help="Exit with status 1 when a proc in the diff never runs, or hides its parent, "
-        "because its file defines it again.",
-    ),
-    fail_on_slips: bool = typer.Option(
-        False,
-        "--fail-on-slips",
-        help="Exit with status 1 when a line in the diff cannot do what it says, such as `x = x`.",
+        "--fail-on-findings",
+        help="Exit with status 1 when the change makes a mistake that compiles, or leaves one behind.",
     ),
     as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
 ) -> None:
@@ -395,9 +384,7 @@ def ci(
     failed = bool(
         (fail_on_affected and report.affected_total)
         or (fail_on_unmapped and report.unmapped)
-        or (fail_on_params and (report.parameters or report.misfits or report.misread))
-        or (fail_on_replaced and report.replaced)
-        or (fail_on_slips and report.slips)
+        or (fail_on_findings and report.findings)
     )
     if as_json:
         console.print_json(json.dumps(report.to_dict()))
@@ -482,67 +469,10 @@ def ci(
                 "declare no name to look for, so what they affect is unknown"
             )
 
-    left_behind = [
-        (item, kind, place)
-        for item in report.parameters
-        for kind, places in (("call in", item.calls), ("override", item.overrides))
-        for place in places
-    ]
-    if left_behind:
-        table = Table(title="old parameters still in use", header_style="bold")
-        table.add_column("proc", overflow="fold")
-        table.add_column("used by", overflow="fold")
-        table.add_column("where", style="dim", overflow="fold")
-        table.add_column("problem", overflow="fold")
-        for item, kind, place in left_behind[:15]:
-            problems = "; ".join(place.problems[:3])
-            if len(place.problems) > 3:
-                problems += f"; {len(place.problems) - 3} more"
-            table.add_row(
-                f"[cyan]{escape(item.path)}[/]",
-                escape(f"{kind} {place.path or 'a var or macro'}"),
-                escape(f"{place.file}:{place.line}"),
-                f"[red]{escape(problems)}[/]",
-            )
-        console.print(table)
-        if len(left_behind) > 15:
-            console.print(f"[dim]… {len(left_behind) - 15:,} more (use --json)[/]")
-
-    if report.misfits:
-        table = Table(title="arguments that do not fit the callee", header_style="bold")
-        table.add_column("callee", overflow="fold")
-        table.add_column("called in", overflow="fold")
-        table.add_column("where", style="dim", overflow="fold")
-        table.add_column("problem", overflow="fold")
-        for misfit in report.misfits[:15]:
-            table.add_row(
-                f"[cyan]{escape(misfit.callee)}[/]",
-                escape(misfit.call.path or "a var or macro"),
-                escape(f"{misfit.call.file}:{misfit.call.line}"),
-                f"[red]{escape('; '.join(misfit.call.problems))}[/]",
-            )
-        console.print(table)
-        if len(report.misfits) > 15:
-            console.print(f"[dim]… {len(report.misfits) - 15:,} more (use --json)[/]")
-
-    for title, items in (
-        ("procs defined again below", report.replaced),
-        ("overrides with another parameter order", report.misread),
-        ("lines that cannot do what they say", report.slips),
-    ):
-        if not items:
-            continue
-        table = Table(title=title, header_style="bold")
-        table.add_column("proc", overflow="fold")
-        table.add_column("where", style="dim", overflow="fold")
-        table.add_column("problem", overflow="fold")
-        for item in items[:15]:
-            table.add_row(
-                f"[cyan]{escape(item.path)}[/]", escape(f"{item.file}:{item.line}"), f"[red]{escape(item.problem)}[/]"
-            )
-        console.print(table)
-        if len(items) > 15:
-            console.print(f"[dim]… {len(items) - 15:,} more (use --json)[/]")
+    if report.findings:
+        console.print("\n[bold]possible mistakes[/]")
+        _print_findings(grouped(report.findings))
+        console.print()
 
     if ordered:
         table = Table(title="affected downstream", header_style="bold")
@@ -597,19 +527,15 @@ def audit(
     """List the mistakes in the whole code that compile without a warning."""
     import json
 
-    from .check import as_row
-    from .findings import EXTRA, findings_of, grouped
-    from .flow import never_run
-    from .signatures import Checker
+    from . import checks
+    from .check import as_row, likely as only_likely
 
     conn = _conn(ctx)
     prefix = path.replace("\\", "/").removeprefix("./")
     root = _paths(ctx).root
-    found = findings_of(ci_mod.audit(conn, root, prefix))
+    found = checks.audit(conn, root, prefix)
     if likely:
-        found = [item for item in found if item.kind != EXTRA]
-        idle = never_run(Checker(conn, root, {}, {}), {(item.file, item.line) for item in found})
-        found = [item for item in found if (item.file, item.line) not in idle]
+        found = only_likely(conn, root, found)
     if as_json:
         console.print_json(json.dumps([as_row(item, others) for item, others in grouped(found)]))
         return

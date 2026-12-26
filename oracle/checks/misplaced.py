@@ -8,13 +8,15 @@ callback, so the timer runs at once. In `istype(thing, /obj/a || /obj/b)` the
 from __future__ import annotations
 
 import re
+from typing import Iterator
 
-from .arguments import _arguments
-from .signatures import Checker, Mismatch, Misfit
+from ..arguments import arguments_at
+from ..codebase import Codebase
+from ..findings import MISPLACED, Finding
 
 TIMER = "addtimer"
 _TYPE_TESTS = ("istype", "ispath", "locate")
-CHECKED = frozenset((TIMER, *_TYPE_TESTS))
+_CHECKED = frozenset((TIMER, *_TYPE_TESTS))
 
 _CALLBACK = re.compile(r"\s*CALLBACK\s*(?=\()")
 _TYPE = re.compile(r"\s*(/\w+(?:/\w+)*)\s*")
@@ -28,28 +30,23 @@ _DELAY = re.compile(
 )
 
 
-def find_misplaced(checker: Checker) -> list[Misfit]:
+def find(codebase: Codebase) -> Iterator[Finding]:
     """The calls the diff wrote or changed that close a parenthesis too late."""
-    found = []
-    for file, ranges in sorted(checker.touched.items()):
-        code = checker._code_of(file) if ranges else None
-        if code is None:
-            continue
-        row = checker.conn.execute("SELECT id FROM files WHERE path = ?", (file,)).fetchone()
-        for name, arguments, line, last in code.calls(names=CHECKED):
-            if row is None or not checker._is_touched(file, line, last):
+    for file, code in codebase.touched_code():
+        file_id = codebase.file_id(file)
+        for name, arguments, line, last in code.calls(names=_CHECKED):
+            if file_id is None or not codebase.is_touched(file, line, last):
                 continue
             problem = _timer_problem(arguments) if name == TIMER else _type_problem(arguments)
             if problem:
-                found.append(Misfit(name, Mismatch(checker._proc_at(row["id"], line), file, line, (problem,))))
-    return found
+                yield Finding(MISPLACED, file, line, name, problem, proc=codebase.proc_at(file_id, line))
 
 
 def _timer_problem(arguments: list[str]) -> str:
     match = _CALLBACK.match(arguments[0]) if arguments else None
     if match is None or (len(arguments) > 1 and not arguments[1].lstrip(" (").startswith("TIMER_")):
         return ""
-    passed = _arguments(arguments[0], match.end()) or []
+    passed = arguments_at(arguments[0], match.end()) or []
     # The first two are the object and its proc.
     if len(passed) < 3 or not _DELAY.fullmatch(passed[-1]) or passed[-1].strip() == "world.time":
         return ""

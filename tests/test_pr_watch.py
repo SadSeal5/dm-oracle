@@ -149,7 +149,7 @@ def test_each_kind_of_finding(github: GitHub):
 def test_one_failure_does_not_hide_the_others(github: GitHub, monkeypatch: pytest.MonkeyPatch):
     github.push(7, {"b.dm": TWICE})
     github.push(8, {"c.dm": "/obj/lid\n"})
-    analyze, calls = pr_watch.ci.analyze_diff, []
+    analyze, calls = pr_watch.ci.find_mistakes, []
 
     def once(*args, **kwargs):
         calls.append(1)
@@ -157,7 +157,7 @@ def test_one_failure_does_not_hide_the_others(github: GitHub, monkeypatch: pytes
             raise RuntimeError("bad `file`")
         return analyze(*args, **kwargs)
 
-    monkeypatch.setattr(pr_watch.ci, "analyze_diff", once)
+    monkeypatch.setattr(pr_watch.ci, "find_mistakes", once)
     assert _watch() == 1
     body = github.issues[0]["body"]
     assert "Could not be checked: `RuntimeError: bad 'file'`" in body and "b.dm#L1" in body

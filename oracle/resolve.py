@@ -27,7 +27,7 @@ from .parser import (
     PARAM_SIGNAL_RE,
     TRAIT_SIGNALS,
     VAR_MODIFIERS,
-    _split_args,
+    split_args,
     parse_source,
 )
 
@@ -276,7 +276,7 @@ class Resolver:
             return
         if not macro_rows:
             return
-        macros = _MacroTable(define_rows)
+        macros = MacroTable(define_rows)
         for row in macro_rows:
             expanded = macros.expand(row["name"], row["args"])
             if not expanded:
@@ -334,7 +334,7 @@ class Resolver:
                 best = (declared, start)
         return best[0] if best else None
 
-    def _infer_receiver(
+    def infer_receiver(
         self,
         receiver: str,
         caller_path: str | None,
@@ -446,7 +446,7 @@ class Resolver:
                     if name in BUILTIN_TYPE_PROCS.get(ancestor, ()):
                         return None, "builtin"
             else:
-                inferred = self._infer_receiver(receiver, caller_path, line)
+                inferred = self.infer_receiver(receiver, caller_path, line)
                 if inferred:
                     chain = self.ancestors(inferred)
                     for ancestor in chain:
@@ -580,7 +580,7 @@ _PROC_DECLARATION = re.compile(r"(?:^|[;}])\s*((?:/\w+)*/(?:proc|verb)/\w+)\s*\(
 _TYPE_PATH = re.compile(r"(?:/[A-Za-z_]\w*){2,}")
 
 
-class _MacroTable:
+class MacroTable:
     """Just enough of the C preprocessor to expand declaration macros.
 
     Function-like ``#define`` bodies are stored as ``(X, Y) body``. Expansion
@@ -609,7 +609,7 @@ class _MacroTable:
         if macro is None or depth > _MAX_EXPANSION_DEPTH or name in active:
             return None
         params, body, variadic = macro
-        values = _split_args(f"({args})") if args.strip() else []
+        values = split_args(f"({args})") if args.strip() else []
         if variadic and len(values) >= len(params) - 1:
             # The variadic parameter takes the rest, commas included.
             rest = values[len(params) - 1:]
@@ -627,7 +627,7 @@ class _MacroTable:
         for match in _INVOCATION.finditer(text):
             if match.start() < pos or match.group(1) not in self.functions:
                 continue
-            close = _matching_paren(text, match.end() - 1)
+            close = matching_paren(text, match.end() - 1)
             if close is None:
                 continue
             expanded = self.expand(match.group(1), text[match.end():close], depth, active)
@@ -640,7 +640,7 @@ class _MacroTable:
         return "".join(out)
 
 
-def _matching_paren(text: str, open_index: int) -> int | None:
+def matching_paren(text: str, open_index: int) -> int | None:
     depth = 0
     quote: str | None = None
     index = open_index
@@ -688,7 +688,7 @@ def _expanded_procs(text: str) -> set[str]:
     """The procs and verbs an expansion declares with a body of its own."""
     found = set()
     for match in _PROC_DECLARATION.finditer(text):
-        close = _matching_paren(text, match.end() - 1)
+        close = matching_paren(text, match.end() - 1)
         if close is not None and text[close + 1 :].lstrip().startswith("{"):
             found.add(match.group(1))
     return found
@@ -770,7 +770,7 @@ class MacroProcs:
     """
 
     def __init__(self, define_rows: list[sqlite3.Row]) -> None:
-        self.macros = _MacroTable(define_rows)
+        self.macros = MacroTable(define_rows)
         self._cache: dict[tuple[str, str], MacroProc | None] = {}
 
     @classmethod
@@ -790,7 +790,7 @@ class MacroProcs:
             parent, _, last = header.rpartition("/")
             return MacroProc("type", header, last, parent, ())
         match = _PROC_HEADER.match(header)
-        if match is None or _matching_paren(header, match.end() - 1) != len(header) - 1:
+        if match is None or matching_paren(header, match.end() - 1) != len(header) - 1:
             return None
         parsed = parse_source(f"{header}\n\treturn\n".encode("utf-8", "replace"), "<macro>")
         procs = [s for s in parsed.symbols if s.kind in ("proc", "verb")]
@@ -1028,7 +1028,7 @@ def _same_signal_args(left: str, right: str, values: dict[str, str]) -> bool:
     ``COMSIG_MOB_EMOTED("spin")``. A variable can hold any value, so
     ``COMSIG_MOB_EMOTED(emote.key)`` reaches both.
     """
-    pairs = zip(_split_args(f"({left})"), _split_args(f"({right})"))
+    pairs = zip(split_args(f"({left})"), split_args(f"({right})"))
     for a, b in pairs:
         if a == b or not (_FIXED_SIGNAL_ARG_RE.match(a) and _FIXED_SIGNAL_ARG_RE.match(b)):
             continue

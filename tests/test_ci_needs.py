@@ -113,7 +113,7 @@ def test_a_new_needed_parameter_and_an_old_call(tmp_path: Path):
     new = "/obj/gun/proc/fire(target, mob/user)\n\tuser.drop()\n"
     report = _report(tmp_path, {"gun.dm": old, "use.dm": use}, {"gun.dm": new})
     assert _calls(report) == [("/obj/gun/proc/pull", 2, ("leaves out user, needed at gun.dm:2",))]
-    assert report.misfits == []
+    assert _misfits(report) == []
 
 
 def test_an_old_need_is_not_the_diffs_fault(tmp_path: Path):
@@ -121,7 +121,7 @@ def test_an_old_need_is_not_the_diffs_fault(tmp_path: Path):
     use = "/obj/gun/proc/pull()\n\tfire(1)\n"
     new = "/obj/gun/proc/fire(target, mob/user, silent)\n\tuser.drop()\n"
     report = _report(tmp_path, {"gun.dm": old, "use.dm": use}, {"gun.dm": new})
-    assert _calls(report) == [] and report.misfits == []
+    assert _calls(report) == [] and _misfits(report) == []
 
 
 @pytest.mark.parametrize(

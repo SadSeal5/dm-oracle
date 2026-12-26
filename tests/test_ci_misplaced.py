@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from test_ci_params import _report
+from test_ci_params import _misfits, _report
 
 from oracle import findings
 from oracle.ci import CIReport
@@ -41,7 +41,7 @@ def _check(tmp_path: Path, line: str) -> CIReport:
     ],
 )
 def test_a_delay_inside_the_callback(tmp_path: Path, line: str, delay: str | None):
-    found = [(item.callee, item.call.line, item.call.problems) for item in _check(tmp_path, line).misfits]
+    found = [(callee, number, problems) for callee, _, number, problems in _misfits(_check(tmp_path, line))]
     expected = ("addtimer", 10, (f"has no delay: {delay} is inside CALLBACK(...)",))
     # Said once, although the callback also gets one argument too many.
     assert found == ([expected] if delay else [])
@@ -61,15 +61,15 @@ def test_a_delay_inside_the_callback(tmp_path: Path, line: str, delay: str | Non
     ],
 )
 def test_types_joined_inside_the_parentheses(tmp_path: Path, line: str, problem: str):
-    found = [item.call.problems[0] for item in _check(tmp_path, f"{line}\n\t\treturn").misfits]
+    found = [item.problem for item in _check(tmp_path, f"{line}\n\t\treturn").findings]
     assert len(found) == bool(problem) and all(text.startswith(problem) for text in found)
 
 
 def test_the_watcher_does_not_call_it_harmless(tmp_path: Path):
     report = _check(tmp_path, "addtimer(CALLBACK(src, PROC_REF(stop), 5 SECONDS))")
-    assert [item.kind for item in findings.findings_of(report)] == [findings.MISPLACED]
+    assert [item.kind for item in report.findings] == [findings.MISPLACED]
 
 
 def test_old_ones_only_count_when_touched(tmp_path: Path):
     text = SETUP + "\n/obj/proc/go()\n\taddtimer(CALLBACK(src, PROC_REF(stop), 5 SECONDS))\n\treturn\n"
-    assert _report(tmp_path, {"a.dm": text}, {"a.dm": text.replace("return", "return 1")}).misfits == []
+    assert _report(tmp_path, {"a.dm": text}, {"a.dm": text.replace("return", "return 1")}).findings == []

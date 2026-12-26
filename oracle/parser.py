@@ -814,14 +814,14 @@ def _walk(
             _walk(child, source, current_type, out, proc_paths, lines, depth + 1, in_proc)
 
 
-# The characters that can change what `_blank_block_comments` keeps: a quote
+# The characters that can change what `blank_block_comments` keeps: a quote
 # opens a string, `/` may start a comment. Inside a string only a backslash
 # or the closing quote matter. Everything between them is copied in one slice.
 _COMMENT_SPECIAL = re.compile(r"[\"'/]")
 _STRING_SPECIAL = {'"': re.compile(r'[\\"]'), "'": re.compile(r"[\\']")}
 
 
-def _blank_block_comments(text: str) -> list[str]:
+def blank_block_comments(text: str) -> list[str]:
     """Return *text* as lines with block comments and line comments removed.
 
     Line numbering is preserved so a recovered define keeps its real line.
@@ -894,7 +894,7 @@ def _scan_defines(text: str) -> list[tuple[str, str | None, int]]:
     is exact; block comments are blanked first so a commented-out define is not
     indexed, and a trailing `\\` joins the continuation lines.
     """
-    lines = _blank_block_comments(text)
+    lines = blank_block_comments(text)
     defines: list[tuple[str, str | None, int]] = []
     index = 0
     while index < len(lines):
@@ -1403,7 +1403,7 @@ def _signal_name(arg: str) -> str | None:
         return match.group(1)
     match = PARAM_SIGNAL_RE.match(text)
     if match and _is_balanced(match.group(2)):
-        args = _split_args(f"({match.group(2)})")
+        args = split_args(f"({match.group(2)})")
         return f"{match.group(1)}({', '.join(' '.join(item.split()) for item in args)})"
     return None
 
@@ -1426,7 +1426,7 @@ def _signal_names(arg: str) -> list[str]:
     list_match = _LIST_ARG_RE.match(text)
     if list_match:
         names: list[str] = []
-        for item in _split_args(list_match.group(1)):
+        for item in split_args(list_match.group(1)):
             name = _signal_name(item)
             if name and name not in names:
                 names.append(name)
@@ -1435,7 +1435,7 @@ def _signal_names(arg: str) -> list[str]:
     return [single] if single else []
 
 
-def _split_args(text: str) -> list[str]:
+def split_args(text: str) -> list[str]:
     """Split a call's argument text on top-level commas.
 
     Strings and nested parentheses keep their commas; DM has no
@@ -1545,7 +1545,7 @@ def _args_of(node: Node, source: bytes) -> list[str]:
     args_node = _first_child_of_type(node, {"argument_list"})
     if args_node is None:
         return []
-    return _split_args(_text(args_node, source))
+    return split_args(_text(args_node, source))
 
 
 def _mark_consumed_proc_ref(
@@ -1589,7 +1589,7 @@ def _record_trait_signals(
     else:
         macro, target = _TRAIT_LIST_EMITS[func], receiver or "src"
         match = _LIST_ARG_RE.match(args[0]) if args else None
-        traits = _split_args(f"({match.group(1)})") if match else []
+        traits = split_args(f"({match.group(1)})") if match else []
     for trait in traits:
         if _CONSTANT_RE.match(trait):
             _record_signal(out, proc_paths, "emit", f"{macro}({trait})", target, None, node)

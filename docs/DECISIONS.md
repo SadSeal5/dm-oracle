@@ -134,3 +134,17 @@ This record was about `diff`, see D11.
   question sets back before working on it.
 - **Reverse if:** search quality becomes a goal again. The last version is in
   commit 9eb9401.
+
+## D12. One list of findings, not one list for each check
+
+- **Chosen:** every check yields the same `Finding`. In `ci --json` and the MCP
+  tool `oracle_ci`, `findings` replaces `parameters`, `misfits`, `misread`,
+  `replaced` and `slips`, and `--fail-on-findings` replaces `--fail-on-params`,
+  `--fail-on-replaced` and `--fail-on-slips`.
+- **Considered:** keeping the old keys and flags next to the new ones.
+- **Why:** a new check had to touch six other files, most of them only to add
+  one more key, table and flag.
+- **Cost:** a script that reads the old keys or passes the old flags has to
+  change. `oracle check` and the GitHub Action have none of them.
+- **Reverse if:** somebody needs to gate on one kind alone. Then add an option
+  that takes the names of kinds.

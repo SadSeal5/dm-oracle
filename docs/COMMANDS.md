@@ -97,7 +97,7 @@ oracle -r <repo> ci --staged              # pre-commit hook
 oracle -r <repo> ci --diff change.patch   # pre-generated patch, or '-' for stdin
 oracle -r <repo> ci --base-rev origin/main  # name procs removed from surviving files
 oracle -r <repo> ci --fail-on-affected --json
-oracle -r <repo> ci --fail-on-params --base-rev HEAD  # calls left on the old parameters
+oracle -r <repo> ci --fail-on-findings --base-rev HEAD  # mistakes in the change, or left behind
 ```
 
 It parses the unified diff, maps every hunk to the symbols whose line span it
@@ -142,90 +142,32 @@ var defaults that use it, through other defines too, and follows them
 downstream. Other code, such as a declaration removed without `--base-rev`, is
 marked as unknown. Blank lines, comments and `#undef` do not count.
 
-When a proc's parameters changed, "old parameters still in use" (`parameters` in
-`--json`) lists the calls and overrides that still fit the old ones: an argument
-that now lands in another parameter, one too many, a named argument that is
-gone, or an override that reads its arguments in the old order. The DM compiler
-accepts most of these. Plain calls, `..()`, `CALLBACK`, `new` and `AddComponent`
-are covered. A call the diff changed is taken as already updated.
-`--fail-on-params` exits 1 when the list is not empty. Without `--base-rev`, only
-a proc header with its full path on one line is compared.
+"Possible mistakes" (`findings` in `--json`) lists what the DM compiler accepts and still
+goes wrong, in the lines of the diff or left behind by them. `--fail-on-findings` exits 1 when
+the list is not empty. `audit` and `check` list the same kinds.
+
+| Kind | Example |
+| --- | --- |
+| leaves out an argument the callee needs | BYOND passes `null`, and the callee reads a var of it before testing it |
+| closes a parenthesis in the wrong place | `addtimer(CALLBACK(src, PROC_REF(stop), 5 SECONDS))` runs at once; `istype(thing, /obj/a \|\| /obj/b)` tests only `/obj/a` |
+| gives an argument to the wrong parameter | `hit(user, word)` where `word` is the third parameter |
+| still fits the old parameters | the diff changed the parameters of a proc, and this call or override was left as it was |
+| calls something the PR removes | the proc is gone, and no parent has it |
+| is defined again in the same file | only the last definition runs, so the code of the first is lost; or an empty header stops the `..()` of the last |
+| has its parameters in another order than its parent | a call through the parent gives the override the wrong values |
+| cannot do what the line says | `x = x`, a `switch` value or list key written twice, `min()` or `max()` of one number, a var read where it was just found null |
+| passes an argument its callee does not take | BYOND drops it without a word; often harmless |
 
 ```
-/atom/proc/set_hud_image_state  call in /datum/component/life_link/proc/update_med_hud_health
-    code/datums/components/life_link.dm:126  argument 2 is hud_icon, was hud_state
+still fits the old parameters (1)
+code/datums/components/life_link.dm:126  /atom/proc/set_hud_image_state
+    argument 2 is hud_icon, was hud_state
 ```
 
-Calls the diff wrote or changed are checked as well: "arguments that do not fit
-the callee" (`misfits` in `--json`) lists those that pass too many arguments, or
-a named one that does not exist. BYOND drops the extra ones without a word. A
-callee that has `...` in its header or uses `args` takes anything, and an
-override with a longer list counts too. A handler left in `UnregisterSignal` is not
-listed when the same file registers it for that signal.
-
-The same list has the calls that leave out an argument the callee needs, one it
-reads a var or calls a proc of before testing it. BYOND passes `null`, and the
-callee stops with a runtime error. A needed parameter that the diff adds is also
-looked for in the calls the diff did not touch. `--fail-on-params` covers both.
-
-```
-/datum/element/table_smash/proc/tablelimbsmash
-    code/datums/elements/table_smash.dm:107  leaves out table, needed at code/datums/elements/table_smash.dm:177
-```
-
-Two mistakes with a parenthesis are in it as well. `addtimer(CALLBACK(src,
-PROC_REF(stop), 5 SECONDS))` gives the delay to the callback, so the timer runs at
-once. `istype(thing, /obj/a || /obj/b)` tests only `/obj/a`; the same goes for
-`&&`, `ispath` and `locate`.
-
-```
-addtimer  code/modules/mob/living/basic/pets/orbie/orbie_ai.dm:164  has no delay: index * 0.5 SECONDS is inside CALLBACK(...)
-istype    code/modules/cargo/bounties/virus.dm:27  tests only /obj/item/reagent_containers: || is inside the parentheses, so the rest is ignored
-```
-
-An argument that reaches the parameter next to its own is in it too. The call is
-reported when the argument is named like another parameter, or its declared type
-fits only another one, and the call gives that one nothing else. The type does not
-count when the proc itself tests the parameter for a type its header rules out.
-
-```
-/proc/make_knowledge_entry
-    code/modules/antagonists/heretic/heretic_antag.dm:967  argument 2, category, goes to path, but category is number 3
-```
-
-The same happens when an override has its parameters in another order than the
-proc it overrides, since most calls go through the parent. "Overrides with another
-parameter order" (`misread` in `--json`) lists an override in the diff that reads such
-a parameter, with a call that reaches it. `--fail-on-params` covers these as well.
-
-```
-/obj/item/fishing_lure/lucky_coin/proc/on_fishing_rod_slotted  code/modules/fishing/bait.dm:236
-    reads rod as argument 1, its parent takes that as 2; called at code/modules/fishing/fishing_rod.dm:635
-```
-
-DM also accepts a proc that is defined twice for one type, and runs only the last
-definition. "Procs defined again below" (`replaced` in `--json`)
-lists a definition the diff touches, or replaces, whose code is lost because the
-last one in the file does not call `..()`. Most often a proc was copied and its
-path left as it was. `--fail-on-replaced` exits 1 when the list is not empty.
-
-```
-/datum/voice_of_god_command/walk/proc/execute  code/datums/voice_of_god_command.dm:355  never runs, replaced by line 364
-```
-
-An empty header left above the real definition is listed too: the `..()` of the
-last one ends there, returns null, and the parent proc never runs.
-
-"Lines that cannot do what they say" (`slips` in `--json`) lists five more mistakes
-in the lines of the diff, and `--fail-on-slips` exits 1 for them: a var assigned to
-itself, a `switch` value that an earlier case takes, a key that is twice in one
-`list(...)`, `min()` or `max()` of one number, and a var that is read where the code
-has just found it null.
-
-```
-/datum/disease/transformation/proc/Copy  code/datums/diseases/transformation.dm:31  assigns D.new_form to itself
-/mob/living/basic/bot/proc/ejectpai  code/modules/mob/living/basic/bots/_bots.dm:744  reads mind, which is null there after the test in line 743
-```
+Plain calls, `..()`, `CALLBACK`, `new` and `AddComponent` are covered. A call the diff
+changed is taken as already updated. Without `--base-rev`, the old parameters are known only
+for a proc header with its full path on one line. [ARCHITECTURE.md](ARCHITECTURE.md) says
+what each check leaves out, and why.
 
 A changed `var` line on a type seeds only the procs that mention that var as a
 whole word: on the type, on its subtypes, and, for an override such as

@@ -29,7 +29,7 @@ from urllib.parse import quote
 
 from . import ci, store
 from .config import RepoPaths
-from .findings import Finding, findings_of
+from .findings import Finding
 from .github import code, finding_lines
 from .indexer import run_index
 
@@ -207,7 +207,8 @@ def check(pull: PullRequest, base: str, paths: RepoPaths) -> Result:
         conn = store.connect(paths.db_path)
         try:
             diffs = ci.parse_unified_diff(ci.git_diff(paths.root, base=base))
-            result.findings = findings_of(ci.analyze_diff(conn, paths.root, diffs, base_rev=base, depth=0))
+            old_sources = ci.read_old_sources(paths.root, diffs, base)
+            result.findings = ci.find_mistakes(conn, paths.root, diffs, old_sources).findings
         finally:
             conn.close()
     except Exception as exc:  # One odd pull request must not hide the results of the others.

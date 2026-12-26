@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Iterable
 
 from . import untrusted
-from .arguments import _params, _signature
-from .signatures import FileCode
+from .arguments import param_names, signature_of
+from .codebase import FileCode
 
 _COMMENT = re.compile(r"^\s*(?://+|/\*+|\*+/?)\s?")
 _DEFINE = re.compile(r"^(\s*)#\s*define\s+(\w+)(?:\([^)]*\))?\s*(.*?)\s*(?://.*)?$")
@@ -200,16 +200,16 @@ def _sent_by_defines(conn: sqlite3.Connection, macro: str) -> list[Sender]:
             "WHERE instr(d.value, ?) AND instr(d.value, 'SEND_') ORDER BY f.path, d.line",
             (macro,),
         )
-        if (passes := _passed_in(FileCode(row["value"]).calls(), macro)) is not None
+        if (passes := passed_in(FileCode(row["value"]).calls(), macro)) is not None
     ]
 
 
 def _passes(codes: _Sources, row: sqlite3.Row) -> tuple[str, ...] | None:
     """The arguments behind the signal in the `SEND_SIGNAL` on this line."""
-    return _passed_in(codes.code(row["file"]).calls(row["line"]), row["signal"].partition("(")[0])
+    return passed_in(codes.code(row["file"]).calls(row["line"]), row["signal"].partition("(")[0])
 
 
-def _passed_in(calls: Iterable[tuple[str, list[str], int, int]], macro: str) -> tuple[str, ...] | None:
+def passed_in(calls: Iterable[tuple[str, list[str], int, int]], macro: str) -> tuple[str, ...] | None:
     found = {
         tuple(" ".join(argument.split()) for argument in arguments[index + 1 :])
         for name, arguments, _first, _last in calls
@@ -251,7 +251,7 @@ def _not_passed(
     conn: sqlite3.Connection, handler: str, signal: str, senders: list[Sender]
 ) -> tuple[str, ...]:
     passed = [sender.passes for sender in senders if sender.signal == signal]
-    params, signature = _params(conn, handler), _signature(conn, handler)
+    params, signature = param_names(conn, handler), signature_of(conn, handler)
     if not passed or None in passed or any("##" in item for sent in passed for item in sent or ()) or params is None or signature is None or signature.open_ended:
         return ()
     # The source of the signal comes first.

@@ -65,7 +65,7 @@ def _existing_files(conn: sqlite3.Connection) -> dict[str, sqlite3.Row]:
     return {row["path"]: row for row in conn.execute("SELECT id, path, sha1, mtime, size FROM files")}
 
 
-def _stored_defines(conn: sqlite3.Connection) -> dict[str, str] | None:
+def stored_defines(conn: sqlite3.Connection) -> dict[str, str] | None:
     """The build defines the index was built with, or None when preprocessing is off."""
     try:
         raw = store.get_meta(conn, "preprocess_defines", "off")
@@ -516,7 +516,7 @@ def run_index(
         conn.close()
         raise
     try:
-        stored = _stored_defines(conn)
+        stored = stored_defines(conn)
         if isinstance(defines, str):  # "keep"
             defines = stored
         elif defines != stored:
@@ -678,7 +678,7 @@ def ensure_fresh(paths: RepoPaths, quiet: bool = True) -> IndexReport | None:
         needs_resolve = store.get_meta(conn, "needs_resolve") == "1"
         # Re-parse with the same build defines the index was built with, or an
         # `#ifndef` branch the build excluded would come back on refresh.
-        defines = _stored_defines(conn)
+        defines = stored_defines(conn)
         existing = _existing_files(conn)
         changed: list[tuple[Path, str, object, str, bytes]] = []
         fingerprint_updates: list[tuple[float, int, str, str]] = []
