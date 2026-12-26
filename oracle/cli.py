@@ -879,7 +879,7 @@ def audit(
     import json
     from itertools import groupby
 
-    from .findings import EXTRA, findings_of
+    from .findings import EXTRA, findings_of, grouped
 
     conn = _conn(ctx)
     prefix = path.replace("\\", "/").removeprefix("./")
@@ -888,18 +888,33 @@ def audit(
         found = [item for item in found if item.kind != EXTRA]
     if as_json:
         rows = [
-            {"kind": item.kind, "file": item.file, "line": item.line, "subject": item.subject, "problem": item.problem}
-            for item in found
+            {
+                "kind": item.kind,
+                "file": item.file,
+                "line": item.line,
+                "subject": item.subject,
+                "problem": item.problem,
+                "also_at": [f"{other.file}:{other.line}" for other in others],
+            }
+            for item, others in grouped(found)
         ]
         console.print_json(json.dumps(rows))
         return
-    for kind, items in groupby(found, key=lambda item: item.kind):
+    shown = grouped(found)
+    for kind, items in groupby(shown, key=lambda entry: entry[0].kind):
         rows = list(items)
         console.print(f"\n[bold]{escape(kind)}[/] [dim]({len(rows):,})[/]")
-        for item in rows:
+        for item, others in rows:
             console.print(f"[cyan]{escape(item.file)}:{item.line}[/]  {escape(item.subject)}", soft_wrap=True, highlight=False)
             console.print(f"    [red]{escape(item.problem)}[/]", soft_wrap=True, highlight=False)
-    console.print(f"\n[bold]{len(found):,}[/] finding(s). Read each one before changing code: some are harmless.")
+            if others:
+                places = ", ".join(f"{other.file}:{other.line}" for other in others[:3])
+                console.print(
+                    f"    [dim]the same at {len(others)} more places: {escape(places)}, ... (--json lists all)[/]",
+                    soft_wrap=True,
+                    highlight=False,
+                )
+    console.print(f"\n[bold]{len(shown):,}[/] finding(s). Read each one before changing code: some are harmless.")
 
 
 @app.command("eval")

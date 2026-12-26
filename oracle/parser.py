@@ -79,6 +79,7 @@ def _shorten_deep_headers(source: bytes) -> bytes:
 # `#define NAME value` and `#define NAME(params) value`. The name is a C-style
 # identifier; the parameter list cannot contain parentheses.
 _DEFINE_LINE = re.compile(r"^\s*#define\s+([A-Za-z_]\w*)(\(([^()]*)\))?\s*(.*)$")
+_CODE_HEADER_RE = re.compile(r"([\w/]+)\s*\(")
 _ALL_CAPS_PROC_RE = re.compile(r"^[A-Z][A-Z0-9]*_[A-Z0-9_]*$")
 
 PROC_SEGMENT = "proc"
@@ -461,6 +462,61 @@ def _unbalanced_parens(text: str) -> bool:
     return depth != 0
 
 
+class _BlockProc:
+    """One proc of a `proc` block. Reads like the node the grammar has for a proc of its own."""
+
+    def __init__(self, block: Node, children: list[Node]) -> None:
+        self.type = block.type
+        self.children = children
+        # A comment after the body belongs to whatever comes next.
+        last = next(child for child in reversed(children) if child.type != "comment")
+        self.start_byte, self.start_point = children[0].start_byte, children[0].start_point
+        self.end_byte, self.end_point = last.end_byte, last.end_point
+        self.has_error = any(child.has_error for child in children)
+
+    def child_by_field_name(self, name: str) -> Node | None:
+        return self.children[0] if name == "name" else None
+
+
+def _block_procs(node: Node, source: bytes) -> list[Node]:
+    """The procs of one declaration.
+
+    `proc` on a line of its own can stand above any number of indented procs.
+    The grammar makes one node of that block, with a name, parameters and a
+    body for each of them in a row.
+    """
+    parts: list[list[Node]] = []
+    for index, child in enumerate(node.children):
+        if (
+            child.type == "identifier"
+            and node.field_name_for_child(index) == "name"
+            and source[child.end_byte :].lstrip(b" \t")[:1] == b"("
+        ):
+            parts.append([])
+        if parts:
+            parts[-1].append(child)
+    return [_BlockProc(node, part) for part in parts] if len(parts) > 1 else [node]  # type: ignore[misc]
+
+
+def _stands_in_code(name: str, lines: list[str], index: int) -> bool:
+    """Whether `name(` starts the line *index* and stands below a proc header or an `if (...)`, so that it is a call.
+
+    A type holds its members, and its line has no parentheses. After a syntax
+    it does not know, the grammar can take the rest of a body for definitions.
+    """
+    start = lines[index].lstrip()
+    indent = lines[index].removesuffix(start)
+    if not indent or not start.startswith(f"{name}("):
+        return False
+    for line in reversed(lines[:index]):
+        code = line.lstrip()
+        above = line[: len(line) - len(code)]
+        if code and not code.startswith(("#", "/*", "//", "*")) and len(above) < len(indent):
+            header = _CODE_HEADER_RE.match(code)
+            return bool(header and indent.startswith(above) and not _ALL_CAPS_PROC_RE.match(header[1]))
+    return False
+
+
 def _is_bogus_proc_override(
     node: Node,
     source: bytes,
@@ -485,6 +541,66 @@ def _is_bogus_proc_override(
             if stripped and not stripped.startswith(("\n", "\r")):
                 return True
     return False
+
+
+def _record_proc(
+    node: Node,
+    source: bytes,
+    current_type: str | None,
+    out: ParsedFile,
+    proc_paths: dict[int, str],
+    lines: list[str],
+    depth: int,
+) -> None:
+    """Record one proc or verb, with its parameters, locals and everything in its body."""
+    raw = _path_text(node, source)
+    if not raw:
+        return
+    name = raw.rsplit("/", 1)[-1]
+    name = name.split("(", 1)[0].strip()
+    if not name:
+        return
+    body = _body_node(node)
+    body_text = _text(body, source) if body else ""
+    if _is_bogus_proc_override(node, source, name, body, body_text, current_type) or _stands_in_code(
+        name, lines, node.start_point[0]
+    ):
+        return
+    is_verb = node.type in VERB_NODES
+    kind = "verb" if is_verb else "proc"
+    segment = VERB_SEGMENT if is_verb else PROC_SEGMENT
+    if current_type:
+        path = _join_path(current_type, f"{segment}/{name}")
+    else:
+        path = f"/{segment}/{name}"
+    symbol = ParsedSymbol(
+        kind=kind,
+        path=path,
+        name=name,
+        parent=_split_owner(path, segment) or current_type,
+        signature=_signature(node, source, body, path),
+        start_line=node.start_point[0] + 1,
+        end_line=node.end_point[0] + 1,
+        start_byte=node.start_byte,
+        end_byte=node.end_byte,
+        flags=_flags(node, source),
+        doc=_doc_comment(source, node.start_point[0] + 1, lines),
+        body=body_text,
+        node=node,
+    )
+    symbol.body_hash = hashlib.sha1(
+        symbol.body.encode("utf-8", "replace")
+    ).hexdigest()
+    out.symbols.append(symbol)
+    proc_paths[node.start_byte] = path
+    if isinstance(node, _BlockProc):
+        # A call looks for its proc among the nodes around it, and the node of the block holds several.
+        proc_paths.update((child.start_byte, path) for child in node.children)
+    out.params.extend(_extract_params(node, source, path))
+    if body is not None:
+        out.locals.extend(_extract_locals(body, source, path))
+        out.narrowings.extend(_extract_narrowings(body, source, path))
+    _walk(node, source, current_type, out, proc_paths, lines, depth + 1, True)
 
 
 def _walk(
@@ -626,49 +742,8 @@ def _walk(
                 # DM has no nested procs; a proc node inside a body is a
                 # grammar artefact, not a declaration.
                 continue
-            raw = _path_text(child, source)
-            if not raw:
-                continue
-            name = raw.rsplit("/", 1)[-1]
-            name = name.split("(", 1)[0].strip()
-            if not name:
-                continue
-            body = _body_node(child)
-            body_text = _text(body, source) if body else ""
-            if _is_bogus_proc_override(child, source, name, body, body_text, current_type):
-                continue
-            is_verb = ntype in VERB_NODES
-            kind = "verb" if is_verb else "proc"
-            segment = VERB_SEGMENT if is_verb else PROC_SEGMENT
-            if current_type:
-                path = _join_path(current_type, f"{segment}/{name}")
-            else:
-                path = f"/{segment}/{name}"
-            symbol = ParsedSymbol(
-                kind=kind,
-                path=path,
-                name=name,
-                parent=_split_owner(path, segment) or current_type,
-                signature=_signature(child, source, body, path),
-                start_line=child.start_point[0] + 1,
-                end_line=child.end_point[0] + 1,
-                start_byte=child.start_byte,
-                end_byte=child.end_byte,
-                flags=_flags(child, source),
-                doc=_doc_comment(source, child.start_point[0] + 1, lines),
-                body=body_text,
-                node=child,
-            )
-            symbol.body_hash = hashlib.sha1(
-                symbol.body.encode("utf-8", "replace")
-            ).hexdigest()
-            out.symbols.append(symbol)
-            proc_paths[child.start_byte] = path
-            out.params.extend(_extract_params(child, source, path))
-            if body is not None:
-                out.locals.extend(_extract_locals(body, source, path))
-                out.narrowings.extend(_extract_narrowings(body, source, path))
-            _walk(child, source, current_type, out, proc_paths, lines, depth + 1, True)
+            for proc in _block_procs(child, source):
+                _record_proc(proc, source, current_type, out, proc_paths, lines, depth)
             continue
 
         if ntype in VAR_NODES:

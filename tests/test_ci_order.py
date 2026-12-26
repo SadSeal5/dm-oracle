@@ -51,6 +51,8 @@ def _check(tmp_path: Path, line: str) -> CIReport:
         ("hit(user, target, word = word)", []),
         ("hit(user, target, word, word)", []),
         ("hit(user, target, word, \"tackle\")", []),
+        # Leaves it out on purpose.
+        ("hit(user, target, word, null)", []),
         ("hit(user, target, word + 1)", []),
         # Both are atoms: looking back from the target is something one can want.
         ("look(target, src)", []),
@@ -66,6 +68,25 @@ def test_an_argument_at_the_place_of_another(tmp_path: Path, line: str, problems
     report = _check(tmp_path, line)
     assert [problem for item in report.misfits for problem in item.call.problems] == problems
     assert [item.kind for item in findings.findings_of(report)] == [findings.MISORDERED] * bool(problems)
+
+
+@pytest.mark.parametrize(
+    ("others", "problems"),
+    [
+        (["hit(target, 1)", "hit(target, 2)"], 0),
+        (["hit(target, 1)"], 1),
+        # The usual order is the other one.
+        (["hit(target, 1)", "hit(target, 2)", *["hit(user, target)"] * 4], 1),
+    ],
+)
+def test_what_many_files_pass_is_meant(tmp_path: Path, others: list[str], problems: int):
+    files = {
+        f"other{number}.dm": f"/obj/proc/other{number}(user, target)\n\t{call}\n" for number, call in enumerate(others)
+    }
+    old = f"{SETUP}\n/obj/proc/go(target)\n\treturn\n"
+    new = old.replace("\treturn\n", "\thit(target, 0)\n")
+    report = _report(tmp_path, {"a.dm": old, **files}, {"a.dm": new, **files})
+    assert sum(len(item.call.problems) for item in report.misfits) == problems
 
 
 def test_a_type_test_around_the_call_counts(tmp_path: Path):
@@ -186,3 +207,56 @@ def test_a_signal_handler(tmp_path: Path, sent: str, found: int):
         f"/obj/proc/put(obj/lure/lure, obj/rod, slot, user)\n\tSEND_SIGNAL(lure, COMSIG_SLOTTED, {sent})\n"
     )
     assert len(_misread(tmp_path, old, "/obj/lure/led/slotted(obj/rod, slot)\n\trod.glow()")) == found
+
+
+def test_calls_that_use_the_order_of_the_override(tmp_path: Path):
+    """The override is meant to differ when others call it its own way. Its own recursion says nothing."""
+    header = "/obj/car/move(mob/user, direction)\n\tuser.sit(direction)"
+    assert _misread(tmp_path, BASE, f"{header}\n/mob/proc/ride(obj/car/car)\n\tcar.move(src, 4)") == []
+    (tmp_path / "again").mkdir()
+    assert len(_misread(tmp_path / "again", BASE, f"{header}\n\tmove(user, direction)")) == 1
+
+
+def test_an_override_that_follows_another(tmp_path: Path):
+    """What the first one changed is reported there, not at each one below it."""
+    header = "/obj/car/move(mob/user, direction)\n\tuser.sit(direction)"
+    found = _misread(tmp_path, BASE, f"{header}\n/obj/car/fast{header.removeprefix('/obj/car')}")
+    assert [path for path, *_ in found] == ["/obj/car/proc/move"]
+
+
+def test_an_override_that_follows_an_empty_one(tmp_path: Path):
+    """`process(mob, delta)` of one kind of object is called its own way, though its first definition does nothing."""
+    first = "/obj/car/move(mob/user, direction)\n\treturn"
+    second = "/obj/car/fast/move(mob/user, direction)\n\tuser.sit(direction)"
+    call = "/mob/proc/ride(obj/car/car)\n\tcar.move(src, 4)"
+    assert _misread(tmp_path, BASE, f"{first}\n{second}\n{call}") == []
+    (tmp_path / "again").mkdir()
+    assert len(_misread(tmp_path / "again", BASE, f"{first}\n{second}")) == 1
+
+
+def test_a_call_that_gives_the_type_of_the_override(tmp_path: Path):
+    old = (
+        "/obj/card\n/obj/desk/proc/scan(mob/user, obj/card/card)\n\treturn\n"
+        "/obj/desk/proc/use(obj/card/held, mob/user)\n\tscan({})\n"
+    )
+    override = "/obj/desk/till/scan(obj/card/card)\n\tcard.pay()"
+    assert _misread(tmp_path, old.format("held"), override) == []
+    (tmp_path / "again").mkdir()
+    assert len(_misread(tmp_path / "again", old.format("user"), override)) == 1
+
+
+def test_an_override_with_the_names_swapped(tmp_path: Path):
+    """The types say that its `P` is the parent's `O`."""
+    old = (
+        "/obj/shot\n/datum/ammo/proc/hit(atom/target, angle, obj/shot/O)\n\treturn\n"
+        "/obj/shot/proc/land(datum/ammo/ammo, atom/A)\n\tammo.hit(A, 90, src)\n"
+    )
+    assert _misread(tmp_path, old, "/datum/ammo/hot/hit(atom/O, angle, obj/shot/P)\n\tburn(O, P)") == []
+    (tmp_path / "again").mkdir()
+    assert len(_misread(tmp_path / "again", old, "/datum/ammo/hot/hit(obj/shot/O, angle)\n\tburn(O)")) == 1
+
+
+@pytest.mark.parametrize(("parent_call", "found"), [("", 0), ("\t..()\n", 1)])
+def test_a_caller_the_type_replaces(tmp_path: Path, parent_call: str, found: int):
+    override = "/obj/car/move(mob/user, direction)\n\tuser.sit(direction)\n"
+    assert len(_misread(tmp_path, BASE, f"{override}/obj/car/drive(mob/user)\n\tuser.sit()\n{parent_call}")) == found

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from oracle.parser import parse_file
+from oracle.parser import _stands_in_code, parse_file
 
 SNIPPET = '''/// A test item.
 /obj/item/thing
@@ -431,3 +431,42 @@ def test_chain_level_span_is_not_taken_from_a_subtype_proc(tmp_path: Path) -> No
     own = max(item, key=lambda s: s.end_byte - s.start_byte)
     assert (own.start_line, own.end_line) == (1, 2)
     assert source.encode()[own.start_byte : own.end_byte].decode().endswith("var/force = 1")
+
+
+def test_every_proc_of_a_block_is_one_of_its_own(tmp_path: Path) -> None:
+    """`proc` on a line of its own can stand above several procs."""
+    source = (
+        "/obj/lamp\n\tproc\n\t\tlit(power)\n\t\t\treturn power\n\n\t\t// Off.\n\t\tdim(mob/user, step)\n"
+        "\t\t\tvar/left = step\n\t\t\tlit(left)\n\n\tproc/glow(colour)\n\t\treturn\n"
+    )
+    path = tmp_path / "a.dm"
+    path.write_text(source)
+    parsed = parse_file(path, tmp_path)
+    procs = [(item.path, item.start_line, item.end_line) for item in parsed.symbols if item.kind == "proc"]
+    assert procs == [("/obj/lamp/proc/lit", 3, 4), ("/obj/lamp/proc/dim", 7, 9), ("/obj/lamp/proc/glow", 11, 12)]
+    assert [(path, name) for path, name, *_ in parsed.params] == [
+        ("/obj/lamp/proc/lit", "power"),
+        ("/obj/lamp/proc/dim", "user"),
+        ("/obj/lamp/proc/dim", "step"),
+        ("/obj/lamp/proc/glow", "colour"),
+    ]
+    assert [(call.callee_raw, call.caller_path) for call in parsed.calls if call.callee_raw == "lit"] == [
+        ("lit", "/obj/lamp/proc/dim")
+    ]
+
+
+def test_a_call_the_grammar_takes_for_a_definition() -> None:
+    """After what it cannot read, the grammar makes `glow()` in a body a proc of the type."""
+    code = (
+        "/obj/lamp/proc/lit(mob/user)\n    if(user)\n        dim(user)\n\n    // Now.\n    glow()\n"
+        "/obj/lamp // (old)\n\ttext = {\"\nLeft click (or both)\n\"}\n\tdim(user)\n\t\treturn\n"
+        "ADMIN_ONLY(x)\n\tglow()\n"
+    )
+    lines = code.splitlines()
+    found = [
+        number
+        for number, line in enumerate(lines, 1)
+        for name in ("dim", "glow")
+        if _stands_in_code(name, lines, number - 1)
+    ]
+    assert found == [3, 6]

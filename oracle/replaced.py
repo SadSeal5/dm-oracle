@@ -14,7 +14,7 @@ import re
 import sqlite3
 from dataclasses import dataclass
 
-from .signatures import Checker
+from .signatures import Checker, FileCode
 
 _DIRECTIVE = re.compile(r"\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b")
 _PARENT_CALL = re.compile(r"(?<!\.)\.\.\s*\(")
@@ -79,6 +79,7 @@ def find_replaced(checker: Checker) -> list[Replaced]:
         if code is None:
             continue
         branches: list[dict[int, int]] | None = None
+        exact: FileCode | None = None
         for first, last in _pairs(checker.conn, file):
             if not any(checker._is_touched(file, row["start_line"], row["end_line"]) for row in (first, last)):
                 continue
@@ -100,8 +101,25 @@ def find_replaced(checker: Checker) -> list[Replaced]:
             if any(other.get(group, branch) != branch for group, branch in one.items()):
                 # `#if` and its `#else`: only one of them is compiled.
                 continue
+            if not hides_parent and _is_kept(exact := exact or _exact(checker, file), first, last):
+                continue
             found.append(Replaced(first["path"], file, first["start_line"], last["start_line"], hides_parent))
     return found
+
+
+def _exact(checker: Checker, file: str) -> FileCode:
+    """The code of *file* with its strings, which `Checker` leaves out."""
+    return FileCode((checker.root / file).read_text(encoding="utf-8", errors="replace"), keep_strings=True)
+
+
+def _is_kept(code: FileCode, first: sqlite3.Row, last: sqlite3.Row) -> bool:
+    """Whether the later definition has every line of the first one in the same order."""
+    old, new = (
+        [line.strip() for line in code.lines(row["start_line"], row["end_line"]).split("\n")[1:] if line.strip()]
+        for row in (first, last)
+    )
+    later = iter(new)
+    return all(line in later for line in old)
 
 
 def _pairs(conn: sqlite3.Connection, file: str) -> list[tuple[sqlite3.Row, sqlite3.Row]]:
