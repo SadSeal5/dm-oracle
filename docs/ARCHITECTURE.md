@@ -1069,7 +1069,9 @@ clean one. `all` adds the findings of `audit`, without those the change already 
 listed apart. New code counts even when nothing calls it yet, since it was written to be called.
 
 **A removed override.** Its calls reach the parent proc now, and that works. They are in the
-impact report but not a finding. In the merge above they were 5 of 14.
+impact report but not a finding. In the merge above they were 5 of 14 findings. The other nine
+were old calls in changed files, which `order.py` did not tell apart from changed lines. Now that
+merge has one finding, an argument too many.
 
 **On GitHub.** The action checks out the merge of the pull request with the target branch and
 compares it with its first parent, so a call that fits the code the branch was made from, but not
