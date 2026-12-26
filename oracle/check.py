@@ -203,7 +203,7 @@ def run(paths: RepoPaths, mode: str = INTERACTION, base: str = "HEAD", quiet: bo
             if mode == INTERACTION:
                 every, found = found, findings_of(interactions(report, _Before(conn, root, diffs, start, old_sources)))
                 between = set(found)
-                result.inside = len(grouped([item for item in every if item not in between]))
+                result.inside = len(grouped([item for item in every if item not in between and item.kind != EXTRA]))
             if _is_cut(report):
                 result.notes.append("The change removes so much that not every call left behind is listed.")
         result.change, result.harmless = _split(conn, root, found, written=True)

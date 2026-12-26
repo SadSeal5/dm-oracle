@@ -34,6 +34,7 @@ ALONE = """/obj/pan/proc/fry(obj/source)
 
 /obj/pan/proc/turn_over(side)
 	side = min(1 - side)
+	stir(1)
 """
 
 
@@ -71,9 +72,10 @@ def test_only_where_the_change_meets_the_old_code(game: Path):
     (game / "stove.dm").write_text(STOVE)
     (game / "pan.dm").write_text(ALONE + "\n/obj/pan/proc/use()\n\theat()\n\theat(src, 1)\n")
     found = _check(game)
-    assert _places(found["change"]) == [(findings.MISSING, "pan.dm", 11)]
-    assert _places(found["harmless"]) == [(findings.EXTRA, "pan.dm", 12)]
-    # `fry()` without its argument and `min(1 - side)`. The mistake that was there before is not counted.
+    assert _places(found["change"]) == [(findings.MISSING, "pan.dm", 12)]
+    assert _places(found["harmless"]) == [(findings.EXTRA, "pan.dm", 13)]
+    # `fry()` without its argument and `min(1 - side)`. `stir(1)` is harmless, and
+    # the mistake that was there before is not of this change.
     assert found["inside_new_code"] == 2 and found["old"] == []
 
 
@@ -222,7 +224,7 @@ def test_a_folder_inside_a_repository_is_an_error(game: Path):
 def test_the_text_output(game: Path):
     (game / "pan.dm").write_text(ALONE + "\n/obj/pan/proc/use()\n\theat()\n")
     output = " ".join(CliRunner().invoke(app, ["-r", str(game), "check"]).output.split())
-    assert "pan.dm:11 /obj/proc/heat" in output
+    assert "pan.dm:12 /obj/proc/heat" in output
     assert "1 possible mistake where this change meets the rest of the code 2 more possible mistakes are inside" in output
 
 

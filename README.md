@@ -83,8 +83,9 @@ jobs:
 
 It needs no token and no other step, and works for pull requests from forks. The
 findings are marked on the lines of the pull request, as far as GitHub shows them (it
-stops after a few), and the summary of the run lists them all. A codebase the size of
-tgstation takes two to three minutes, a pull request without `.dm` files a few seconds.
+stops after a few), and the summary of the run lists them all. For a codebase the size of
+tgstation it takes about two minutes, with `mode: all` up to four. A pull request without `.dm` files
+takes a few seconds.
 
 | input | default | |
 |---|---|---|
