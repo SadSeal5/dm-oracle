@@ -215,7 +215,7 @@ def test_ci_depth_zero_lists_users_without_a_walk(tmp_path: Path) -> None:
 def test_ci_says_when_it_expands_only_some_users(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(ci, "MEMBER_LIMIT", 2)
+    monkeypatch.setattr(ci.impact, "MEMBER_LIMIT", 2)
     report = _report(tmp_path, DEFINES.replace("MAX_HEAT 500", "MAX_HEAT 400"))
 
     assert "3 procs use MAX_HEAT; only 2 were expanded" in report.notes

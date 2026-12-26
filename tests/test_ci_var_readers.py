@@ -74,7 +74,7 @@ def test_var_names_are_recorded_per_type(tmp_path: Path) -> None:
 def test_a_cut_list_is_reported_not_silent(tmp_path: Path, monkeypatch) -> None:
     conn = _setup(tmp_path)
     try:
-        monkeypatch.setattr(ci, "MEMBER_LIMIT", 0)
+        monkeypatch.setattr(ci.impact, "MEMBER_LIMIT", 0)
         notes: list[str] = []
         diffs = _diffs(VAR_HUNK)
         hits = ci.changed_symbols(conn, diffs)
@@ -91,7 +91,7 @@ def test_a_cut_list_is_reported_not_silent(tmp_path: Path, monkeypatch) -> None:
 def test_analysis_report_carries_the_notes(tmp_path: Path, monkeypatch) -> None:
     conn = _setup(tmp_path)
     try:
-        monkeypatch.setattr(ci, "MEMBER_LIMIT", 0)
+        monkeypatch.setattr(ci.impact, "MEMBER_LIMIT", 0)
         diffs = _diffs(VAR_HUNK)
         report = ci.analyze_diff(conn, tmp_path, diffs)
         assert report.notes

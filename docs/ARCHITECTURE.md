@@ -8,8 +8,14 @@ non-obvious, and the algorithms that follow from them.
 ```
 oracle/
   config.py      repo discovery, .dm walk, skip rules
-  parser.py      tree-sitter-dm → symbols, calls, signals, narrowings, params,
+  parser/        tree-sitter-dm → symbols, calls, signals, narrowings, params,
                  locals, defines, inherits
+    model.py           what the parser finds in a file
+    source.py          the text rewritten for the grammar, and the defines
+    nodes.py           names, paths, spans and comments of tree nodes
+    procs.py           parameters, local vars and narrowings of a proc
+    symbols.py         walks the tree and records types, procs and vars
+    calls.py           calls, with the callbacks and signals behind them
   preprocess.py  #if evaluation for chosen build defines (optional)
   store.py       SQLite schema and connections
   indexer.py     incremental orchestration, type dedupe, progress
@@ -32,10 +38,18 @@ oracle/
   github.py      findings as Markdown and as marks on the lines of a pull request
   pr_watch.py    the checks over another repository's open pull requests, reported in an issue
   signal_info.py one signal: definition, senders, handlers
-  ci.py          diff → changed symbols → impact → test suggestions
+  ci/            diff → changed symbols → impact → test suggestions
+    diff.py            the changed lines, and the old text from git
+    report.py          `CIReport` and the lists in it
+    changed.py         changed symbols and vars, and code that belongs to no symbol
+    removed.py         removed symbols, and the calls that still name them
+    readers.py         the procs that read a changed var
+    impact.py          the callers of what changed, and their callers
+    suggest.py         the unit tests that reach the change
+    mistakes.py        the checks, run on the diff
   context.py     token-budgeted context bundles
   mcp_server.py  MCP tools over the same query layer
-  cli.py         Typer + Rich CLI
+  cli/           Typer + Rich CLI: `setup.py`, `mistakes.py`, `ci.py` and `browse.py` hold the commands
 ```
 
 ## 1. Grammar shape
@@ -106,7 +120,7 @@ are lost too. Before parsing, the segments between the root and the proc are
 joined with underscores (`/obj/a_b_c_d_e_f/Initialize(mapload)`), again at the
 same length. Only the parser sees that text: names, signatures and bodies are
 sliced from the real source, where the joined identifier reads `a/b/c/d/e/f`, and
-`_add_joined_levels` adds the implicit types of the levels in between.
+`_joined_levels` adds the implicit types of the levels in between.
 
 ### Damaged declarations
 
@@ -178,7 +192,7 @@ parameter, then local, then type-level var.
 
 A `var/...` inside a proc body is therefore *not* also indexed as a type member.
 The walker tracks whether it is inside a proc and suppresses `var`, bare
-assignment, `verb` and type declarations there; `_extract_locals` owns them.
+assignment, `verb` and type declarations there; `extract_locals` owns them.
 Without that, every local would appear as `/owner/var/name` and inflate the
 owner type's member list (34k bogus rows on a large SS13 fork).
 
@@ -284,7 +298,7 @@ x, ...)` likewise ends in `/mob/proc/__gvb_x(list/structured_args)`.
 The parser cannot know this, because the `#define` usually lives in another
 file. It indexes the body of every top-level macro call that has one as a
 provisional proc, `/__macro__/NAME/LINE` with flag `macro`
-(`parser._record_macro_body`), so the calls, locals and `istype` narrowings
+(`_macro_body` in `parser/symbols.py`), so the calls, locals and `istype` narrowings
 inside it get an owner. Before any resolution, `materialize_macro_procs`
 expands each invocation with the indexed `#define` bodies (the same expander
 as the globals above, which also takes a variadic last parameter,
@@ -742,7 +756,7 @@ count against the bundle's token budget.
 
 ## 9. Change impact
 
-`ci.py` turns a unified diff into an impact report in five steps.
+`ci` turns a unified diff into an impact report in five steps.
 
 1. **Parse.** `git diff --unified=0` (or a patch file / stdin) is split into
    per-file hunks; only `.dm` files survive. A hunk's new-side range is
@@ -1024,7 +1038,7 @@ file.
 ### One check for any project: `check.py`
 
 `oracle check` and the GitHub Action (`action.yml`) run the checks above without the walk
-that finds what a diff affects: `find_mistakes` in `ci.py`. On a merge of 1,192 files that
+that finds what a diff affects: `find_mistakes` in `ci/mistakes.py`. On a merge of 1,192 files that
 takes 112 seconds instead of 338.
 
 **The two modes.** `interaction`, the default, keeps a finding when old code has a part in

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from oracle.parser import blank_block_comments, _scan_defines
+from oracle.parser.source import blank_block_comments, scan_defines
 
 CASES = [
     ("plain /obj/item/proc/x()", ["plain /obj/item/proc/x()"]),
@@ -37,4 +37,4 @@ def test_blanking(text: str, expected: list[str]) -> None:
 
 def test_a_commented_out_define_is_not_indexed() -> None:
     text = "#define LIVE 1\n/* #define DEAD 2 */\n// #define GONE 3\n#define AFTER 4 // note\n"
-    assert _scan_defines(text) == [("LIVE", "1", 1), ("AFTER", "4", 4)]
+    assert scan_defines(text) == [("LIVE", "1", 1), ("AFTER", "4", 4)]

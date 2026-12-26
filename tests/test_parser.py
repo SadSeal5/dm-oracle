@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from oracle.parser import _stands_in_code, parse_file
+from oracle.parser import parse_file
+from oracle.parser.procs import stands_in_code
 
 SNIPPET = '''/// A test item.
 /obj/item/thing
@@ -466,6 +467,6 @@ def test_a_call_the_grammar_takes_for_a_definition() -> None:
         number
         for number, line in enumerate(lines, 1)
         for name in ("dim", "glow")
-        if _stands_in_code(name, lines, number - 1)
+        if stands_in_code(name, lines, number - 1)
     ]
     assert found == [3, 6]
