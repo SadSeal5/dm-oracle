@@ -15,9 +15,11 @@ from dataclasses import dataclass
 from typing import Iterator
 
 from . import store
-from .arguments import _NAMED, Parameter, _constructor, _params, _split_member
+from .arguments import _NAMED, Parameter, _constructor, _params, _split_member, parameters
+from .flow import EMPTY, Flow
+from .needs import Needs
 from .signal_info import _passed_in
-from .signatures import Checker, Mismatch, Misfit, Params
+from .signatures import Checker, FileCode, Mismatch, Misfit, Params
 
 _NAME = re.compile(r"\s*([A-Za-z_]\w*)\s*")
 _LITERAL = re.compile(r"\s*(?:-?\d+(?:\.\d+)?|TRUE|FALSE)\s*")
@@ -52,6 +54,8 @@ class Order:
         self._taken: dict[str, list[Parameter] | None] = {}
         self._chains: dict[str, list[str]] = {}
         self._given: dict[str, Counter[tuple[int, str]]] = {}
+        self.flow = Flow(checker)
+        self.needs = Needs(checker)
 
     def misfits(self) -> list[Misfit]:
         """Calls the diff wrote or changed that give an argument to the wrong parameter."""
@@ -113,6 +117,7 @@ class Order:
                 and self._is_free(row, positional, meant, params)
                 and not self._is_read_below(row, callee, index, argument)
                 and not self._is_custom(callee, index, argument, meant)
+                and not self._is_harmless(row, callee, index, argument, meant)
             ):
                 problems.append(
                     f"argument {index + 1}, {argument}, goes to {param.name}, but {params[meant].name} is number {meant + 1}"
@@ -194,6 +199,18 @@ class Order:
             )
         given = self._given[callee]
         return given[index, argument] >= _CUSTOM and given[index, argument] > given[meant, argument]
+
+    def _is_harmless(self, row: sqlite3.Row, callee: str, index: int, argument: str, meant: int) -> bool:
+        """Whether *callee* does the same with *argument* at *index* as it would without the mistake."""
+        needed = self.needs.of(callee)
+        if index in needed and meant not in needed:
+            # The call has to give a value here, and can leave out the other.
+            return True
+        if not self.flow.is_read(callee, {index, meant}):
+            return True
+        # Nobody has a value for it. A null still takes the place of a default.
+        taken = parameters(self.conn, callee) or []
+        return (index >= len(taken) or taken[index].default in EMPTY) and not self.flow.is_given(row["caller"], argument)
 
     def _is_free(self, row: sqlite3.Row, positional: list[str], position: int, params: list[Parameter]) -> bool:
         """Whether the call gives the parameter at *position* nothing that could be meant for it."""
@@ -305,7 +322,9 @@ class Order:
                     problem
                     for position, problem in wrong.items()
                     if any(
-                        place < len(given) and given[place] not in ("", "null")
+                        place < len(given)
+                        and given[place] not in ("", "null")
+                        and (row is None or self.flow.is_given(row["caller"], given[place]))
                         for place in (position, *([base.index(own[position])] if own[position] in base else []))
                     )
                 ]
@@ -370,7 +389,7 @@ class Order:
     def _callers(self, base: str, owner: str) -> Iterator[tuple[sqlite3.Row | None, str, int, list[str]]]:
         """The calls and signals that run *base*, or the override of the type *owner* in its place."""
         for row in self.conn.execute(
-            "SELECT DISTINCT c.callee_raw, c.line, f.path AS file, s.path AS caller "
+            "SELECT DISTINCT c.kind, c.callee_raw, c.line, f.path AS file, s.path AS caller "
             "FROM calls c JOIN files f ON f.id = c.file_id LEFT JOIN symbols s ON s.id = c.caller_symbol_id "
             "WHERE c.callee_path = ? AND c.synthetic = 0 AND c.kind IN ('call', 'callback') ORDER BY f.path, c.line",
             (base,),
@@ -382,6 +401,8 @@ class Order:
             ):
                 continue
             code = self.checker._code_of(row["file"])
+            if code and row["kind"] == "callback" and not self._can_be_called_back(row, code, owner):
+                continue
             for site, _name, passed, line, _last in self.checker.sites(row["file"], code, row["line"]) if code else ():
                 if site["callee_path"] == base:
                     yield row, row["file"], line, passed
@@ -408,6 +429,16 @@ class Order:
             given = caller[0] if caller and caller[0] != "/" and receiver in ("", "src") and "/" not in name else ""
         return not given or self._related(given, owner)
 
+    def _can_be_called_back(self, row: sqlite3.Row, code: FileCode, owner: str) -> bool:
+        """The same for `INVOKE_ASYNC(dash, TYPE_PROC_REF(/datum/action, Trigger))`, which names the object first."""
+        called = re.compile(rf"\b{re.escape(row['callee_raw'])}\b")
+        receivers = [
+            arguments[0].strip()
+            for _name, arguments, _first, _last in code.calls(row["line"])
+            if len(arguments) > 1 and called.search(arguments[1])
+        ]
+        types = [self._type_of(row, receiver)[0] for receiver in receivers if _NAME.fullmatch(receiver)]
+        return not types or any(not given or self._related(given, owner) for given in types)
 
     def _is_replaced_for(self, row: sqlite3.Row, owner: str) -> bool:
         """Whether an object of the type *owner* runs another proc in place of the caller, without this call."""

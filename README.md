@@ -513,7 +513,7 @@ a line that cannot do what it says, and arguments too many.
 ```bash
 oracle -r <repo> audit                       # everything
 oracle -r <repo> audit code/modules/mining   # one folder or file
-oracle -r <repo> audit --likely              # without the arguments too many
+oracle -r <repo> audit --likely              # without what is often harmless
 oracle -r <repo> audit --json
 ```
 
@@ -521,25 +521,32 @@ Most of these mistakes sit in old code, where no pull request shows them. A code
 takes one to four minutes. When ten or more places say the same about the same proc, they are
 listed as one finding with the number of the others, since it is usually one habit of the code.
 
-`--likely` was read by hand on eight codebases. Between 55% and 80% of its findings change
-what the game does; the others are harmless today. A key
-that one list repeats many times is listed each time, and counted once here:
+`--likely` also leaves out what never runs: a proc that nothing in the code names, and a file
+that no other one includes. It was read by hand on thirteen codebases. Between 60% and 90% of
+its findings change what the game does; the others are harmless today. A key that one list
+repeats on the next lines is counted once here:
 
-| codebase | findings | real |
-|---|---|---|
-| PsychonautStation | 128 | 93 |
-| Goonstation | 80 | 50 |
-| BeeStation | 73 | 50 |
-| Paradise | 58 | 43 |
-| Monkestation | 128 | 74 |
-| /vg/station | 49 | 34 |
-| CM-SS13 | 81 | 63 |
-| Baystation12 | 43 | 24 |
+| codebase | findings | real | |
+|---|---|---|---|
+| Shiptest | 143 | 128 | 90% |
+| CEV-Eris | 108 | 97 | 90% |
+| Nebula | 78 | 69 | 88% |
+| VOREStation | 157 | 129 | 82% |
+| Paradise | 57 | 45 | 79% |
+| PsychonautStation | 118 | 91 | 77% |
+| CM-SS13 | 65 | 48 | 74% |
+| /vg/station | 47 | 34 | 72% |
+| BeeStation | 69 | 49 | 71% |
+| SurfShack13 | 95 | 66 | 69% |
+| Goonstation | 69 | 47 | 68% |
+| Monkestation | 111 | 75 | 68% |
+| Baystation12 | 40 | 24 | 60% |
 
-The rules were tuned on the first five. The last three were read before they had any
-influence on them: then /vg/station gave 55 findings, CM-SS13 606 and Baystation12 89, with the
-same real ones. One misread proc made up 500 of the 606, and one habit 47 of the 89. Expect
-such a repeated false alarm in a codebase that is new to the tool.
+The first four were scanned before anyone had looked at them, and gave 505 findings, 421 of
+them real (83%). Many of those are loot lists that name a part twice, which all four
+have; without these it is 74%. What was wrong there is fixed since, so expect a little less than
+the table says in a codebase that is new to the tool. A habit of that code can also repeat one
+false alarm many times.
 
 Arguments too many are mostly leftovers, since BYOND drops the extra ones: of 152 in
 PsychonautStation 22 are mistakes.
@@ -672,6 +679,7 @@ oracle/
   order.py       arguments and overrides that mix up two parameters, for `ci`
   replaced.py    procs that never run because their file defines them again, for `ci`
   slips.py       lines that cannot do what they say, such as `x = x`, for `ci`
+  flow.py        whether a value or a line can matter at all, for `order.py` and `audit`
   findings.py    the mistakes of a `ci` report as one list, for `audit` and `pr_watch`
   pr_watch.py    `ci` over another repository's open pull requests, reported in an issue
   signal_info.py one signal: definition, senders, handlers

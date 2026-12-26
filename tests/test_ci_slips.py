@@ -12,7 +12,7 @@ from oracle import findings
 from oracle.cli import app
 from oracle.dm_text import code_only
 
-CODE = "/obj/var/word\n/obj/var/obj/link\n/obj/proc/go(word, obj/other, number)\n"
+CODE = "/obj/var/word\n/obj/var/obj/link\n/obj/var/old_link\n/obj/var/amount\n/obj/proc/go(word, obj/other, number, new_amount)\n"
 
 
 def _slips(tmp_path: Path, body: str) -> list[tuple[int, str]]:
@@ -22,14 +22,17 @@ def _slips(tmp_path: Path, body: str) -> list[tuple[int, str]]:
     assert [item.kind for item in findings.findings_of(report)] == [findings.SLIP] * len(report.slips)
     assert all(item.path == "/obj/proc/go" for item in report.slips)
     # Counted from the first line of the body.
-    return [(item.line - 3, item.problem) for item in report.slips]
+    return [(item.line - 5, item.problem) for item in report.slips]
 
 
 @pytest.mark.parametrize(
     ("body", "found"),
     [
         ("word = word", [(1, "assigns word to itself")]),
-        ("dir = dir", [(1, "assigns dir to itself")]),
+        ("amount = amount", [(1, "assigns amount to itself")]),
+        # No parameter, local or var of the holder that could have been meant.
+        ("dir = dir", []),
+        ("other.dir = other.dir", [(1, "assigns other.dir to itself")]),
         # No var of the object has that name, so nothing else was meant.
         ("number = number", []),
         ("var/local = 1\n\tlocal = local", []),
@@ -55,6 +58,9 @@ def test_a_var_assigned_to_itself(tmp_path: Path, body: str, found: list):
     [
         ("number = min(rand(1, 5))", "min() of one number, rand(1, 5), is that number"),
         ("number = 2 * max(1 - number)", "max() of one number, 1 - number, is that number"),
+        # Works as a sum.
+        ("number = max(number + 1)", None),
+        ("number = min(2 * number)", None),
         ("number = min(1 - number, 0)", None),
         # A list has many numbers.
         ("number = min(other.values)", None),
@@ -74,6 +80,8 @@ def test_the_smallest_of_one_number(tmp_path: Path, line: str, problem: str | No
         ("switch(word)\n\tif(1, 3)\n\t\tgo()\n\tif(2, 1)\n\t\tgo(1)", [(4, "the case 1 never gets here, line 2 takes it")]),
         ("switch(word)\n\tif(1 to 5)\n\t\tgo()\n\n\tif(1 to 5)\n\t\tgo(1)", [(5, "the case 1 to 5 never gets here, line 2 takes it")]),
         ('switch(word)\n\tif("a, b")\n\t\tgo()\n\tif("a, b") go(1)', [(4, 'the case "a, b" never gets here, line 2 takes it')]),
+        ('switch(word)\n\tif(1)\n\t\tgo("a b")\n\tif(1)\n\t\tgo("ab")', [(4, "the case 1 never gets here, line 2 takes it")]),
+        ("switch(word)\n\tif(1) go(1, 2)\n\tif(1)\n\t\tgo(\n\t\t\t1,\n\t\t\t2)", []),
         # The same code twice, and one value on its own before the group it is also in.
         ("switch(word)\n\tif(1)\n\t\tgo()\n\tif(1)\n\t\tgo()\n\telse\n\t\treturn", []),
         ("switch(word)\n\tif(1)\n\t\tgo()\n\tif(2, 1)\n\t\tgo(1)", []),
@@ -85,7 +93,7 @@ def test_the_smallest_of_one_number(tmp_path: Path, line: str, problem: str | No
 )
 def test_a_case_written_twice(tmp_path: Path, body: str, found: list):
     # The line in the text is one of the file.
-    assert _slips(tmp_path, body) == [(line, text.replace("line 2", "line 5")) for line, text in found]
+    assert _slips(tmp_path, body) == [(line, text.replace("line 2", "line 7")) for line, text in found]
 
 
 @pytest.mark.parametrize(
@@ -97,6 +105,12 @@ def test_a_case_written_twice(tmp_path: Path, body: str, found: list):
         ("return list(\n\t/obj/a = 1,\n\t/obj/a = 1,\n)", [(3, "the list has the key /obj/a twice, only the last value is kept")]),
         ("return list(\n\t/obj/a = 1,\n\t/obj/b = 2,\n\t/obj/a = 1,\n)", []),
         ("return list(\n\t/obj/a = KEPT,\n\t/obj/a = KEPT,\n)", []),
+        ("return list(\n\t'a.ogg' = 1,\n\t'a.ogg' = 1,\n)", [(3, 'the list has the key "a.ogg" twice, only the last value is kept')]),
+        # Not a thing to have two of, and a first value that says nothing.
+        ("return list(\n\tSKILL = 1,\n\tSKILL = 1,\n)", []),
+        ("return list(\n\tSKILL = null,\n\tSKILL = 1,\n)", []),
+        # Letters of a file that is not UTF-8.
+        ('return list("\ufffd" = 1, "\ufffd" = 2)', []),
         ('return list("a[word]" = 1, "b[word]" = 2)', []),
         # Values, and keys of two lists.
         ("return list(/obj/a, /obj/a)", []),
@@ -152,13 +166,13 @@ def test_a_static_var_needs_no_object(tmp_path: Path):
 def test_only_touched_lines_and_the_gate(tmp_path: Path):
     old = f"{CODE}\tword = word\n\tnumber = 1\n"
     assert _report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("= 1", "= 2")}).slips == []
-    (tmp_path / "a.dm").write_text(old.replace("number = 1", "link = link"))
+    (tmp_path / "a.dm").write_text(old.replace("number = 1", "amount = amount"))
     runner = CliRunner()
     assert runner.invoke(app, ["-r", str(tmp_path), "index"]).exit_code == 0
     args = ["-r", str(tmp_path), "ci", "--base", "HEAD"]
     assert runner.invoke(app, args).exit_code == 0
     gated = runner.invoke(app, [*args, "--fail-on-slips"])
-    assert gated.exit_code == 1 and "assigns link to itself" in gated.output
+    assert gated.exit_code == 1 and "assigns amount to itself" in gated.output
 
 
 def test_strings_that_are_kept_stay_apart():

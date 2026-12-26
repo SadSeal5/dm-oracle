@@ -19,6 +19,8 @@ from .signatures import Checker, FileCode
 _DIRECTIVE = re.compile(r"\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b")
 _PARENT_CALL = re.compile(r"(?<!\.)\.\.\s*\(")
 _DECLARES = re.compile(r"\s*(?:\S*/)?(?:proc|verb)/")
+# `src.balance` and `balance` are the same var.
+_OWN = re.compile(r"(?<![\w.])src\.(?=\w)")
 # A body of only these does nothing that could be missed.
 _TRIVIAL = re.compile(
     r"\s*(?:|\.\s*=\s*\.\.\s*\(\s*\)|(?:return\s*)?\.\.\s*\(\s*\)|return(?:\s+(?:null|TRUE|FALSE|NONE|\d+))?"
@@ -115,7 +117,11 @@ def _exact(checker: Checker, file: str) -> FileCode:
 def _is_kept(code: FileCode, first: sqlite3.Row, last: sqlite3.Row) -> bool:
     """Whether the later definition has every line of the first one in the same order."""
     old, new = (
-        [line.strip() for line in code.lines(row["start_line"], row["end_line"]).split("\n")[1:] if line.strip()]
+        [
+            _OWN.sub("", line).strip()
+            for line in code.lines(row["start_line"], row["end_line"]).split("\n")[1:]
+            if line.strip()
+        ]
         for row in (first, last)
     )
     later = iter(new)

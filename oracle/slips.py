@@ -24,6 +24,7 @@ _LIST = re.compile(r"(?<![\w./])a?list\s*(?=\()")
 # Not `/obj/item{layer = 1}`, a changed type and no key.
 _KEY = re.compile(r"\s*([^(){}=<>!]+?)\s*=(?!=)")
 _EXTREME = re.compile(r"(?<![\w./])(min|max)\s*(?=\()")
+_SUM = re.compile(r"[\w\s.]+(?:[+*/][\w\s.]+)+")
 # One number, not a list that could hold several.
 _NUMBER = re.compile(r"[^()\[\]\"]*(?<!^)[*/%+-][^()\[\]\"]*|(?:rand|round|floor|ceil|abs|sqrt|length|clamp)\s*\(.*\)", re.S)
 _NULL = re.compile(r"(?m)^([ \t]*)(?:else\s+)?if\s*\(\s*(?:!\s*(\w+)|isnull\(\s*(\w+)\s*\))\s*\)(.*)$")
@@ -33,6 +34,11 @@ _CALL = re.compile(r"\w\s*\(")
 _REPORT = re.compile(r"\s*(?:CRASH|stack_trace)\s*\(")
 _STATIC = re.compile(r"var/(?:\w+/)*(?:static|global)/")
 _AMOUNT = re.compile(r"\d+(?:\.\d+)?")
+# Something a list can hold more of, a type or a file. A second `SKILL_PILOT = 1` adds no skill.
+_THING = re.compile(r'/\w[\w/]*|\w+_2e_\w{2,4} ""')
+# What letters become in a file that is not UTF-8, all of them the same.
+_LOST = "_fffd_"
+_NOTHING = re.compile(r"null|a?list\(\s*\)|\"\"|")
 # Vars that BYOND gives every atom. No file declares them.
 _BUILT_IN = frozenset({
     "alpha", "appearance_flags", "blend_mode", "color", "contents", "density", "desc", "dir", "gender", "icon",
@@ -94,7 +100,7 @@ def _assigned_to_itself(checker: Checker, file_id: int, code: FileCode) -> _Foun
             and match.group(1) == match.group(2)
             and depth == 0
             and not continued
-            and not _is_only_own(checker, file_id, number, match.group(1))
+            and _has_namesake(checker, file_id, number, match.group(1), code)
         ):
             yield (number, number), f"assigns {match.group(1)} to itself"
         depth = max(0, depth + line.count("(") - line.count(")"))
@@ -104,7 +110,12 @@ def _assigned_to_itself(checker: Checker, file_id: int, code: FileCode) -> _Foun
 def _one_number(code: FileCode) -> _Found:
     for match in _EXTREME.finditer(code.text):
         arguments = _arguments(code.text, match.end()) or []
-        if len(arguments) == 1 and _NUMBER.fullmatch(arguments[0].strip()):
+        # `max(burn + brute)` works as a sum. A difference needs the bound that is missing.
+        if (
+            len(arguments) == 1
+            and _NUMBER.fullmatch(arguments[0].strip())
+            and ("-" in arguments[0] or not _SUM.fullmatch(arguments[0]))
+        ):
             line = code.line_of(match.start())
             yield (line, line), f"{match.group(1)}() of one number, {' '.join(arguments[0].split())}, is that number"
 
@@ -132,7 +143,8 @@ def _cases(code: FileCode) -> Iterator[tuple[int, int, str]]:
             for value in values:
                 first, count, earlier = seen.setdefault(value, (number, len(values), body))
                 # One value set apart from the group it also stands in is meant to be.
-                if first != number and body != earlier and (count > 1 or len(taken) == len(values)):
+                same = "".join(body.split()) == "".join(earlier.split())
+                if first != number and not same and (count > 1 or len(taken) == len(values)):
                     yield first, number, f"the case {_readable(value)} never gets here, line {first} takes it"
 
 
@@ -174,13 +186,14 @@ def _keys(code: FileCode) -> Iterator[tuple[int, int, str]]:
             number = code.line_of(position)
             position += len(argument[:40])
             key = _KEY.match(argument)
-            if key is None:
+            if key is None or _LOST in key.group(1):
                 continue
             name = " ".join(key.group(1).split())
             value = " ".join(argument[key.end() :].split())
             first, earlier = seen.get(name, (0, ""))
             # The same value twice loses nothing. The same amount on the next line was to be added.
-            if first and (value != earlier or (_AMOUNT.fullmatch(value) and number - first <= 1)):
+            more = _AMOUNT.fullmatch(value) and number - first <= 1 and _THING.fullmatch(name)
+            if first and not _NOTHING.fullmatch(earlier) and (value != earlier or more):
                 yield first, number, f"the list has the key {_readable(name)} twice, only the last value is kept"
             seen[name] = number, value
 
@@ -246,12 +259,46 @@ def _is_own(checker: Checker, file_id: int, line: int, name: str) -> bool:
     )
 
 
-def _is_only_own(checker: Checker, file_id: int, line: int, name: str) -> bool:
-    """Whether *name* belongs to the proc at *line* alone, so that no var of the object was meant."""
-    if "." in name or name in _BUILT_IN or not _is_own(checker, file_id, line, name):
-        return False
+def _has_namesake(checker: Checker, file_id: int, line: int, name: str, code: FileCode) -> bool:
+    """Whether the proc at *line* has another var that was meant, called like *name* or nearly so.
+
+    A parameter hides the var of the object, so `price = price` in `New(price)` keeps nothing.
+    `ringtone = ringtone` was to take the `new_ringtone`.
+    """
+    holder, _, last = name.rpartition(".")
+    if _is_own(checker, file_id, line, last):
+        return bool(holder) or _is_var_of(checker, file_id, line, last)
+    if holder not in ("", "src") and _is_var_of(checker, file_id, line, last):
+        return True
+    path = checker._proc_at(file_id, line)
+    near = [
+        row["name"]
+        for row in checker.conn.execute(
+            "SELECT name FROM locals WHERE proc_path = ? UNION SELECT name FROM params WHERE proc_path = ?", (path, path)
+        )
+    ]
+    if holder:
+        near += re.findall(rf"(?<![\w.]){re.escape(holder)}\.(\w+)", "\n".join(_around(code, line)))
+    return any(other != last and (last in other or (len(other) > 3 and other in last)) for other in near)
+
+
+def _around(code: FileCode, line: int) -> list[str]:
+    """The lines of the block that the one numbered *line* stands in."""
+    lines = _lines(code)
+    first = last = line - 1
+    while first > 0 and lines[first - 1][:1] in (" ", "\t"):
+        first -= 1
+    while last + 1 < len(lines) and lines[last + 1][:1] in (" ", "\t"):
+        last += 1
+    return lines[first : last + 1]
+
+
+def _is_var_of(checker: Checker, file_id: int, line: int, name: str) -> bool:
+    """Whether the object that runs the proc at *line* has a var *name*."""
     member = _split_member(checker._proc_at(file_id, line) or "")
-    return member is None or not any(
+    if member is None or member[0] == "/":
+        return False
+    return name in _BUILT_IN or any(
         checker.conn.execute(
             "SELECT 1 FROM symbols WHERE path = ? AND +kind = 'var'", (f"{owner}/var/{name}",)
         ).fetchone()

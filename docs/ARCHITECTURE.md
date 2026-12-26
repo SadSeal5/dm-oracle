@@ -913,7 +913,12 @@ the callee does that before any test of the parameter, or hands it to a proc,
 to `..()` or to a macro such as `SEND_SIGNAL(user, ...)` that does. It does not
 count when it has a default, or when the read sits under a condition on another
 parameter: there the caller has chosen the branch. A condition on a var that got its
-value from a test of the parameter, such as `has_target`, is a test as well. Calls whose target the index
+value from a test of the parameter, such as `has_target`, is a test as well. So is one on a var
+that the parameter was copied to. Two things about the call itself count, too. When the read sits under
+a condition on `gang` and `gang` is `user?.get_gang()`, a call without a user never gets there. And when
+a proc calls another one of its own object, the two can contradict each other: `if(!boosted) spawn_elite()`
+does not reach what `spawn_elite` does under `if(boosted)`. Only plain tests of one var are
+compared, and only while neither proc has assigned it. Calls whose target the index
 only guesses are skipped, and so is a `CALLBACK` outside `addtimer`, whose
 runner can add arguments. Calls in the hunks are checked against all needed
 parameters, and the other calls against those the diff added.
@@ -953,6 +958,15 @@ like-named parameter, it is how the proc is used. `key_name(user)` alone was 82 
 Goonstation. Counting files and not calls keeps the mistake that one file repeats. A
 call is also right when an override below takes a var of that name or type there.
 
+**Values that cannot matter.** The names say that two parameters are mixed up, not that it
+does anything. `flow.py` follows the value to find out. A mix-up is left out when the callee, its
+overrides and what they reach through `..()` read neither of the two parameters. It is left out
+as well when the value is a parameter of the caller that no call ever gives, directly or through
+other procs that only hand on theirs. Any doubt counts as a value: a proc without
+a known call, a signal handler, an unresolved call of that name, a `PROC_REF` that is kept
+somewhere, a default that is not empty. An empty value at a parameter with a default still counts, since
+an explicit null replaces the default. For an override in another order the same test applies to each call.
+
 **Overrides in another order.** A call through the parent type passes the parent's
 parameters. An override is reported when its body reads a parameter that the parent has
 at another position, and some call or signal really passes a value there. A parameter
@@ -970,10 +984,12 @@ in a proc that the type replaces without `..()`.
 
 **Lines that cannot work.** `slips.py` has five patterns that need no guess about the
 intent. What compiles to the same is left out: a key with the same value twice (except an amount
-on the next line, which was to be added up), a case with the same body as the first, a single
-case before the group that repeats it, `x = x` for a local var that no var of the type is
-named after, `loc = loc`, which places the object again, and a static var read
-through null. In PsychonautStation 43 lines remain, and 33 or more matter. BYOND
+of a type or file on the next line, which was to be added up), a key whose first value is empty, a case with
+the same body as the first, a single case before the group that repeats it, `loc = loc`, which places
+the object again, and a static var read through null. `x = x` counts only when another var could have
+been meant: a parameter that hides a var of the object, or one with `x` in its name. `max()` of a plain sum works as a
+sum, so only a difference counts there. In a file that is not UTF-8 different letters look the same,
+so keys with such letters are skipped. BYOND
 516 confirms them: the first of two equal cases wins, and the last of two equal
 keys. Tried and dropped, since they found nothing or nothing wrong: the same condition
 twice in an `else if` chain (always a second `prob()`), equal branches, and a named
@@ -989,7 +1005,10 @@ the order of `transition_filter`.
 **The whole tree.** `audit` hands the same checks every line as touched. Ten or more findings
 with the same words about the same proc become one, with the other places listed (`grouped`
 in `findings.py`); `ci` lists each, since a diff rarely has that many. Arguments
-too many come last, since most are harmless: 22 of 152 are mistakes. Only one
+too many come last, since most are harmless: 22 of 152 are mistakes. `--likely` leaves them out, and
+also findings that cannot run (`never_run` in `flow.py`): in a proc whose name stands nowhere but in its
+own header, comments aside, and in a file that no `#include` names. The include test needs a `.dme`, and looks at all
+of them and not only at what the main one reaches, since some games swap in the map they build. Only one
 harmless group is left out, a handler in `UnregisterSignal` that the file registers
 for that signal (18 calls, none a mistake). Other rules were looked at and dropped.
 Extra arguments that are only constants look harmless, for example, but they
@@ -1001,8 +1020,8 @@ one in the same file replaces without `..()`, when the diff touches either.
 Bodies that only return a constant are left out, and so are the two branches of
 an `#if`. Definitions in two files are left out as well: which one is last
 depends on the `.dme`, and a fork can replace a proc from another file on
-purpose. So is a definition whose lines the later one all has, in the same order: nothing is
-lost. PsychonautStation had 13 such definitions; in 11 of them working code was lost.
+purpose. So is a definition whose lines the later one all has, in the same order, with or without
+`src.`: nothing is lost. PsychonautStation had 13 such definitions; in 11 of them working code was lost.
 
 The opposite case is listed too: a header with no body above a definition that
 calls `..()`. That call ends in the empty one and returns null, so the parent

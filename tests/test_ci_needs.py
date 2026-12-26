@@ -122,3 +122,47 @@ def test_an_old_need_is_not_the_diffs_fault(tmp_path: Path):
     new = "/obj/gun/proc/fire(target, mob/user, silent)\n\tuser.drop()\n"
     report = _report(tmp_path, {"gun.dm": old, "use.dm": use}, {"gun.dm": new})
     assert _calls(report) == [] and report.misfits == []
+
+
+@pytest.mark.parametrize(
+    ("body", "call", "needed"),
+    [
+        # What it needs the user for takes a target, too.
+        ("var/place = target?.loc\n\tif(place)\n\t\tuser.drop()", "fire()", False),
+        ("var/place = target?.loc\n\tif(place)\n\t\tuser.drop()", "fire(1)", True),
+        ("var/place = target?.loc\n\tif(place)\n\t\tuser.drop()", "fire(target = 1)", True),
+        ("var/place = target?.loc\n\tuser.drop()", "fire()", True),
+        # Another var holds the user where it is tested.
+        ("target.owner = user\n\tif(target.owner)\n\t\tuser.drop()", "fire(1)", False),
+        ("var/mob/living/owner\n\tif(ismob(target))\n\t\towner = user\n\tif(owner)\n\t\towner.drop()\n\tuser.drop()", "fire(1)", True),
+    ],
+)
+def test_a_need_that_depends_on_other_vars(tmp_path: Path, body: str, call: str, needed: bool):
+    assert bool(_problems(tmp_path, f"{CALLEE}(obj/target, mob/user)\n\t{body}\n", call)) == needed
+
+
+@pytest.mark.parametrize(
+    ("body", "call", "needed"),
+    [
+        ("if(broken)\n\t\tuser.drop()", "if(!broken)\n\t\tfire()", False),
+        ("if(broken)\n\t\tuser.drop()", "if(broken)\n\t\tfire()", True),
+        ("if(broken)\n\t\tuser.drop()", "if(broken)\n\t\treturn\n\tfire()", False),
+        ("if(!broken)\n\t\treturn\n\tuser.drop()", "if(!broken)\n\t\tfire()", False),
+        ("if(state == OPEN)\n\t\tuser.drop()", "if(state == SHUT)\n\t\tfire()", False),
+        ("if(state == OPEN)\n\t\tuser.drop()", "if(state != OPEN)\n\t\tfire()", False),
+        ("if(state == OPEN)\n\t\tuser.drop()", "if(state == OPEN)\n\t\tfire()", True),
+        ("if(broken)\n\t\tuser.drop()", "if(state)\n\t\tif(broken)\n\t\t\treturn\n\tfire()", True),
+        # Two vars can be equal.
+        ("if(state == broken)\n\t\tuser.drop()", "if(state == other)\n\t\tfire()", True),
+        # One of two conditions is enough, or the var is another by then.
+        ("if(broken)\n\t\tuser.drop()", "if(!broken || state)\n\t\tfire()", True),
+        ("if(broken)\n\t\tuser.drop()", "if(!broken)\n\t\tbroken = TRUE\n\t\tfire()", True),
+        ("broken = TRUE\n\tif(broken)\n\t\tuser.drop()", "if(!broken)\n\t\tfire()", True),
+        # The state of another gun.
+        ("if(broken)\n\t\tuser.drop()", "var/obj/gun/other\n\tif(!broken)\n\t\tother.fire()", True),
+        ("if(broken)\n\t\tuser.drop()", "var/broken\n\tif(!broken)\n\t\tfire()", True),
+    ],
+)
+def test_a_need_in_another_state_of_the_object(tmp_path: Path, body: str, call: str, needed: bool):
+    code = f"/obj/gun/var/broken\n/obj/gun/var/state\n/obj/gun/var/other\n\n{CALLEE}(mob/user)\n\t{body}\n"
+    assert bool(_problems(tmp_path, code, call)) == needed
