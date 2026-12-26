@@ -17,7 +17,6 @@ Grammar notes (tree-sitter-dm 0.26):
 
 from __future__ import annotations
 
-import hashlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -128,7 +127,6 @@ class ParsedSymbol:
     end_byte: int
     flags: str = ""
     doc: str | None = None
-    body_hash: str | None = None
     body: str = ""
     node: Node | None = field(default=None, repr=False)
 
@@ -588,9 +586,6 @@ def _record_proc(
         body=body_text,
         node=node,
     )
-    symbol.body_hash = hashlib.sha1(
-        symbol.body.encode("utf-8", "replace")
-    ).hexdigest()
     out.symbols.append(symbol)
     proc_paths[node.start_byte] = path
     if isinstance(node, _BlockProc):
@@ -701,9 +696,6 @@ def _walk(
                     body=body_text,
                     node=child,
                 )
-                symbol.body_hash = hashlib.sha1(
-                    symbol.body.encode("utf-8", "replace")
-                ).hexdigest()
                 out.symbols.append(symbol)
 
                 explicit = _explicit_parent(child, source)
@@ -769,7 +761,6 @@ def _walk(
                     end_byte=child.end_byte,
                     flags=_flags(child, source),
                     doc=_doc_comment(source, child.start_point[0] + 1, lines),
-                    body_hash=_var_hash(child, source),
                 )
             )
             continue
@@ -942,7 +933,6 @@ def _assigned_var(node: Node, name: str, owner: str, source: bytes) -> ParsedSym
         start_byte=node.start_byte,
         end_byte=node.end_byte,
         flags="assignment",
-        body_hash=_var_hash(node, source),
     )
 
 
@@ -1019,7 +1009,6 @@ def _record_macro_body(
         body=body_text,
         node=node,
     )
-    symbol.body_hash = hashlib.sha1(body_text.encode("utf-8", "replace")).hexdigest()
     out.symbols.append(symbol)
     # Keyed by the block, not the call: a call at byte 0 of the file would
     # share its start with the root node and claim every call in the file.
@@ -1067,11 +1056,6 @@ def _chain_segment_end(node: Node, source: bytes) -> tuple[int, int]:
     ]
     anchor = min(nested, key=lambda gc: gc.start_byte)
     return _declaration_start(anchor, source), anchor.start_point[0] + 1
-
-
-def _var_hash(node: Node, source: bytes) -> str:
-    """SHA-1 of a var declaration's full text, so a changed default is visible."""
-    return hashlib.sha1(_text(node, source).strip().encode("utf-8", "replace")).hexdigest()
 
 
 def _type_body_text(node: Node, source: bytes) -> str:
@@ -1124,7 +1108,6 @@ def _add_joined_levels(
                 end_byte=end,
                 doc=_doc_comment(source, line, lines),
                 body="",
-                body_hash=hashlib.sha1(b"").hexdigest(),
                 node=node,
             )
         )

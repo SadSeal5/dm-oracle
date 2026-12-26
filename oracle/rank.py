@@ -13,7 +13,7 @@ type ("Bluespace harvester" for `/obj/machinery/power/bluespace_tap`), because
 people ask about things by the name the game shows. That context comes from the
 same file only, so re-indexing one file never leaves another file's rows stale.
 
-The weights were set on training questions, never on `evals/ss13_blind_test`.
+The weights were set on questions of their own, never on the test set they were judged with.
 The score is flat around them: halving or doubling any one of them moves recall
 by a few questions at most, so they are kept as round numbers.
 """

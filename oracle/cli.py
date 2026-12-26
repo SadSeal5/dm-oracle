@@ -16,9 +16,6 @@ from rich.tree import Tree
 
 from . import ci as ci_mod
 from . import context as context_mod
-from . import embed as embed_mod
-from . import eval as eval_mod
-from . import multi
 from . import query, store
 from .config import RepoPaths
 from .indexer import print_report, run_index
@@ -26,7 +23,7 @@ from .indexer import print_report, run_index
 app = typer.Typer(
     add_completion=False,
     no_args_is_help=True,
-    help="Codebase oracle for BYOND/DreamMaker (SS13) repositories.",
+    help="Finds bugs in BYOND/DreamMaker (SS13) code that the compiler does not show.",
 )
 console = Console()
 
@@ -35,12 +32,8 @@ def _paths(ctx: typer.Context) -> RepoPaths:
     return ctx.obj["paths"]
 
 
-def _conn(ctx: typer.Context, snapshot: bool = True):
-    """Open the index for a command; *snapshot* pins one read snapshot.
-
-    Read commands get one consistent view even if `oracle index` commits
-    while they run. `embed` writes, so it opts out.
-    """
+def _conn(ctx: typer.Context) -> sqlite3.Connection:
+    """Open the index for a command, on one snapshot even if `oracle index` commits meanwhile."""
     paths = _paths(ctx)
     if not paths.db_path.exists():
         console.print(f"[red]no index at {paths.db_path}[/] — run [bold]oracle index[/] first")
@@ -60,86 +53,13 @@ def _conn(ctx: typer.Context, snapshot: bool = True):
         conn.close()
         raise typer.Exit(2)
     try:
-        if snapshot:
-            store.begin_read(conn)
-        else:
-            store.ensure_complete(conn)
+        store.begin_read(conn)
     except store.IndexIncomplete as exc:
         conn.close()
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(2)
     ctx.call_on_close(conn.close)
     return conn
-
-
-def _other_conn(
-    root: Path,
-    ctx: typer.Context | None = None,
-) -> tuple[RepoPaths, sqlite3.Connection]:
-    """Open another repo's index; refuse one built with a different schema.
-
-    Cross-fork commands must not answer against an old database: a pre-v6
-    index lacks the signals/narrowings/synthetic edges, so diff results
-    would be silently incomplete. v6 is unreleased and a clean rebuild is the
-    migration strategy, so fail hard with the rebuild hint — consistently
-    with `_conn` — instead of warning and proceeding.
-    """
-    paths = RepoPaths.discover(root)
-    if not paths.db_path.exists():
-        console.print(
-            f"[red]no index at {paths.db_path}[/] — run "
-            f"[bold]oracle -r {root} index[/] first"
-        )
-        raise typer.Exit(2)
-    try:
-        conn = store.connect(paths.db_path)
-    except sqlite3.OperationalError as exc:
-        console.print(f"[red]cannot open {paths.db_path}: {exc}[/]")
-        raise typer.Exit(2) from exc
-    found = store.is_old_index(conn)
-    if found is not None:
-        conn.close()
-        raise store.SchemaMismatch(found, store.SCHEMA_VERSION)
-    try:
-        store.begin_read(conn)
-    except store.IndexIncomplete:
-        conn.close()
-        raise
-    if ctx is not None:
-        ctx.call_on_close(conn.close)
-    return paths, conn
-
-
-def _other_conn_or_exit(
-    root: Path,
-    ctx: typer.Context | None = None,
-) -> tuple[RepoPaths, sqlite3.Connection]:
-    """`_other_conn` with the schema mismatch rendered as a clean exit.
-
-    The message goes to stderr so `diff --json` keeps stdout
-    machine-parseable.
-    """
-    try:
-        return _other_conn(root, ctx=ctx)
-    except store.SchemaMismatch as exc:
-        Console(stderr=True).print(
-            f"[red]{exc}[/] — rebuild it with "
-            f"[bold]oracle -r {root} index --force[/]"
-        )
-        raise typer.Exit(2) from exc
-    except store.IndexIncomplete as exc:
-        Console(stderr=True).print(f"[red]{root}: {exc}[/]")
-        raise typer.Exit(2) from exc
-
-
-def _record_json(record: multi.SymbolRecord) -> dict:
-    return {
-        "path": record.path,
-        "kind": record.kind,
-        "signature": record.signature,
-        "file": record.file,
-        "line": record.start_line,
-    }
 
 
 def _write_bundle(out: Path, rendered: str) -> None:
@@ -149,15 +69,6 @@ def _write_bundle(out: Path, rendered: str) -> None:
     except OSError as exc:
         console.print(f"[red]cannot write {out}: {exc}[/]")
         raise typer.Exit(2)
-
-
-def _semantic(fn, *args, **kwargs):
-    """Run an embedding-backed call, turning a missing extra into a clean exit."""
-    try:
-        return fn(*args, **kwargs)
-    except RuntimeError as exc:
-        console.print(f"[red]{exc}[/]")
-        raise typer.Exit(2) from exc
 
 
 @app.callback()
@@ -256,14 +167,10 @@ def stats(
     """Show index statistics."""
     conn = _conn(ctx)
     data = query.stats(conn)
-    try:
-        embedded = int(conn.execute("SELECT COUNT(*) AS n FROM embeddings").fetchone()["n"])
-    except sqlite3.OperationalError:
-        embedded = 0
     if as_json:
         import json
 
-        console.print_json(json.dumps({**data, "embeddings": embedded}))
+        console.print_json(json.dumps(data))
         return
     table = Table(title="oracle index", show_header=False)
     table.add_column("metric", style="cyan")
@@ -274,7 +181,6 @@ def stats(
     table.add_row("call edges", f"{data['calls']:,}")
     table.add_row("defines", f"{data['defines']:,}")
     table.add_row("inheritance edges", f"{data['inherits']:,}")
-    table.add_row("embeddings", f"{embedded:,}")
     console.print(table)
 
     kinds = Table(title="symbols by kind")
@@ -299,33 +205,6 @@ def stats(
         for path, count in data["top_types"]:
             top.add_row(path, str(count))
         console.print(top)
-
-
-@app.command()
-def embed(
-    ctx: typer.Context,
-    model: str = typer.Option(embed_mod.DEFAULT_MODEL, "--model", help="model2vec model name."),
-    batch_size: int = typer.Option(256, "--batch-size", min=1, max=4096),
-    max_chars: int = typer.Option(embed_mod.DEFAULT_MAX_CHARS, "--max-chars", min=0),
-    limit: int | None = typer.Option(None, "--limit", min=0, help="Embed only the first N symbols."),
-    quiet: bool = typer.Option(False, "--quiet", "-q"),
-) -> None:
-    """Build local embeddings for semantic search."""
-    conn = _conn(ctx, snapshot=False)
-    store.init_schema(conn)
-    count = _semantic(
-        embed_mod.build_embeddings,
-        conn,
-        model_name=model,
-        batch_size=batch_size,
-        max_chars=max_chars,
-        limit=limit,
-        quiet=quiet,
-    )
-    if count:
-        embed_mod.set_embedding_model(conn, model)
-    else:
-        console.print("[yellow]no symbols to embed[/]")
 
 
 @app.command()
@@ -373,166 +252,6 @@ def mcp(
         paths, auto_refresh=None if no_auto_refresh is None else not no_auto_refresh
     )
     server.run(transport=transport)
-
-
-@app.command()
-def diff(
-    ctx: typer.Context,
-    other: Path = typer.Argument(
-        ...,
-        exists=True,
-        file_okay=False,
-        resolve_path=True,
-        help="Other indexed repository to compare against.",
-    ),
-    kind: Optional[list[str]] = typer.Option(
-        None, "--kind", "-k", help="Symbol kinds to compare (default: proc, type)."
-    ),
-    only: str = typer.Option(
-        "missing",
-        "--only",
-        help="missing (in the other fork only) | extra | changed | renamed | all.",
-    ),
-    limit: int = typer.Option(40, "--limit", "-n", min=0),
-    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
-) -> None:
-    """Compare this fork's index with another fork's index."""
-    paths = _paths(ctx)
-    conn = _conn(ctx)
-    other_paths, other_conn = _other_conn_or_exit(other, ctx)
-    if only not in {"missing", "extra", "changed", "renamed", "all"}:
-        console.print("[red]--only must be one of: missing, extra, changed, renamed, all[/]")
-        raise typer.Exit(2)
-    if kind:
-        unknown = sorted({item for item in kind if item not in {"proc", "type", "var", "verb"}})
-        if unknown:
-            console.print(
-                f"[red]--kind must be one of: proc, type, var, verb[/] (got {', '.join(unknown)})"
-            )
-            raise typer.Exit(2)
-    kinds = tuple(kind) if kind else multi.DEFAULT_KINDS
-    report = multi.diff(conn, other_conn, paths.root.name, other_paths.root.name, kinds=kinds)
-
-    if as_json:
-        import json
-
-        payload = {
-            "left": report.left_name,
-            "right": report.right_name,
-            "kinds": list(kinds),
-            "counts": report.counts,
-            "only_left": (
-                [_record_json(record) for record in report.only_left[:limit]]
-                if only in ("extra", "all")
-                else []
-            ),
-            "only_right": (
-                [_record_json(record) for record in report.only_right[:limit]]
-                if only in ("missing", "all")
-                else []
-            ),
-            "changed": (
-                [
-                    {"left": _record_json(left), "right": _record_json(right)}
-                    for left, right in report.changed[:limit]
-                ]
-                if only in ("changed", "all")
-                else []
-            ),
-            "renamed": (
-                [
-                    {"left": _record_json(pair.left), "right": _record_json(pair.right)}
-                    for pair in report.renamed[:limit]
-                ]
-                if only in ("renamed", "all")
-                else []
-            ),
-        }
-        console.print_json(json.dumps(payload))
-        return
-
-    summary = Table(title=f"{report.left_name}  vs  {report.right_name}", header_style="bold")
-    summary.add_column("kind")
-    summary.add_column("here", justify="right")
-    summary.add_column("other", justify="right")
-    summary.add_column("shared", justify="right")
-    summary.add_column("only here", justify="right")
-    summary.add_column("only other", justify="right")
-    summary.add_column("changed", justify="right")
-    summary.add_column("renamed", justify="right")
-    for kind_name, row in report.counts.items():
-        summary.add_row(
-            kind_name,
-            f"{row['left']:,}",
-            f"{row['right']:,}",
-            f"{row['shared']:,}",
-            f"{row['only_left']:,}",
-            f"{row['only_right']:,}",
-            f"{row['changed']:,}",
-            f"{row['renamed']:,}",
-        )
-    console.print(summary)
-
-    def render(records: list[multi.SymbolRecord], title: str, style: str) -> None:
-        table = Table(title=title, header_style="bold")
-        table.add_column("symbol", overflow="fold")
-        table.add_column("kind", style="dim")
-        table.add_column("where", style="dim", overflow="fold")
-        for record in records[:limit]:
-            table.add_row(
-                f"[{style}]{record.path}[/]",
-                record.kind,
-                f"{record.file}:{record.start_line}",
-            )
-        console.print(table)
-        if len(records) > limit:
-            console.print(f"[dim]… {len(records) - limit:,} more (use --limit)[/]")
-
-    if only in ("missing", "all"):
-        render(
-            report.only_right,
-            f"only in {report.right_name} ({len(report.only_right):,})",
-            "cyan",
-        )
-    if only in ("extra", "all"):
-        render(
-            report.only_left,
-            f"only in {report.left_name} ({len(report.only_left):,})",
-            "magenta",
-        )
-    if only in ("changed", "all"):
-        table = Table(title=f"changed in both ({len(report.changed):,})", header_style="bold")
-        table.add_column("symbol", overflow="fold")
-        table.add_column("what changed")
-        table.add_column("where", style="dim", overflow="fold")
-        for left, right in report.changed[:limit]:
-            what = []
-            if left.signature != right.signature:
-                what.append("signature")
-            if left.body_hash != right.body_hash:
-                what.append("body")
-            table.add_row(f"[yellow]{left.path}[/]", ", ".join(what), f"{left.file}:{left.start_line}")
-        console.print(table)
-        if len(report.changed) > limit:
-            console.print(f"[dim]… {len(report.changed) - limit:,} more (use --limit)[/]")
-
-    if only in ("renamed", "all"):
-        table = Table(
-            title=f"renamed / moved — same body, different path ({len(report.renamed):,})",
-            header_style="bold",
-        )
-        table.add_column("here", overflow="fold")
-        table.add_column("other", overflow="fold")
-        table.add_column("kind", style="dim")
-        for pair in report.renamed[:limit]:
-            table.add_row(
-                f"[magenta]{pair.left.path}[/]",
-                f"[cyan]{pair.right.path}[/]",
-                pair.left.kind,
-            )
-        console.print(table)
-        if len(report.renamed) > limit:
-            console.print(f"[dim]… {len(report.renamed) - limit:,} more (use --limit)[/]")
 
 
 def _used_by(item: ci_mod.Unmapped) -> str:
@@ -985,186 +704,6 @@ def check(
         raise typer.Exit(1)
 
 
-@app.command("eval")
-def eval_command(
-    ctx: typer.Context,
-    file: Path = typer.Option(
-        Path("evals/ss13.json"),
-        "--file",
-        "-f",
-        help="JSON file with retrieval questions.",
-        exists=True,
-        dir_okay=False,
-    ),
-    k: int = typer.Option(5, "--k", min=1, max=50),
-    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable results."),
-    semantic: bool = typer.Option(False, "--semantic", "-s", help="Use vector search."),
-    compare: bool = typer.Option(False, "--compare", help="Compare lexical and semantic side by side."),
-    context_budget: int = typer.Option(
-        0,
-        "--context-budget",
-        min=0,
-        max=60_000,
-        help="Also measure context recall: expected symbols packed into a bundle of this many tokens.",
-    ),
-) -> None:
-    """Measure retrieval quality against a gold set of questions."""
-    conn = _conn(ctx)
-    try:
-        questions = eval_mod.load_questions(file)
-    except (OSError, ValueError) as exc:
-        console.print(f"[red]invalid eval file {file}: {exc}[/]")
-        raise typer.Exit(2)
-
-    gone = eval_mod.missing_expected(conn, questions)
-    if gone:
-        # Printed before the table so a stale gold set is visible at a glance.
-        sink = Console(stderr=True) if as_json else console
-        sink.print(
-            f"[yellow]{len(gone)} expected symbol(s) are not in this index, so those "
-            "questions cannot be answered:[/]"
-        )
-        for query_text, path in gone[:20]:
-            sink.print(f"  [dim]{escape(path)}[/]  (for {escape(query_text)!r})")
-        if len(gone) > 20:
-            sink.print(f"  [dim]... and {len(gone) - 20} more[/]")
-
-    if (semantic or compare) and not embed_mod.has_embeddings(conn):
-        # `--json` must stay parseable; the warning goes to stderr there.
-        sink = Console(stderr=True) if as_json else console
-        sink.print(
-            "[yellow]no embeddings in this index[/] — semantic results will be empty. "
-            "Run [bold]oracle embed[/] first."
-        )
-
-    def payload(report: eval_mod.EvalReport) -> dict:
-        data: dict = {
-            "k": k,
-            "total": report.total,
-            "hits": report.hits,
-            "recall_at_k": report.recall_at_k,
-            "mrr": report.mrr,
-            "top1": report.top1,
-            "results": [
-                {
-                    "query": result.question.query,
-                    "mode": result.question.mode,
-                    "rank": result.rank,
-                    "expect": result.question.expect,
-                    "top": result.ranked,
-                }
-                for result in report.results
-            ],
-        }
-        modes = {result.question.mode for result in report.results}
-        if "symbol" in modes and "text" in modes:
-            data["by_mode"] = {
-                mode: {
-                    "total": sub.total,
-                    "hits": sub.hits,
-                    "recall_at_k": sub.recall_at_k,
-                    "mrr": sub.mrr,
-                    "top1": sub.top1,
-                }
-                for mode in ("symbol", "text")
-                for sub in (report.by_mode(mode),)
-            }
-        return data
-
-    def print_mode_breakdown(prefix: str, report: eval_mod.EvalReport) -> None:
-        sym = report.by_mode("symbol")
-        txt = report.by_mode("text")
-        if sym.total and txt.total:
-            for mode_name, sub in (("symbol", sym), ("text", txt)):
-                console.print(
-                    f"  [dim]{prefix}{mode_name:<6}[/] "
-                    f"recall@{k} {sub.recall_at_k:.0%} · "
-                    f"MRR {sub.mrr:.3f} · top-1 {sub.top1:.0%} ({sub.hits}/{sub.total})"
-                )
-
-    if compare:
-        import json
-
-        lexical = eval_mod.run_eval(conn, questions, k=k, semantic=False)
-        vector = _semantic(eval_mod.run_eval, conn, questions, k=k, semantic=True)
-        if as_json:
-            console.print_json(json.dumps({"lexical": payload(lexical), "semantic": payload(vector)}))
-            return
-
-        table = Table(title=f"retrieval eval · lexical vs semantic · k={k}")
-        table.add_column("query", overflow="fold")
-        table.add_column("lexical", justify="right")
-        table.add_column("semantic", justify="right")
-        table.add_column("semantic top hit", overflow="fold", style="dim")
-        for lex, sem in zip(lexical.results, vector.results):
-            lex_rank = str(lex.rank) if lex.rank else "[red]miss[/]"
-            sem_rank = str(sem.rank) if sem.rank else "[red]miss[/]"
-            top = sem.ranked[0] if sem.ranked else "—"
-            table.add_row(escape(lex.question.query), lex_rank, sem_rank, escape(top))
-        console.print(table)
-        console.print(
-            f"[bold]lexical[/]  recall@{k} {lexical.recall_at_k:.0%} · "
-            f"MRR {lexical.mrr:.3f} · top-1 {lexical.top1:.0%}"
-        )
-        print_mode_breakdown("lexical ", lexical)
-        console.print(
-            f"[bold]semantic[/] recall@{k} {vector.recall_at_k:.0%} · "
-            f"MRR {vector.mrr:.3f} · top-1 {vector.top1:.0%}"
-        )
-        print_mode_breakdown("semantic ", vector)
-        return
-
-    report = (
-        _semantic(eval_mod.run_eval, conn, questions, k=k, semantic=True)
-        if semantic
-        else eval_mod.run_eval(conn, questions, k=k, semantic=False)
-    )
-
-    ctx_report = (
-        eval_mod.run_context_eval(conn, _paths(ctx).root, questions, context_budget)
-        if context_budget
-        else None
-    )
-
-    if as_json:
-        import json
-
-        data = payload(report)
-        if ctx_report is not None:
-            data["context"] = {
-                "budget": ctx_report.budget,
-                "expected": ctx_report.expected,
-                "found": ctx_report.found,
-                "recall": ctx_report.recall,
-            }
-        console.print_json(json.dumps(data))
-        return
-
-    table = Table(title=f"retrieval eval · k={k}", show_header=True, header_style="bold")
-    table.add_column("query", overflow="fold")
-    table.add_column("mode", style="dim")
-    table.add_column("rank", justify="right")
-    table.add_column("top hit", overflow="fold", style="dim")
-    for result in report.results:
-        rank = str(result.rank) if result.rank else "[red]miss[/]"
-        top = result.ranked[0] if result.ranked else "—"
-        table.add_row(escape(result.question.query), result.question.mode, rank, escape(top))
-    console.print(table)
-
-    console.print(
-        f"[bold]recall@{k}[/] {report.recall_at_k:.0%}   "
-        f"[bold]MRR[/] {report.mrr:.3f}   "
-        f"[bold]top-1[/] {report.top1:.0%}   "
-        f"({report.hits}/{report.total})"
-    )
-    print_mode_breakdown("", report)
-    if ctx_report is not None:
-        console.print(
-            f"[bold]context recall[/] at {ctx_report.budget:,} tokens "
-            f"{ctx_report.recall:.0%}   ({ctx_report.found}/{ctx_report.expected} expected symbols packed)"
-        )
-
-
 @app.command()
 def find(
     ctx: typer.Context,
@@ -1195,7 +734,6 @@ def search(
     ctx: typer.Context,
     text: str = typer.Argument(..., help="A question in plain words, or a full-text query (FTS5 syntax supported)."),
     limit: int = typer.Option(20, "--limit", "-n", min=0),
-    semantic: bool = typer.Option(False, "--semantic", "-s", help="Blend lexical and vector search."),
     ranked: bool | None = typer.Option(
         None,
         "--ranked/--full-text",
@@ -1205,15 +743,6 @@ def search(
 ) -> None:
     """Search symbols by question, or by text in paths, signatures, docs and bodies."""
     conn = _conn(ctx)
-    if semantic:
-        hits = _semantic(embed_mod.hybrid_semantic_search, conn, text, limit=limit)
-        if not hits:
-            console.print("[yellow]no matches (did you run `oracle embed`?)[/]")
-            raise typer.Exit(1)
-        for hit in hits:
-            console.print(f"[bold cyan]{hit.path}[/] [dim]{hit.location}[/]")
-        return
-
     if query.is_plain_question(text) if ranked is None else ranked:
         snippets = {hit.path: snippet for hit, snippet in query.search_text(conn, text, limit=max(limit * 4, 40))}
         results = [(hit, snippets.get(hit.path, "")) for hit in query.hybrid_search(conn, text, limit=limit)]
@@ -1392,21 +921,18 @@ def context(
     budget: int = typer.Option(24_000, "--budget", "-b", min=0, help="Approximate token budget."),
     seeds: int = typer.Option(6, "--seeds", min=0, help="Number of search hits to start from."),
     no_expand: bool = typer.Option(False, "--no-expand", help="Do not follow call edges or pack shared base procs."),
-    semantic: bool = typer.Option(False, "--semantic", "-s", help="Use vector search for seeds."),
     out: Path | None = typer.Option(None, "--out", "-o", help="Write the bundle to a file."),
 ) -> None:
     """Pack a token-budgeted context bundle for an LLM."""
     paths = _paths(ctx)
     conn = _conn(ctx)
-    bundle = _semantic(
-        context_mod.build_query_context,
+    bundle = context_mod.build_query_context(
         conn,
         paths.root,
         text,
         budget=budget,
         seed_limit=seeds,
         expand=not no_expand,
-        semantic=semantic,
     )
     rendered = bundle.render()
     if out:

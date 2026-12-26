@@ -10,7 +10,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import embed, query, store, untrusted
+from . import query, store, untrusted
 from .parser import ALL_CAPS_WORD_RE
 from .store import PARENT_CALLS
 
@@ -519,7 +519,6 @@ def build_query_context(
     budget: int = 24_000,
     seed_limit: int = 6,
     expand: bool = True,
-    semantic: bool = False,
 ) -> ContextBundle:
     bundle = ContextBundle(query=text, budget=budget)
     seen: set[str] = set()
@@ -530,9 +529,7 @@ def build_query_context(
     seed_limit = max(0, int(seed_limit))
 
     stripped = text.strip()
-    if semantic:
-        ranked = embed.hybrid_semantic_search(conn, stripped, limit=max(seed_limit * 4, 12))
-    elif "/" in stripped or (" " not in stripped and "_" in stripped):
+    if "/" in stripped or (" " not in stripped and "_" in stripped):
         # Looks like a symbol name or path: path search ranks the canonical
         # definition first, which is usually what the caller wants.
         ranked = query.find(conn, stripped, limit=max(seed_limit * 4, 12))

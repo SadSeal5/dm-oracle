@@ -165,7 +165,6 @@ def test_type_body_holds_var_declarations_only(tmp_path: Path) -> None:
     # Nested procs are separate symbols; duplicating them here would make every
     # type body contain the whole subtree.
     assert "proc/go" not in thing.body
-    assert thing.body_hash
 
 
 def test_type_without_members_has_an_empty_body(tmp_path: Path) -> None:

@@ -349,7 +349,7 @@ def _compounds(tokens: list[str]) -> dict[str, tuple[str, str]]:
 
 
 # Scoring weights for `path_search`. Lower scores rank first. Each one is
-# named so the eval sets can be swept without touching the scorer.
+# named so it can be changed without touching the scorer.
 RANK_EXACT_NAME = 300.0  # name equals the query (or the joined tokens)
 RANK_PATH_TOKEN = 25.0  # per matched path segment, squared
 RANK_NAME_TOKEN = 30.0  # name is one of the query tokens

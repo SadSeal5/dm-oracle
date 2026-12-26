@@ -62,7 +62,7 @@ def _dump(paths: RepoPaths) -> set[tuple]:
             tuple(row)
             for row in conn.execute(
                 "SELECT s.path, s.flags, f.path, s.start_line, s.start_byte, s.end_byte, "
-                "s.parent, s.body_hash, (SELECT COUNT(*) FROM symbols_fts x WHERE x.rowid = s.id), "
+                "s.parent, (SELECT COUNT(*) FROM symbols_fts x WHERE x.rowid = s.id), "
                 "(SELECT COUNT(*) FROM search_fts x WHERE x.rowid = s.id) "
                 "FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.kind = 'type'"
             )

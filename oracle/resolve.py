@@ -911,8 +911,6 @@ def materialize_macro_procs(
     # A type's name and doc are part of the search rows of the procs on it.
     for file_id in sorted(retyped_files):
         rank.reindex_file(conn, file_id)
-    if stats["macro_renamed"] or stats["macro_dropped"]:
-        store.set_meta(conn, "embeddings_dirty", "1")
     return stats
 
 

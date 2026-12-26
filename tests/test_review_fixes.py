@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from helpers import add_call, add_symbol
-from oracle import context, embed, indexer, query, store
+from oracle import context, indexer, query, store
 from oracle.config import RepoPaths
 from oracle.indexer import ensure_fresh, run_index
 from oracle.resolve import resolve_all
@@ -437,67 +437,6 @@ def test_call_edges_carry_kind_and_synthetic(tmp_path: Path) -> None:
         conn.close()
 
 
-# --- M10: re-indexing marks embeddings dirty until `oracle embed` re-runs ------
-
-
-def test_embeddings_dirty_flag_gates_semantic_search(
-    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    np = pytest.importorskip("numpy")
-
-    def fake_encode(self, texts, batch_size=256):
-        return np.tile(np.array([[1.0, 0.0]], dtype=np.float32), (len(texts), 1))
-
-    monkeypatch.setattr(embed.Embedder, "encode", fake_encode)
-    embed._CACHE.clear()
-
-    file_id = store.insert_file(conn, "code/test.dm", 10, "abc", 0.0)
-    sym = add_symbol(conn, file_id, "proc", "/proc/helper")
-    conn.execute(
-        "INSERT INTO symbols_fts(rowid, path, name, signature, doc, body) "
-        "VALUES(?, '/proc/helper', 'helper', '', '', 'return')",
-        (sym,),
-    )
-    conn.commit()
-
-    assert embed.build_embeddings(conn, model_name="fake", quiet=True) == 1
-    assert embed.has_embeddings(conn) is True
-    assert store.get_meta(conn, "embeddings_dirty") == "0"
-
-    # A re-index replaces symbol ids: vectors are stale until re-embedded.
-    store.set_meta(conn, "embeddings_dirty", "1")
-    conn.commit()
-    assert embed.has_embeddings(conn) is False
-
-    # Re-embedding clears the flag.
-    embed.build_embeddings(conn, model_name="fake", quiet=True)
-    assert store.get_meta(conn, "embeddings_dirty") == "0"
-    assert embed.has_embeddings(conn) is True
-    embed._CACHE.clear()
-
-
-def test_ensure_fresh_sets_embeddings_dirty_when_files_change(tmp_path: Path) -> None:
-    source = "/obj/item/thing\n\tvar/name = \"thing\"\n"
-    _write(tmp_path, "code/a.dm", source)
-    paths = _repo(tmp_path)
-    run_index(paths, quiet=True)
-    conn = store.connect(paths.db_path)
-    try:
-        # The initial index write marks vectors stale (symbol ids are new).
-        assert store.get_meta(conn, "embeddings_dirty") == "1"
-    finally:
-        conn.close()
-
-    _write(tmp_path, "code/a.dm", source + "/obj/item/thing/proc/added()\n\treturn\n")
-    ensure_fresh(paths)
-    conn = store.connect(paths.db_path)
-    try:
-        assert store.get_meta(conn, "embeddings_dirty") == "1"
-        assert store.get_meta(conn, "needs_resolve") == "0"
-    finally:
-        conn.close()
-
-
 # --- M11: the parent implementation is packed once per bundle ------------------
 
 PARENT_DEDUP_SOURCE = (
@@ -616,48 +555,6 @@ def test_mcp_ci_with_depth_zero_skips_expansion(tmp_path: Path) -> None:
     result = asyncio.run(server.call_tool("oracle_ci", {"base": "HEAD", "depth": 0}))
     payload = json.loads(result.content[0].text)
     assert "error" in payload
-
-
-# --- M1: cross-fork connections refuse an old schema ---------------------------
-
-
-def test_other_conn_raises_schema_mismatch(tmp_path: Path) -> None:
-    from oracle.cli import _other_conn
-
-    other = tmp_path / "other"
-    _write(other, "code/a.dm", "/obj/thing\n\tvar/x = 1\n")
-    run_index(_repo(other), quiet=True)
-
-    conn = store.connect(RepoPaths.discover(other).db_path)
-    store.set_meta(conn, "schema_version", "5")
-    conn.commit()
-    conn.close()
-
-    with pytest.raises(store.SchemaMismatch):
-        _other_conn(other)
-
-
-def test_diff_command_fails_hard_on_an_old_other_index(tmp_path: Path) -> None:
-    from typer.testing import CliRunner
-
-    from oracle.cli import app
-
-    left = tmp_path / "left"
-    right = tmp_path / "right"
-    for root in (left, right):
-        _write(root, "code/a.dm", "/obj/thing\n\tvar/x = 1\n")
-        run_index(_repo(root), quiet=True)
-
-    conn = store.connect(RepoPaths.discover(right).db_path)
-    store.set_meta(conn, "schema_version", "5")
-    conn.commit()
-    conn.close()
-
-    runner = CliRunner()
-    result = runner.invoke(app, ["-r", str(left), "diff", str(right), "--json"])
-    assert result.exit_code == 2
-    # stdout stays machine-parseable (empty); the hint went to stderr.
-    assert result.stdout.strip() == ""
 
 
 # --- M18: stats() reports the v6 tables ----------------------------------------

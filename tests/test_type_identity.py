@@ -1,7 +1,7 @@
 """A type declared in several files keeps every declaration's vars.
 
 Dedupe keeps one row per type path (the largest declaration). Vars in the
-other declarations must still reach CI and the type's body hash.
+other declarations must still reach CI.
 """
 
 from __future__ import annotations
@@ -40,17 +40,6 @@ def _repo(tmp_path: Path) -> RepoPaths:
     return paths
 
 
-def _type_hash(paths: RepoPaths) -> str:
-    conn = store.connect(paths.db_path)
-    try:
-        row = conn.execute(
-            "SELECT body_hash FROM symbols WHERE kind = 'type' AND path = '/obj/item'"
-        ).fetchone()
-        return row["body_hash"]
-    finally:
-        conn.close()
-
-
 def test_var_in_a_non_winning_declaration_reaches_ci(tmp_path: Path) -> None:
     paths = _repo(tmp_path)
     conn = store.connect(paths.db_path)
@@ -69,26 +58,3 @@ def test_var_in_a_non_winning_declaration_reaches_ci(tmp_path: Path) -> None:
         assert affected["/mob/proc/use"].roots == {"/obj/item"}
     finally:
         conn.close()
-
-
-def test_type_hash_changes_when_a_non_winning_var_changes(tmp_path: Path) -> None:
-    paths = _repo(tmp_path)
-    before = _type_hash(paths)
-    (tmp_path / "a.dm").write_text(A_SOURCE.replace("force = 1", "force = 10"), encoding="utf-8")
-    run_index(paths, quiet=True)
-    assert _type_hash(paths) != before
-
-
-def test_type_hash_ignores_proc_only_edits(tmp_path: Path) -> None:
-    paths = _repo(tmp_path)
-    before = _type_hash(paths)
-    (tmp_path / "b.dm").write_text(B_SOURCE.replace("return 1", "return 99"), encoding="utf-8")
-    run_index(paths, quiet=True)
-    assert _type_hash(paths) == before
-
-
-def test_type_hash_is_stable_across_a_full_rebuild(tmp_path: Path) -> None:
-    paths = _repo(tmp_path)
-    before = _type_hash(paths)
-    run_index(paths, quiet=True, force=True)
-    assert _type_hash(paths) == before

@@ -83,7 +83,7 @@ def _dump(paths: RepoPaths) -> list[tuple]:
             paths,
             """
             SELECT s.kind, s.path, s.parent, s.name, s.flags, s.start_line, s.end_line,
-                   s.start_byte, s.end_byte, s.body_hash, f.path, t.path, t.body,
+                   s.start_byte, s.end_byte, f.path, t.path, t.body,
                    r.name, r.owner, r.label, r.type_doc
             FROM symbols s JOIN files f ON f.id = s.file_id
             LEFT JOIN symbols_fts t ON t.rowid = s.id LEFT JOIN search_fts r ON r.rowid = s.id

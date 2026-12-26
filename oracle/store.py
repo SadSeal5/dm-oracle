@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Mapping, Sequence
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 # `..()` invokes the parent implementation of the current proc, while `.()`
 # is self-recursion. One definition shared by the resolver, `query.overrides`,
@@ -117,8 +117,7 @@ CREATE TABLE IF NOT EXISTS symbols (
     start_byte  INTEGER NOT NULL,
     end_byte    INTEGER NOT NULL,
     flags       TEXT NOT NULL DEFAULT '',
-    doc         TEXT,
-    body_hash   TEXT
+    doc         TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_symbols_path   ON symbols(path);
@@ -248,15 +247,6 @@ CREATE TABLE IF NOT EXISTS locals (
 CREATE INDEX IF NOT EXISTS idx_locals_proc ON locals(proc_path);
 CREATE INDEX IF NOT EXISTS idx_locals_file ON locals(file_id);
 
-CREATE TABLE IF NOT EXISTS embeddings (
-    symbol_id INTEGER PRIMARY KEY REFERENCES symbols(id) ON DELETE CASCADE,
-    model     TEXT NOT NULL,
-    dim       INTEGER NOT NULL,
-    vector    BLOB NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_embeddings_model ON embeddings(model);
-
 -- Substring search over paths. A trigram index answers `LIKE '%text%'` for
 -- patterns of three or more characters without scanning every symbol. It is
 -- an external-content index over symbols.path, kept in step by the triggers
@@ -303,7 +293,6 @@ class SymbolRow:
     end_byte: int
     flags: str = ""
     doc: str | None = None
-    body_hash: str | None = None
 
 
 @dataclass
@@ -526,7 +515,7 @@ def reset(conn: sqlite3.Connection) -> None:
         "symbols_fts",
         "search_vocab",
         "search_fts",
-        "embeddings",
+        "embeddings",  # left by an index from before schema 19
         "calls",
         "inherits",
         "type_declarations",
@@ -614,8 +603,8 @@ def insert_symbols(conn: sqlite3.Connection, rows: Sequence[SymbolRow]) -> list[
     for row in rows:
         cur = conn.execute(
             "INSERT INTO symbols(file_id, kind, path, name, parent, signature, start_line, "
-            "end_line, start_byte, end_byte, flags, doc, body_hash) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "end_line, start_byte, end_byte, flags, doc) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 row.file_id,
                 row.kind,
@@ -629,7 +618,6 @@ def insert_symbols(conn: sqlite3.Connection, rows: Sequence[SymbolRow]) -> list[
                 row.end_byte,
                 row.flags,
                 row.doc,
-                row.body_hash,
             ),
         )
         ids.append(int(cur.lastrowid))
