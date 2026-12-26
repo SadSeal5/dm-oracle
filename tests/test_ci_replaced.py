@@ -9,13 +9,14 @@ from test_ci_params import _report
 from typer.testing import CliRunner
 
 from oracle.cli import app
+from oracle.findings import REPLACED
 
 WALK = "/obj/walk/proc/go()\n\tslow()\n"
 
 
-def _replaced(tmp_path: Path, old: str, new: str) -> list[tuple[str, int, int]]:
+def _replaced(tmp_path: Path, old: str, new: str) -> list[tuple[str, int, str]]:
     report = _report(tmp_path, {"walk.dm": old}, {"walk.dm": new})
-    return [(item.path, item.line, item.by_line) for item in report.replaced]
+    return [(item.subject, item.line, item.problem) for item in report.findings if item.kind == REPLACED]
 
 
 @pytest.mark.parametrize(
@@ -32,12 +33,12 @@ def _replaced(tmp_path: Path, old: str, new: str) -> list[tuple[str, int, int]]:
 )
 def test_a_second_definition(tmp_path: Path, second: str, lost: bool):
     found = _replaced(tmp_path, WALK, f"{WALK}\n{second}")
-    assert found == ([("/obj/walk/proc/go", 1, 4)] if lost else [])
+    assert found == ([("/obj/walk/proc/go", 1, "never runs, replaced by line 4")] if lost else [])
 
 
 def test_other_strings_are_other_code(tmp_path: Path):
     old, new = ('/obj/walk/proc/go()\n\tsay("one")\n', '/obj/walk/go()\n\tsay("two")\n')
-    assert _replaced(tmp_path, old, f"{old}\n{new}") == [("/obj/walk/proc/go", 1, 4)]
+    assert _replaced(tmp_path, old, f"{old}\n{new}") == [("/obj/walk/proc/go", 1, "never runs, replaced by line 4")]
 
 
 @pytest.mark.parametrize("body", ["return", "return TRUE", "SIGNAL_HANDLER\n\treturn ..()", "// Nothing yet."])
@@ -59,7 +60,8 @@ def test_a_first_definition_that_does_nothing(tmp_path: Path, body: str):
 def test_an_empty_header_hides_the_parent(tmp_path: Path, first: str, hides: bool):
     """`..()` reaches the empty definition and gets null, so the parent never runs."""
     report = _report(tmp_path, {"walk.dm": ""}, {"walk.dm": f"{WALK}\n{first}\n/obj/walk/fast/go()\n\treturn ..()\n"})
-    assert [(item.line, item.hides_parent) for item in report.replaced] == ([(4, True)] if hides else [])
+    found = [(item.line, item.problem.partition(",")[0]) for item in report.findings if item.kind == REPLACED]
+    assert found == ([(4, "empty")] if hides else [])
 
 
 def test_branches_of_an_if(tmp_path: Path):
@@ -70,7 +72,7 @@ def test_branches_of_an_if(tmp_path: Path):
 
 def test_a_closed_if_between_them(tmp_path: Path):
     new = f"{WALK}#ifdef A\n#define B\n#endif\n/obj/walk/go()\n\tfast()\n"
-    assert _replaced(tmp_path, WALK, new) == [("/obj/walk/proc/go", 1, 6)]
+    assert _replaced(tmp_path, WALK, new) == [("/obj/walk/proc/go", 1, "never runs, replaced by line 6")]
 
 
 def test_old_ones_only_count_when_touched(tmp_path: Path):
@@ -80,8 +82,8 @@ def test_old_ones_only_count_when_touched(tmp_path: Path):
 
 def test_editing_code_that_never_runs(tmp_path: Path):
     text = f"{WALK}\n/obj/walk/go()\n\tfast()\n"
-    assert _replaced(tmp_path, text, text.replace("slow()", "slower()")) == [("/obj/walk/proc/go", 1, 4)]
+    assert _replaced(tmp_path, text, text.replace("slow()", "slower()")) == [("/obj/walk/proc/go", 1, "never runs, replaced by line 4")]
     args = ["-r", str(tmp_path), "ci"]
     assert CliRunner().invoke(app, args).exit_code == 0
-    gated = CliRunner().invoke(app, [*args, "--fail-on-replaced"])
-    assert gated.exit_code == 1 and "defined again below" in gated.output
+    gated = CliRunner().invoke(app, [*args, "--fail-on-findings"])
+    assert gated.exit_code == 1 and REPLACED in gated.output

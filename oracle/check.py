@@ -10,18 +10,18 @@ from __future__ import annotations
 
 import sqlite3
 import subprocess
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Container
 
-from . import ci, store
+from . import checks, ci, store
+from .checks.flow import never_run
+from .codebase import Codebase
 from .config import RepoPaths
-from .findings import EXTRA, OLD_PARAMETERS, REMOVED, Finding, findings_of, grouped
-from .flow import never_run
-from .indexer import run_index
-from .misplaced import CHECKED
+from .findings import EXTRA, KINDS, LEFT_BEHIND, Finding, grouped
+from .indexer import run_index, stored_defines
 from .parser import MACRO_BODY_FLAG, parse_source
 from .resolve import MacroProcs
-from .signatures import Checker
 
 INTERACTION, ALL = "interaction", "all"
 MODES = (INTERACTION, ALL)
@@ -65,14 +65,7 @@ class Checked:
 
 
 def as_row(item: Finding, others: list[Finding]) -> dict:
-    return {
-        "kind": item.kind,
-        "file": item.file,
-        "line": item.line,
-        "subject": item.subject,
-        "problem": item.problem,
-        "also_at": [f"{other.file}:{other.line}" for other in others],
-    }
+    return {**item.to_dict(), "also_at": [f"{other.file}:{other.line}" for other in others]}
 
 
 def _git(root: Path, *args: str) -> str | None:
@@ -134,40 +127,43 @@ class _Before:
 
     def _declared(self, file: str, text: str) -> set[str]:
         if file not in self._symbols:
-            parsed = parse_source(text.encode("utf-8"), file, ci._index_defines(self.conn))
+            parsed = parse_source(text.encode("utf-8"), file, stored_defines(self.conn))
             macros = any(symbol.flags == MACRO_BODY_FLAG for symbol in parsed.symbols)
-            symbols = ci._materialized(parsed, MacroProcs.from_index(self.conn) if macros else None)
+            symbols = ci.materialized(parsed, MacroProcs.from_index(self.conn) if macros else None)
             self._symbols[file] = {symbol.path for symbol in symbols}
         return self._symbols[file]
 
 
-def interactions(report: ci.CIReport, before: _Before) -> ci.CIReport:
-    """*report* without the mistakes that new code makes all by itself.
+def interactions(found: list[Finding], before: _Before) -> list[Finding]:
+    """*found* without the mistakes that new code makes all by itself.
 
     What is left behind by a changed or removed proc is always between new and old code. For
     the rest it depends on the other side: the callee, the parent or the replaced proc.
     A misplaced parenthesis and a line that cannot do what it says have no other side.
     """
-    return replace(
-        report,
-        misfits=[item for item in report.misfits if item.callee not in CHECKED and before.had(item.callee)],
-        replaced=[item for item in report.replaced if before.had(item.path)],
-        misread=[item for item in report.misread if before.had(item.base)],
-        slips=[],
-    )
+    return [item for item in found if item.kind in LEFT_BEHIND or (item.against and before.had(item.against))]
 
 
-def _split(conn: sqlite3.Connection, root: Path, found: list[Finding], written: bool) -> tuple[Groups, Groups]:
-    """The likely mistakes, and those that are often harmless: arguments too many, and code that never runs.
+def likely(
+    conn: sqlite3.Connection, root: Path, found: list[Finding], unused: Container[str] = KINDS
+) -> list[Finding]:
+    """*found* without what is often harmless: arguments too many, and code that never runs.
 
-    What the change itself has *written* counts though nothing uses it yet: it is there to be used.
+    Only findings of the kinds *unused* are left out because their code never runs.
     """
-    likely = [item for item in found if item.kind != EXTRA]
-    unused = {(item.file, item.line) for item in likely if not written or item.kind in (OLD_PARAMETERS, REMOVED)}
-    idle = never_run(Checker(conn, root, {}, {}), unused) if unused else set()
-    likely = [item for item in likely if (item.file, item.line) not in idle]
-    kept = set(likely)
-    return grouped(likely), grouped([item for item in found if item not in kept])
+    found = [item for item in found if item.kind != EXTRA]
+    places = {(item.file, item.line) for item in found if item.kind in unused}
+    idle = never_run(Codebase(conn, root), places) if places else set()
+    return [item for item in found if (item.file, item.line) not in idle]
+
+
+def _split(
+    conn: sqlite3.Connection, root: Path, found: list[Finding], unused: Container[str] = KINDS
+) -> tuple[Groups, Groups]:
+    """The likely mistakes, and those that are often harmless."""
+    kept = likely(conn, root, found, unused)
+    known = set(kept)
+    return grouped(kept), grouped([item for item in found if item not in known])
 
 
 def _is_cut(report: ci.CIReport) -> bool:
@@ -199,21 +195,22 @@ def run(paths: RepoPaths, mode: str = INTERACTION, base: str = "HEAD", quiet: bo
         if diffs:
             old_sources = ci.read_old_sources(root, diffs, start)
             report = ci.find_mistakes(conn, root, diffs, old_sources)
-            found = findings_of(report)
+            found = report.findings
             if mode == INTERACTION:
-                every, found = found, findings_of(interactions(report, _Before(conn, root, diffs, start, old_sources)))
+                every, found = found, interactions(found, _Before(conn, root, diffs, start, old_sources))
                 between = set(found)
                 result.inside = len(grouped([item for item in every if item not in between and item.kind != EXTRA]))
             if _is_cut(report):
                 result.notes.append("The change removes so much that not every call left behind is listed.")
-        result.change, result.harmless = _split(conn, root, found, written=True)
+        # What the change itself has written counts though nothing uses it yet: it is there to be used.
+        result.change, result.harmless = _split(conn, root, found, unused=LEFT_BEHIND)
         if mode == ALL:
             # The change can put the same mistake in other words, such as "still fits the old parameters".
             known = {(item.file, item.line, item.subject) for item in found}
             rest = [
-                item for item in findings_of(ci.audit(conn, root)) if (item.file, item.line, item.subject) not in known
+                item for item in checks.audit(conn, root) if (item.file, item.line, item.subject) not in known
             ]
-            result.old, result.old_harmless = _split(conn, root, rest, written=False)
+            result.old, result.old_harmless = _split(conn, root, rest)
     finally:
         conn.close()
     if result.inside:

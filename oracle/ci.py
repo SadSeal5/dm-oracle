@@ -24,22 +24,20 @@ import hashlib
 import re
 import sqlite3
 import subprocess
-import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Iterator
 
 from . import query, store
+from .checks import find_all
+from .codebase import Codebase, params_by_proc
 from .define_users import UserFinder, Users, declared_name
+from .findings import REMOVED, Finding, in_order
+from .indexer import stored_defines
 from .parser import (
-    MACRO_BODY_FLAG, MACRO_BODY_PREFIX, ParsedFile, ParsedSymbol, _blank_block_comments, parse_source,
+    MACRO_BODY_FLAG, MACRO_BODY_PREFIX, ParsedFile, ParsedSymbol, blank_block_comments, parse_source,
 )
 from .resolve import MacroProcs
-from .misplaced import TIMER, find_misplaced
-from .needs import Needs, merge_changes
-from .order import Misread, Order
-from .replaced import Replaced, find_replaced
-from .signatures import ChangedParams, Checker, Misfit, params_by_proc
-from .slips import Slip, find_slips
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _DIFF_GIT = re.compile(r"^diff --git a/(.+?) b/(.+)$")
@@ -173,16 +171,8 @@ class CIReport:
     changed: list[query.SymbolHit] = field(default_factory=list)
     removed: list[RemovedSymbol] = field(default_factory=list)
     unmapped: list[Unmapped] = field(default_factory=list)
-    # Procs whose parameters changed while some calls or overrides kept the old ones.
-    parameters: list[ChangedParams] = field(default_factory=list)
-    # Calls in the diff that pass arguments their callee does not take.
-    misfits: list[Misfit] = field(default_factory=list)
-    # Definitions that never run, because the same file defines the proc again.
-    replaced: list[Replaced] = field(default_factory=list)
-    # Overrides whose parameters are in another order than their callers pass them.
-    misread: list[Misread] = field(default_factory=list)
-    # Lines that cannot do what they were written for.
-    slips: list[Slip] = field(default_factory=list)
+    # The mistakes in the change, and those it leaves behind in other code.
+    findings: list[Finding] = field(default_factory=list)
     affected: dict[str, Affected] = field(default_factory=dict)
     tests: list[TestSuggestion] = field(default_factory=list)
     # Limits that cut the analysis short. Reported, never silent.
@@ -250,11 +240,7 @@ class CIReport:
                 for symbol in self.removed
             ],
             "unmapped": [item.to_dict() for item in self.unmapped],
-            "parameters": [item.to_dict() for item in self.parameters],
-            "misfits": [item.to_dict() for item in self.misfits],
-            "replaced": [item.to_dict() for item in self.replaced],
-            "misread": [item.to_dict() for item in self.misread],
-            "slips": [item.to_dict() for item in self.slips],
+            "findings": [item.to_dict() for item in self.findings],
             "affected": [
                 {
                     "path": item.symbol.path,
@@ -553,7 +539,7 @@ def changed_symbols(
             """,
             [file_diff.path, *kinds],
         ).fetchall()
-        file_hits = [query._row_to_hit(row) for row in rows]
+        file_hits = [query.row_to_hit(row) for row in rows]
         non_types = [hit for hit in file_hits if hit.kind != "type"]
         types = [hit for hit in file_hits if hit.kind == "type"]
         matched_paths: set[str] = set()
@@ -635,16 +621,16 @@ def unmapped_changes(
                 (file_diff.path,),
             )
         ]
-        lines = _blank_block_comments(text)
+        lines = blank_block_comments(text)
         covered = {number for first, last in spans for number in range(first, last + 1)}
         old_text = (old_sources or {}).get(file_diff.path)
         old_spans: list[tuple[int, int]] | None = None
         if old_text is not None:
-            old = parse_source(old_text.encode("utf-8"), file_diff.path, _index_defines(conn))
+            old = parse_source(old_text.encode("utf-8"), file_diff.path, stored_defines(conn))
             if any(item.flags == MACRO_BODY_FLAG for item in old.symbols):
                 macro_procs = macro_procs or MacroProcs.from_index(conn)
             old_spans = [
-                (item.start_line, item.end_line) for item in _materialized(old, macro_procs)
+                (item.start_line, item.end_line) for item in materialized(old, macro_procs)
             ]
         for hunk in file_diff.hunks:
             entry: Unmapped | None = None
@@ -729,7 +715,7 @@ def _removed_context(
     # The gap is inside a symbol when the lines on both sides are.
     within = _covers(spans, hunk.new_start, hunk.new_start + 1)
     inside = within or _covers(spans, hunk.new_start, hunk.new_start)
-    for offset, line in enumerate(_blank_block_comments("\n".join(hunk.removed))):
+    for offset, line in enumerate(blank_block_comments("\n".join(hunk.removed))):
         if _NOT_CODE.match(line):
             continue
         if old_spans is not None:
@@ -852,12 +838,6 @@ def _callers_by_name(
     return edges
 
 
-def _index_defines(conn: sqlite3.Connection) -> dict[str, str] | None:
-    from .indexer import _stored_defines
-
-    return _stored_defines(conn)
-
-
 def removed_symbols(
     conn: sqlite3.Connection,
     diffs: list[FileDiff],
@@ -893,10 +873,10 @@ def removed_symbols(
         old_path = file_diff.old_path or file_diff.path
         # Parse the old side with the same build defines the index used, or the
         # two sides would disagree about which branches exist.
-        parsed = parse_source(text.encode("utf-8"), old_path, _index_defines(conn))
+        parsed = parse_source(text.encode("utf-8"), old_path, stored_defines(conn))
         if any(symbol.flags == MACRO_BODY_FLAG for symbol in parsed.symbols):
             macro_procs = macro_procs or MacroProcs.from_index(conn)
-        for symbol in _materialized(parsed, macro_procs):
+        for symbol in materialized(parsed, macro_procs):
             if symbol.kind not in _REMOVED_KINDS or symbol.path in seen:
                 continue
             seen.add(symbol.path)
@@ -930,19 +910,19 @@ def removed_symbols(
     return removed
 
 
-def argument_checker(
+def changed_codebase(
     conn: sqlite3.Connection,
     root: Path,
     diffs: list[FileDiff],
     old_sources: dict[str, str] | None = None,
-) -> Checker:
-    """Compares call arguments with parameters, those before the diff and those after it.
+) -> Codebase:
+    """The indexed code with the lines the diff touched, and the parameters its procs had before.
 
     Without *old_sources* the old parameters come from the removed lines, so
     only a header with its whole path on one line is seen.
     """
     sources = old_sources or {}
-    defines = _index_defines(conn)
+    defines = stored_defines(conn)
     before: dict[str, tuple[str, ...]] = {}
     touched: dict[str, list[tuple[int, int]]] = {}
     for file_diff in diffs:
@@ -965,23 +945,17 @@ def argument_checker(
             old_path = file_diff.old_path or file_diff.path
             parsed = parse_source(text.encode("utf-8"), old_path, defines)
             before.update(params_by_proc(parsed.params))
-    return Checker(conn, root, before, touched)
+    return Codebase(conn, root, before, touched)
 
 
-def _all_misfits(checker: Checker, needs: Needs, order: Order) -> list[Misfit]:
-    """Every call in the touched lines whose arguments are wrong, by place."""
-    misplaced = find_misplaced(checker)
-    # The delay is also one argument too many for the callback: say it once.
-    timers = {(item.call.file, item.call.line) for item in misplaced if item.callee == TIMER}
-    return sorted(
-        [
-            *(item for item in checker.misfits() if (item.call.file, item.call.line) not in timers),
-            *needs.misfits(),
-            *misplaced,
-            *order.misfits(),
-        ],
-        key=lambda item: (item.call.file, item.call.line, item.callee),
-    )
+def _calls_left(removed: list[RemovedSymbol]) -> Iterator[Finding]:
+    for symbol in removed:
+        for edge in symbol.callers:
+            # With a `callee_path` an override is gone, and the call reaches the parent proc now. That works.
+            if not edge.callee_path:
+                file = edge.caller_file or symbol.file
+                problem = f"called as {edge.callee_raw}"
+                yield Finding(REMOVED, file, edge.line, symbol.path, problem, proc=edge.caller_path, against=symbol.path)
 
 
 def find_mistakes(
@@ -994,35 +968,17 @@ def find_mistakes(
     removed = removed_symbols(conn, diffs, limit=REMOVED_LIMIT + 1, old_sources=old_sources)
     removed_limit = Limit(limit=REMOVED_LIMIT)
     removed_limit.add(min(len(removed), REMOVED_LIMIT), len(removed), exact=len(removed) <= REMOVED_LIMIT)
-    arguments = argument_checker(conn, root, diffs, old_sources)
-    needs, order = Needs(arguments), Order(arguments)
+    removed = removed[:REMOVED_LIMIT]
+    found = find_all(changed_codebase(conn, root, diffs, old_sources))
     return CIReport(
         diffs=diffs,
-        removed=removed[:REMOVED_LIMIT],
-        parameters=merge_changes(arguments.run(), needs.left_behind()),
-        misfits=_all_misfits(arguments, needs, order),
-        replaced=find_replaced(arguments),
-        misread=order.misread(),
-        slips=find_slips(arguments),
+        removed=removed,
+        findings=in_order([*found, *_calls_left(removed)]),
         limits={"removed": removed_limit},
     )
 
 
-def audit(conn: sqlite3.Connection, root: Path, prefix: str = "") -> CIReport:
-    """The checks that need no older version, run on every indexed file under *prefix*."""
-    files = [row["path"] for row in conn.execute("SELECT path FROM files ORDER BY path")]
-    touched = {path: [(1, sys.maxsize)] for path in files if path.startswith(prefix)}
-    checker = Checker(conn, root, {}, touched)
-    order = Order(checker)
-    return CIReport(
-        misfits=_all_misfits(checker, Needs(checker), order),
-        replaced=find_replaced(checker),
-        misread=order.misread(),
-        slips=find_slips(checker),
-    )
-
-
-def _materialized(parsed: ParsedFile, macro_procs: MacroProcs | None) -> list[ParsedSymbol]:
+def materialized(parsed: ParsedFile, macro_procs: MacroProcs | None) -> list[ParsedSymbol]:
     """The parsed symbols, with each macro body named as the index names it.
 
     A removed `ADMIN_VERB(...)` body is the proc its macro declares, and a
@@ -1317,7 +1273,7 @@ def _typed_member_readers(
         for hit in pattern.finditer(body):
             # The stored body starts on the proc's header line.
             line = int(row["start_line"]) + body.count("\n", 0, hit.start())
-            receiver_type = resolver._infer_receiver(hit.group(1), path, line)
+            receiver_type = resolver.infer_receiver(hit.group(1), path, line)
             if receiver_type and can_hold(receiver_type, hit.group(2)):
                 found.add(path)
                 break
@@ -1539,11 +1495,11 @@ def _fill_symbols(conn: sqlite3.Connection, affected: dict[str, Affected]) -> No
         chunk = paths[start : start + 400]
         placeholders = ",".join("?" for _ in chunk)
         rows = conn.execute(
-            query._SYMBOL_SELECT + f" WHERE s.path IN ({placeholders})",
+            query.SYMBOL_SELECT + f" WHERE s.path IN ({placeholders})",
             chunk,
         ).fetchall()
         for row in rows:
-            hit = query._row_to_hit(row)
+            hit = query.row_to_hit(row)
             entry = affected.get(hit.path)
             if entry is not None:
                 entry.symbol = hit
@@ -1682,7 +1638,7 @@ def suggest_tests(
     def may_dispatch(raw: str, caller: str, line: int, target: str) -> bool:
         if "." not in raw:
             return True
-        receiver_type = lazy.get()._infer_receiver(raw.rsplit(".", 1)[0], caller, line)
+        receiver_type = lazy.get().infer_receiver(raw.rsplit(".", 1)[0], caller, line)
         if not receiver_type:
             return True
         owner = _owner_of(target)

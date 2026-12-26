@@ -11,15 +11,15 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections import Counter
-from dataclasses import dataclass
 from typing import Iterator
 
-from . import store
-from .arguments import _NAMED, Parameter, _constructor, _params, _split_member, parameters
+from .. import store
+from ..arguments import NAMED, Parameter, constructor_of, param_names, parameters, split_member
+from ..codebase import Codebase, FileCode, Params
+from ..findings import MISORDERED, MISREAD, Finding
+from ..signal_info import passed_in
 from .flow import EMPTY, Flow
-from .needs import Needs
-from .signal_info import _passed_in
-from .signatures import Checker, FileCode, Mismatch, Misfit, Params
+from .missing import Needs
 
 _NAME = re.compile(r"\s*([A-Za-z_]\w*)\s*")
 _LITERAL = re.compile(r"\s*(?:-?\d+(?:\.\d+)?|TRUE|FALSE)\s*")
@@ -32,56 +32,44 @@ _CONSTRUCTORS = frozenset({"New", "Initialize"})
 _CUSTOM = 3
 
 
-@dataclass(frozen=True)
-class Misread:
-    """The override *path* takes its arguments for others than its callers pass."""
-
-    path: str
-    file: str
-    line: int
-    problem: str
-    # The proc it overrides, whose parameters the callers go by.
-    base: str = ""
-
-    def to_dict(self) -> dict:
-        return {"path": self.path, "file": self.file, "line": self.line, "problem": self.problem}
+def find(codebase: Codebase) -> Iterator[Finding]:
+    order = Order(codebase)
+    yield from order.calls()
+    yield from order.overrides()
 
 
 class Order:
     """Compares the names and types of arguments with those of the parameters they reach."""
 
-    def __init__(self, checker: Checker) -> None:
-        self.checker = checker
-        self.conn = checker.conn
+    def __init__(self, codebase: Codebase) -> None:
+        self.codebase = codebase
+        self.conn = codebase.conn
         self._taken: dict[str, list[Parameter] | None] = {}
         self._chains: dict[str, list[str]] = {}
         self._given: dict[str, Counter[tuple[int, str]]] = {}
-        self.flow = Flow(checker)
-        self.needs = Needs(checker)
+        self.flow = codebase.shared(Flow)
+        self.needs = codebase.shared(Needs)
 
-    def misfits(self) -> list[Misfit]:
+    def calls(self) -> Iterator[Finding]:
         """Calls the diff wrote or changed that give an argument to the wrong parameter."""
-        found: dict[tuple[str, int, str], Misfit] = {}
-        for file, ranges in sorted(self.checker.touched.items()):
-            code = self.checker._code_of(file) if ranges else None
-            if code is None:
-                continue
-            for row, _name, passed, line, last in self.checker.sites(file, code):
-                if not self.checker._is_touched(file, line, last):
+        for file, code in self.codebase.touched_code():
+            found = set()
+            for row, _name, passed, line, last in self.codebase.sites(file, code):
+                if not self.codebase.is_touched(file, line, last):
                     continue
                 callee = row["callee_path"]
                 if row["kind"] == "new":
-                    callee = _constructor(self.conn, callee) or callee
+                    callee = constructor_of(self.conn, callee) or callee
                 problems = self._misplaced(row, callee, passed)
-                if problems:
-                    call = Mismatch(row["caller"], file, line, tuple(problems))
-                    found.setdefault((file, line, callee), Misfit(callee, call))
-        return [found[key] for key in sorted(found)]
+                if problems and (line, callee) not in found:
+                    found.add((line, callee))
+                    yield Finding(
+                        MISORDERED, file, line, callee, "; ".join(problems), proc=row["caller"], against=callee
+                    )
 
-    def misread(self) -> list[Misread]:
+    def overrides(self) -> Iterator[Finding]:
         """Overrides in the diff that a call through the parent type gives other arguments than they expect."""
-        found = []
-        for file, ranges in sorted(self.checker.touched.items()):
+        for file, ranges in sorted(self.codebase.touched.items()):
             if not ranges:
                 continue
             rows = self.conn.execute(
@@ -90,11 +78,11 @@ class Order:
                 (file,),
             ).fetchall()
             for row in rows:
-                if self.checker._is_touched(file, row["start_line"], row["end_line"]):
-                    problem, base = self._read_wrong(row["path"])
+                if self.codebase.is_touched(file, row["start_line"], row["end_line"]):
+                    path = row["path"]
+                    problem, parent = self._read_wrong(path)
                     if problem:
-                        found.append(Misread(row["path"], file, row["start_line"], problem, base))
-        return found
+                        yield Finding(MISREAD, file, row["start_line"], path, problem, proc=path, against=parent)
 
     # Calls
 
@@ -103,8 +91,8 @@ class Order:
             argument.startswith("arglist(") for argument in passed
         ):
             return []
-        named = {match.group(1) for argument in passed if (match := _NAMED.match(argument))}
-        positional = [argument.strip() for argument in passed if not _NAMED.match(argument)]
+        named = {match.group(1) for argument in passed if (match := NAMED.match(argument))}
+        positional = [argument.strip() for argument in passed if not NAMED.match(argument)]
         params = self._parameters(callee) if any(map(_NAME.fullmatch, positional)) else None
         if not params:
             return []
@@ -131,7 +119,7 @@ class Order:
     def _parameters(self, callee: str) -> list[Parameter] | None:
         """The parameters of *callee*, continued by those its ancestors take beyond them."""
         if callee not in self._taken:
-            member = _split_member(callee)
+            member = split_member(callee)
             taken: list[Parameter] | None = self._declared(callee)
             if taken is not None and member is not None:
                 for owner in self._chain(member[0])[1:]:
@@ -141,7 +129,7 @@ class Order:
         return self._taken[callee]
 
     def _declared(self, path: str) -> list[Parameter] | None:
-        names = _params(self.conn, path)
+        names = param_names(self.conn, path)
         if names is None:
             return None
         types: dict[str, str] = {}
@@ -192,7 +180,7 @@ class Order:
         parameter `user` for who gets to read it.
         """
         if callee not in self._given:
-            calls = [*self.checker._direct(callee), *self.checker._created(callee)]
+            calls = [*self.codebase.direct(callee), *self.codebase.created(callee)]
             self._given[callee] = Counter(
                 (place, name)
                 for _file, place, name in {
@@ -232,14 +220,14 @@ class Order:
 
     def _is_read_below(self, row: sqlite3.Row, callee: str, index: int, argument: str) -> bool:
         """Whether an override has a parameter for *argument* there: the call was written for that one."""
-        member = _split_member(callee)
+        member = split_member(callee)
         if member is None or member[0] == "/":
             return False
         given, _ = self._type_of(row, argument)
         return any(
             params[index].name == argument or (given not in _WIDE and given == params[index].type)
-            for owner, declared in self.checker._definitions(member[1]).items()
-            if owner != member[0] and self.checker._is_under(owner, member[0])
+            for owner, declared in self.codebase.definitions(member[1]).items()
+            if owner != member[0] and self.codebase.is_under(owner, member[0])
             for params in (self._declared(declared["path"]) or [],)
             if len(params) > index
         )
@@ -265,7 +253,7 @@ class Order:
         }
         if types:
             return (types.pop(), True) if len(types) == 1 else ("", False)
-        member = _split_member(caller)
+        member = split_member(caller)
         for owner in self._chain(member[0]) if member and member[0] != "/" else ():
             for var in self.conn.execute(
                 "SELECT signature FROM symbols WHERE path = ? AND +kind = 'var' AND signature LIKE 'var/%'",
@@ -291,17 +279,17 @@ class Order:
 
     def _read_wrong(self, path: str) -> tuple[str, str]:
         """What the override *path* reads that a call through a parent type means for something else, and that parent."""
-        member = _split_member(path)
-        own = _params(self.conn, path)
+        member = split_member(path)
+        own = param_names(self.conn, path)
         if member is None or not own or member[1] in _CONSTRUCTORS:
             return "", ""
         used = [position for position, name in enumerate(own) if self._is_used(path, name)]
         between: list[tuple[str, Params]] = []
-        defined = self.checker._definitions(member[1])
+        defined = self.codebase.definitions(member[1])
         for owner in self._chain(member[0])[1:] if used else ():
             above = defined[owner]["path"] if owner in defined else None
             # `parameters` in the report covers a parent whose parameters changed.
-            base = _params(self.conn, above) if above and above not in self.checker.before else None
+            base = param_names(self.conn, above) if above and above not in self.codebase.before else None
             if not base:
                 continue
             wrong = _misread(own, base, used)
@@ -318,7 +306,7 @@ class Order:
             for row, file, line, passed in self._callers(above, member[0]):
                 # A call with more arguments, or with a name of the override's own, was written for the override.
                 given = [name.strip() for name in passed]
-                if len(given) > len(base) or any(map(_NAMED.match, given)) or _fits(given, own, base):
+                if len(given) > len(base) or any(map(NAMED.match, given)) or _fits(given, own, base):
                     continue
                 if row is not None and any(self._is_typed_for(row, given, path, above, position) for position in wrong):
                     continue
@@ -372,19 +360,15 @@ class Order:
         """Whether calls elsewhere that reach the override *path* itself use its order, so that it is meant."""
         calls = [
             [name.strip() for name in passed]
-            for *_, caller, passed in self.checker._direct(path)
+            for *_, caller, passed in self.codebase.direct(path)
             if caller != path and len(passed) > min(wrong)
         ]
         return bool(calls) and not any(_fits(given, base, own) for given in calls)
 
     def _is_used(self, path: str, name: str) -> bool:
         """Whether the proc *path* reads its parameter *name* itself. A bare `..()` only hands it on."""
-        for row in self.conn.execute(
-            "SELECT s.start_line, s.end_line, f.path AS file FROM symbols s JOIN files f ON f.id = s.file_id "
-            "WHERE s.path = ?",
-            (path,),
-        ).fetchall():
-            code = self.checker._code_of(row["file"])
+        for row in self.codebase.places_of(path):
+            code = self.codebase.code_of(row["file"])
             body = code.lines(row["start_line"] + 1, row["end_line"]) if code else ""
             if re.search(rf"(?<![\w.]){re.escape(name)}\b(?!\s*=(?!=))", body):
                 return True
@@ -404,10 +388,10 @@ class Order:
                 or self._is_replaced_for(row, owner)
             ):
                 continue
-            code = self.checker._code_of(row["file"])
+            code = self.codebase.code_of(row["file"])
             if code and row["kind"] == "callback" and not self._can_be_called_back(row, code, owner):
                 continue
-            for site, _name, passed, line, _last in self.checker.sites(row["file"], code, row["line"]) if code else ():
+            for site, _name, passed, line, _last in self.codebase.sites(row["file"], code, row["line"]) if code else ():
                 if site["callee_path"] == base:
                     yield row, row["file"], line, passed
         for row in self.conn.execute(
@@ -416,8 +400,8 @@ class Order:
             "WHERE taken.handler_path = ? AND taken.kind = 'register' ORDER BY f.path, sent.line",
             (base,),
         ).fetchall():
-            code = self.checker._code_of(row["file"])
-            sent = _passed_in(code.calls(row["line"]), row["signal"].partition("(")[0]) if code else None
+            code = self.codebase.code_of(row["file"])
+            sent = passed_in(code.calls(row["line"]), row["signal"].partition("(")[0]) if code else None
             if sent is not None:
                 # A handler gets the source of the signal first.
                 yield None, row["file"], row["line"], ["(source)", *sent]
@@ -429,7 +413,7 @@ class Order:
             given, _ = self._type_of(row, receiver)
         else:
             # A bare name runs on the caller's own object.
-            caller = _split_member(row["caller"] or "")
+            caller = split_member(row["caller"] or "")
             given = caller[0] if caller and caller[0] != "/" and receiver in ("", "src") and "/" not in name else ""
         return not given or self._related(given, owner)
 
@@ -447,10 +431,10 @@ class Order:
     def _is_replaced_for(self, row: sqlite3.Row, owner: str) -> bool:
         """Whether an object of the type *owner* runs another proc in place of the caller, without this call."""
         receiver, _, name = row["callee_raw"].rpartition(".")
-        caller = _split_member(row["caller"] or "")
+        caller = split_member(row["caller"] or "")
         if caller is None or caller[0] == "/" or receiver not in ("", "src") or "/" in name:
             return False
-        defined = self.checker._definitions(caller[1])
+        defined = self.codebase.definitions(caller[1])
         for above in self._chain(owner):
             if above == caller[0]:
                 return False

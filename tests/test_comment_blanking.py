@@ -1,4 +1,4 @@
-"""`_blank_block_comments` strips comments line by line and keeps line numbers.
+"""`blank_block_comments` strips comments line by line and keeps line numbers.
 
 The cases pin the behaviour the define scanner relies on. They were checked
 against the earlier character-by-character version, which this one replaced
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from oracle.parser import _blank_block_comments, _scan_defines
+from oracle.parser import blank_block_comments, _scan_defines
 
 CASES = [
     ("plain /obj/item/proc/x()", ["plain /obj/item/proc/x()"]),
@@ -32,7 +32,7 @@ CASES = [
 
 @pytest.mark.parametrize(("text", "expected"), CASES)
 def test_blanking(text: str, expected: list[str]) -> None:
-    assert _blank_block_comments(text) == expected
+    assert blank_block_comments(text) == expected
 
 
 def test_a_commented_out_define_is_not_indexed() -> None:

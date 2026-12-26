@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Iterator
 
-from . import store
-from .arguments import _NAMED, _split_member, parameters
-from .resolve import _MacroTable
-from .signatures import _ARGS, ChangedParams, Checker, FileCode, Mismatch, Misfit, Params
+from .. import store
+from ..arguments import NAMED, parameters, split_member
+from ..codebase import READS_ARGS, Codebase, FileCode, Params
+from ..findings import MISSING, Finding
+from ..resolve import MacroTable
 
 # The index only guesses where an ambiguous, unique or virtual call goes.
 _CALLS = """
@@ -228,59 +229,29 @@ def _is_absent(argument: str) -> bool:
     return argument.strip() in ("", "null")
 
 
-def merge_changes(changes: list[ChangedParams], more: list[ChangedParams]) -> list[ChangedParams]:
-    """Both lists, with one entry per proc and one mismatch per call."""
-    merged = {item.path: item for item in changes}
-    for item in more:
-        known = merged.setdefault(item.path, item)
-        if known is item:
-            continue
-        calls = {(call.file, call.line): call for call in known.calls}
-        for call in item.calls:
-            same = calls.get((call.file, call.line))
-            problems = (*same.problems, *call.problems) if same else call.problems
-            calls[call.file, call.line] = replace(call, problems=problems)
-        known.calls = [calls[key] for key in sorted(calls)]
-    return [merged[path] for path in sorted(merged)]
+def find(codebase: Codebase) -> Iterator[Finding]:
+    """Calls the diff wrote or changed that leave out a needed argument."""
+    needs = codebase.shared(Needs)
+    for file, ranges in sorted(codebase.touched.items()):
+        found = set()
+        for row, passed, line, last in needs.sites("f.path = ?", file) if ranges else ():
+            callee = row["callee_path"]
+            if (line, callee) in found or not codebase.is_touched(file, line, last):
+                continue
+            problems = needs.left_out(row, passed, line)
+            if problems:
+                found.add((line, callee))
+                yield Finding(MISSING, file, line, callee, "; ".join(problems), proc=row["caller"], against=callee)
 
 
 class Needs:
     """The needed parameters of procs, by position, and the calls that leave them out."""
 
-    def __init__(self, checker: Checker) -> None:
-        self.checker = checker
-        self.conn = checker.conn
+    def __init__(self, codebase: Codebase) -> None:
+        self.codebase = codebase
+        self.conn = codebase.conn
         self._known: dict[str, dict[int, Need]] = {}
         self._macros: dict[str, set[int]] | None = None
-
-    def misfits(self) -> list[Misfit]:
-        """Calls the diff wrote or changed that leave out a needed argument."""
-        found: dict[tuple[str, int, str], Misfit] = {}
-        for file, ranges in sorted(self.checker.touched.items()):
-            if not ranges:
-                continue
-            for row, passed, line, last in self._sites("f.path = ?", file):
-                if self.checker._is_touched(file, line, last):
-                    problems = self._left_out(row, passed, line)
-                    if problems:
-                        call = Mismatch(row["caller"], file, line, tuple(problems))
-                        found.setdefault((file, line, row["callee_path"]), Misfit(row["callee_path"], call))
-        return [found[key] for key in sorted(found)]
-
-    def left_behind(self) -> list[ChangedParams]:
-        """Calls the diff did not touch that leave out a needed parameter it added."""
-        changes = []
-        for path, before in self.checker.before.items():
-            after = self.checker.after[path]
-            calls = {}
-            for row, passed, line, last in self._sites("c.callee_path = ?", path):
-                if not self.checker._is_touched(row["file"], line, last):
-                    problems = self._left_out(row, passed, line, known=before)
-                    if problems:
-                        calls[row["file"], line] = Mismatch(row["caller"], row["file"], line, tuple(problems))
-            if calls:
-                changes.append(ChangedParams(path, before, after, [calls[key] for key in sorted(calls)]))
-        return changes
 
     def of(self, path: str) -> dict[int, Need]:
         if path not in self._known:
@@ -296,12 +267,12 @@ class Needs:
             rows = self.conn.execute("SELECT name, value FROM defines WHERE value LIKE '(%' ORDER BY id").fetchall()
             self._macros = {
                 name: needs
-                for name, (params, body, _variadic) in _MacroTable(rows).functions.items()
+                for name, (params, body, _variadic) in MacroTable(rows).functions.items()
                 if (needs := _macro_needs(params, body))
             }
         return self._macros
 
-    def _left_out(self, row: sqlite3.Row, passed: list[str], line: int, known: Params = ()) -> list[str]:
+    def left_out(self, row: sqlite3.Row, passed: list[str], line: int, known: Params = ()) -> list[str]:
         """The needed parameters the call on *line* does not give, except those in *known*."""
         if row["callee_raw"] in store.PARENT_CALLS and not passed:
             # `..()` hands on everything.
@@ -309,8 +280,8 @@ class Needs:
         needs = self.of(row["callee_path"])
         if not needs or any(argument.startswith("arglist(") for argument in passed):
             return []
-        named = {match.group(1) for argument in passed if (match := _NAMED.match(argument))}
-        positional = [argument for argument in passed if not _NAMED.match(argument)]
+        named = {match.group(1) for argument in passed if (match := NAMED.match(argument))}
+        positional = [argument for argument in passed if not NAMED.match(argument)]
         return [
             f"leaves out {need.name}, needed at {need.file}:{need.line}"
             for position, need in sorted(needs.items())
@@ -328,24 +299,20 @@ class Needs:
         A type that only calls `OpenFire()` for its subtypes, which take nothing,
         never runs the definition it inherits.
         """
-        caller, callee = _split_member(row["caller"] or ""), _split_member(row["callee_path"])
+        caller, callee = split_member(row["caller"] or ""), split_member(row["callee_path"])
         if row["callee_raw"] in store.PARENT_CALLS or "." in row["callee_raw"] or not caller or not callee:
             return False
-        defined = self.checker._definitions(callee[1])
-        queue = list(self.checker._children_of(caller[0])) if len(defined) > 1 else []
-        while queue:
-            owner = queue.pop()
-            queue.extend(self.checker._children_of(owner))
-            if owner in defined and len(parameters(self.conn, defined[owner]["path"]) or ()) <= position:
-                return True
-        return False
+        return any(
+            len(parameters(self.conn, path) or ()) <= position
+            for path in self.codebase.overrides_below(caller[0], callee[1])
+        )
 
-    def _sites(self, where: str, value: str | int) -> Iterator[tuple[sqlite3.Row, list[str], int, int]]:
+    def sites(self, where: str, value: str | int) -> Iterator[tuple[sqlite3.Row, list[str], int, int]]:
         """The calls that run their callee with known arguments, which are empty for `..()`."""
         rows = self.conn.execute(f"{_CALLS} WHERE {where} AND {_RESOLVED} ORDER BY f.path, c.line", (value,))
         for row in rows.fetchall():
-            code = self.checker._code_of(row["file"])
-            for called, passed, line, last in self.checker.passed_by(row, code) if code else ():
+            code = self.codebase.code_of(row["file"])
+            for called, passed, line, last in self.codebase.passed_by(row, code) if code else ():
                 if row["kind"] == "callback" and called != "INVOKE_ASYNC" and not _TIMER.search(code.lines(line, line)):
                     # Whoever runs the callback can add arguments.
                     continue
@@ -353,17 +320,13 @@ class Needs:
 
     def _find(self, path: str) -> dict[int, Need]:
         params = parameters(self.conn, path)
-        rows = self.conn.execute(
-            "SELECT s.id, s.start_line, s.end_line, f.path AS file FROM symbols s JOIN files f ON f.id = s.file_id "
-            "WHERE s.path = ?",
-            (path,),
-        ).fetchall()
-        code = self.checker._code_of(rows[0]["file"]) if params and len(rows) == 1 else None
+        rows = self.codebase.places_of(path)
+        code = self.codebase.code_of(rows[0]["file"]) if params and len(rows) == 1 else None
         if not params or code is None:
             return {}
         proc = rows[0]
         lines = code.lines(proc["start_line"], proc["end_line"]).split("\n")
-        if any(map(_ARGS.search, lines)):
+        if any(map(READS_ARGS.search, lines)):
             return {}
         # The header can only name them.
         lines[0] = ""
@@ -385,7 +348,7 @@ class Needs:
                 )
                 continue
             if handed is None:
-                handed = list(self._sites("c.caller_symbol_id = ?", proc["id"]))
+                handed = list(self.sites("c.caller_symbol_id = ?", proc["id"]))
             for row, passed, line, _last in handed:
                 callee = row["callee_path"]
                 index = line - proc["start_line"]
@@ -420,8 +383,8 @@ class Needs:
     def _is_met(self, need: Need, callee: str, passed: list[str]) -> bool:
         """Whether the call gives *callee* all that it takes to come to the place of *need*."""
         names = [param.name for param in parameters(self.conn, callee) or []]
-        named = {match.group(1) for argument in passed if (match := _NAMED.match(argument))}
-        positional = [argument for argument in passed if not _NAMED.match(argument)]
+        named = {match.group(1) for argument in passed if (match := NAMED.match(argument))}
+        positional = [argument for argument in passed if not NAMED.match(argument)]
         given = named.union(name for name, argument in zip(names, positional) if not _is_absent(argument))
         return need.given <= given
 
@@ -429,7 +392,7 @@ class Needs:
         """Whether the caller has just made sure that its object is in another state than *need* takes."""
         if not need.state or "." in row["callee_raw"].removeprefix("src."):
             return False
-        code = self.checker._code_of(row["file"])
+        code = self.codebase.code_of(row["file"])
         caller = self.conn.execute(
             "SELECT start_line, end_line FROM symbols WHERE path = ? AND file_id = ? AND start_line <= ? AND end_line >= ?",
             (row["caller"], row["file_id"], line, line),

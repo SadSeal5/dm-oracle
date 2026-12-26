@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from test_ci_params import _report
+from test_ci_params import _misfits, _report
 from typer.testing import CliRunner
 
 from oracle import findings
@@ -28,7 +28,7 @@ CODE = """/obj/proc/heat(obj/source)
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     # Committed and unchanged: `ci` has nothing to say about it.
-    assert _report(tmp_path, {"pan.dm": CODE, "lid.dm": "/obj/lid/warm()\n\theat()\n"}, {}).misfits == []
+    assert _report(tmp_path, {"pan.dm": CODE, "lid.dm": "/obj/lid/warm()\n\theat()\n"}, {}).findings == []
     return tmp_path
 
 
@@ -83,7 +83,7 @@ def test_a_handler_left_in_unregister_signal(tmp_path: Path, registered: str, ex
         "/obj/proc/off(thing)\n\treturn\n"
     )
     new = code.replace("return", "UnregisterSignal(thing, COMSIG_A, PROC_REF(warm))")
-    assert len(_report(tmp_path, {"a.dm": code}, {"a.dm": new}).misfits) == extra
+    assert len(_misfits(_report(tmp_path, {"a.dm": code}, {"a.dm": new}))) == extra
 
 
 @pytest.mark.parametrize(

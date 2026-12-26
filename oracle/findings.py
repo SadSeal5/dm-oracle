@@ -1,13 +1,11 @@
-"""One flat list of the mistakes a `ci` report names, for `oracle audit` and the PR check."""
+"""What a check reports: one `Finding` for each mistake, whatever kind it is."""
 
 from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass
-
-from .ci import CIReport
-from .misplaced import CHECKED
+from dataclasses import dataclass, field
+from typing import Iterable
 
 OLD_PARAMETERS = "still fits the old parameters"
 MISSING = "leaves out an argument"
@@ -19,6 +17,11 @@ REPLACED = "is defined again in the same file"
 MISREAD = "has its parameters in another order than its parent"
 SLIP = "cannot do what the line says"
 
+# The order they are listed in.
+KINDS = (MISSING, MISPLACED, MISORDERED, OLD_PARAMETERS, REMOVED, REPLACED, MISREAD, SLIP, EXTRA)
+# Old code that a change left behind.
+LEFT_BEHIND = (OLD_PARAMETERS, REMOVED)
+
 # From here on, the same finding is about one habit of the code and not about as many mistakes.
 REPEATED = 10
 
@@ -28,8 +31,13 @@ class Finding:
     kind: str
     file: str
     line: int
+    # What the mistake is about: the proc that is called, overridden or defined twice.
     subject: str
     problem: str
+    # The proc that holds the line.
+    proc: str | None = field(default=None, compare=False)
+    # The other side, when it takes two: right by itself, the line does not fit this proc.
+    against: str | None = field(default=None, compare=False)
 
     @property
     def key(self) -> str:
@@ -38,35 +46,20 @@ class Finding:
         text = "\0".join((self.kind, self.file, self.subject, problem))
         return hashlib.sha256(text.encode()).hexdigest()[:12]
 
+    def to_dict(self) -> dict:
+        return {
+            "kind": self.kind,
+            "file": self.file,
+            "line": self.line,
+            "proc": self.proc,
+            "subject": self.subject,
+            "problem": self.problem,
+        }
 
-def findings_of(report: CIReport) -> list[Finding]:
-    """What a `ci` report says is wrong, without the parts that only describe impact."""
-    found = []
-    for changed in report.parameters:
-        for place in [*changed.calls, *changed.overrides]:
-            found.append(Finding(OLD_PARAMETERS, place.file, place.line, changed.path, "; ".join(place.problems)))
-    for misfit in report.misfits:
-        call = misfit.call
-        if misfit.callee in CHECKED:
-            kind = MISPLACED
-        elif any(problem.startswith("leaves out") for problem in call.problems):
-            kind = MISSING
-        else:
-            kind = MISORDERED if any(problem.startswith("argument") for problem in call.problems) else EXTRA
-        found.append(Finding(kind, call.file, call.line, misfit.callee, "; ".join(call.problems)))
-    for symbol in report.removed:
-        for edge in symbol.callers:
-            if edge.callee_path:
-                # An override is gone, and the call reaches the parent proc now. That works.
-                continue
-            file = edge.caller_file or symbol.file
-            found.append(Finding(REMOVED, file, edge.line, symbol.path, f"called as {edge.callee_raw}"))
-    for item in report.replaced:
-        found.append(Finding(REPLACED, item.file, item.line, item.path, item.problem))
-    found += [Finding(MISREAD, item.file, item.line, item.path, item.problem) for item in report.misread]
-    found += [Finding(SLIP, item.file, item.line, item.path, item.problem) for item in report.slips]
-    order = [MISSING, MISPLACED, MISORDERED, OLD_PARAMETERS, REMOVED, REPLACED, MISREAD, SLIP, EXTRA]
-    return sorted(set(found), key=lambda item: (order.index(item.kind), item.file, item.line, item.subject))
+
+def in_order(found: Iterable[Finding]) -> list[Finding]:
+    """Each finding once, the kinds that are most often a real mistake first."""
+    return sorted(dict.fromkeys(found), key=lambda item: (KINDS.index(item.kind), item.file, item.line, item.subject))
 
 
 def grouped(found: list[Finding]) -> list[tuple[Finding, list[Finding]]]:

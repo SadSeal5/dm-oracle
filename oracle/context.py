@@ -461,13 +461,13 @@ def _base_definition(conn: sqlite3.Connection, hit: query.SymbolHit) -> query.Sy
     candidates = [f"{ancestor}/{hit.kind}/{hit.name}" for ancestor in ancestors]
     placeholders = ",".join("?" for _ in candidates)
     rows = conn.execute(
-        query._SYMBOL_SELECT
+        query.SYMBOL_SELECT
         + f" WHERE s.path IN ({placeholders}) ORDER BY f.path, s.start_line",
         candidates,
     ).fetchall()
     defined: dict[str, query.SymbolHit] = {}
     for row in rows:
-        defined.setdefault(row["path"], query._row_to_hit(row))
+        defined.setdefault(row["path"], query.row_to_hit(row))
     for path in reversed(candidates):  # topmost first
         if path in defined:
             return defined[path]

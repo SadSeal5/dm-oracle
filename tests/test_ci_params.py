@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 from oracle import ci, store
 from oracle.cli import app
 from oracle.config import RepoPaths
+from oracle.findings import EXTRA, MISORDERED, MISPLACED, MISSING, OLD_PARAMETERS
 from oracle.indexer import run_index
 
 HELPERS = """\
@@ -47,12 +48,20 @@ def _report(root: Path, old: dict[str, str], new: dict[str, str], base_rev: str 
         conn.close()
 
 
+def _left(report: ci.CIReport, overrides: bool) -> list[tuple[str | None, int, tuple[str, ...]]]:
+    return [
+        (item.proc, item.line, tuple(item.problem.split("; ")))
+        for item in report.findings
+        if item.kind == OLD_PARAMETERS and (" reads " in f" {item.problem}") == overrides
+    ]
+
+
 def _calls(report: ci.CIReport) -> list[tuple[str | None, int, tuple[str, ...]]]:
-    return [(call.path, call.line, call.problems) for item in report.parameters for call in item.calls]
+    return _left(report, overrides=False)
 
 
 def _overrides(report: ci.CIReport) -> list[tuple[str | None, tuple[str, ...]]]:
-    return [(item.path, item.problems) for changed in report.parameters for item in changed.overrides]
+    return [(proc, problems) for proc, _line, problems in _left(report, overrides=True)]
 
 
 GUN = "/obj/gun/proc/fire({})\n\treturn\n"
@@ -125,7 +134,7 @@ def test_other_calls_keep_the_arguments_behind_a_reference(tmp_path: Path):
         {"gun.dm": GUN.format("target, user"), "use.dm": use},
         {"gun.dm": GUN.format("target, power, user")},
     )
-    assert report.parameters == []
+    assert report.findings == []
 
 
 def test_new_reaches_the_constructor_of_a_parent_type(tmp_path: Path):
@@ -182,7 +191,7 @@ def test_an_override_that_never_matched_is_not_news(tmp_path: Path):
         {"gun.dm": GUN.format("target, user"), "more.dm": "/obj/gun/odd/fire(user, target)\n\treturn\n"},
         {"gun.dm": GUN.format("target, user, power")},
     )
-    assert report.parameters == []
+    assert report.findings == []
 
 
 def test_an_override_changed_on_its_own(tmp_path: Path):
@@ -193,8 +202,8 @@ def test_an_override_changed_on_its_own(tmp_path: Path):
         {"gun.dm": GUN.format("target, user"), "laser.dm": text.format("target, user")},
         {"laser.dm": text.format("user, target")},
     )
-    assert [(item.path, [found.path for found in item.overrides]) for item in report.parameters] == [
-        ("/obj/gun/laser/proc/fire", ["/obj/gun/laser/proc/fire"])
+    assert [(item.subject, item.proc) for item in report.findings] == [
+        ("/obj/gun/laser/proc/fire", "/obj/gun/laser/proc/fire")
     ]
 
 
@@ -205,20 +214,14 @@ def test_json(tmp_path: Path):
         {"gun.dm": GUN.format("target, user"), "use.dm": use},
         {"gun.dm": GUN.format("target, power, user")},
     )
-    assert report.to_dict()["parameters"] == [
+    assert report.to_dict()["findings"] == [
         {
-            "path": "/obj/gun/proc/fire",
-            "before": ["target", "user"],
-            "after": ["target", "power", "user"],
-            "calls": [
-                {
-                    "path": "/obj/gun/proc/pull",
-                    "file": "use.dm",
-                    "line": 2,
-                    "problems": ["argument 2 is power, was user"],
-                }
-            ],
-            "overrides": [],
+            "kind": OLD_PARAMETERS,
+            "file": "use.dm",
+            "line": 2,
+            "proc": "/obj/gun/proc/pull",
+            "subject": "/obj/gun/proc/fire",
+            "problem": "argument 2 is power, was user",
         }
     ]
 
@@ -231,7 +234,7 @@ def test_an_override_corrected_to_its_parent(tmp_path: Path):
         {"gun.dm": GUN.format("target, user"), "rifle.dm": text.format("user")},
         {"rifle.dm": text.format("target, user")},
     )
-    assert report.parameters == []
+    assert report.findings == []
 
 
 def test_gate(tmp_path: Path):
@@ -239,13 +242,18 @@ def test_gate(tmp_path: Path):
     _report(tmp_path, old, {"gun.dm": GUN.format("target, power, user")})
     args = ["-r", str(tmp_path), "ci"]
     assert CliRunner().invoke(app, args).exit_code == 0
-    gated = CliRunner().invoke(app, [*args, "--fail-on-params"])
+    gated = CliRunner().invoke(app, [*args, "--fail-on-findings"])
     assert gated.exit_code == 1
-    assert "old parameters still in use" in gated.output
+    assert OLD_PARAMETERS in gated.output
 
 
 def _misfits(report: ci.CIReport) -> list[tuple[str, str | None, int, tuple[str, ...]]]:
-    return [(item.callee, item.call.path, item.call.line, item.call.problems) for item in report.misfits]
+    """The calls whose arguments do not fit, by line."""
+    found = [item for item in report.findings if item.kind in (EXTRA, MISSING, MISPLACED, MISORDERED)]
+    return [
+        (item.subject, item.proc, item.line, tuple(item.problem.split("; ")))
+        for item in sorted(found, key=lambda item: item.line)
+    ]
 
 
 @pytest.mark.parametrize(
@@ -278,7 +286,7 @@ def test_old_calls_are_not_the_diffs_fault(tmp_path: Path):
         {"gun.dm": GUN.format("target"), "use.dm": use},
         {"use.dm": use.replace("return", "return 1")},
     )
-    assert report.misfits == []
+    assert _misfits(report) == []
 
 
 def test_what_the_callee_can_take(tmp_path: Path):
@@ -312,10 +320,11 @@ def test_constructors_and_components(tmp_path: Path):
     assert [(callee, line) for callee, _, line, _ in _misfits(report)] == [
         ("/datum/shot", 3), ("/datum/component/hat/proc/Initialize", 5)
     ]
-    assert report.to_dict()["misfits"][0] == {
-        "callee": "/datum/shot",
-        "path": "/obj/proc/wear",
+    assert report.to_dict()["findings"][0] == {
+        "kind": EXTRA,
         "file": "use.dm",
         "line": 3,
-        "problems": ["takes 2 arguments, the call passes 3"],
+        "proc": "/obj/proc/wear",
+        "subject": "/datum/shot",
+        "problem": "takes 2 arguments, the call passes 3",
     }

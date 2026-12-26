@@ -8,14 +8,13 @@ number, and a var read where the code has just found it null.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 from typing import Iterator
 
-from . import store
-from .arguments import _arguments, _split_member
-from .replaced import _branches, _exact
-from .resolve import _matching_paren
-from .signatures import Checker, FileCode
+from .. import store
+from ..arguments import arguments_at, split_member
+from ..codebase import Codebase, FileCode
+from ..findings import SLIP, Finding
+from ..resolve import matching_paren
 
 _SELF = re.compile(r"\s*(\w+(?:\.\w+)*)\s*=\s*(\w+(?:\.\w+)*)\s*;?\s*")
 _SWITCH = re.compile(r"(?m)^([ \t]*)switch[ \t]*(?=\()")
@@ -47,39 +46,23 @@ _BUILT_IN = frozenset({
 })
 
 
-@dataclass(frozen=True)
-class Slip:
-    """The line in the proc or type *path* that cannot do what it says."""
-
-    path: str
-    file: str
-    line: int
-    problem: str
-
-    def to_dict(self) -> dict:
-        return {"path": self.path, "file": self.file, "line": self.line, "problem": self.problem}
-
-
-def find_slips(checker: Checker) -> list[Slip]:
+def find(codebase: Codebase) -> Iterator[Finding]:
     """The slips on lines the diff wrote or changed. A pair counts when either line did."""
-    found = []
-    for file, ranges in sorted(checker.touched.items()):
-        code = checker._code_of(file) if ranges else None
-        row = checker.conn.execute("SELECT id FROM files WHERE path = ?", (file,)).fetchone()
-        if code is None or row is None:
+    for file, code in codebase.touched_code():
+        file_id = codebase.file_id(file)
+        if file_id is None:
             continue
-        # A duplicate is only one when the strings are the same too.
-        exact = _exact(checker, file)
         slips = {
             **dict(_one_number(code)),
-            **dict(_assigned_to_itself(checker, row["id"], code)),
-            **dict(_twice(exact)),
-            **dict(_read_of_null(checker, row["id"], code)),
+            **dict(_assigned_to_itself(codebase, file_id, code)),
+            # A duplicate is only one when the strings are the same too.
+            **dict(_twice(codebase.exact_code_of(file))),
+            **dict(_read_of_null(codebase, file_id, code)),
         }
         for (line, other), problem in sorted(slips.items()):
-            if checker._is_touched(file, line, line) or checker._is_touched(file, other, other):
-                found.append(Slip(checker._proc_at(row["id"], line) or file, file, line, problem))
-    return found
+            if codebase.is_touched(file, line, line) or codebase.is_touched(file, other, other):
+                path = codebase.proc_at(file_id, line) or file
+                yield Finding(SLIP, file, line, path, problem, proc=path)
 
 
 _Found = Iterator[tuple[tuple[int, int], str]]
@@ -89,7 +72,7 @@ def _lines(code: FileCode) -> list[str]:
     return code.text.split("\n")
 
 
-def _assigned_to_itself(checker: Checker, file_id: int, code: FileCode) -> _Found:
+def _assigned_to_itself(codebase: Codebase, file_id: int, code: FileCode) -> _Found:
     depth, continued = 0, False
     for number, line in enumerate(_lines(code), 1):
         match = _SELF.fullmatch(line)
@@ -100,7 +83,7 @@ def _assigned_to_itself(checker: Checker, file_id: int, code: FileCode) -> _Foun
             and match.group(1) == match.group(2)
             and depth == 0
             and not continued
-            and _has_namesake(checker, file_id, number, match.group(1), code)
+            and _has_namesake(codebase, file_id, number, match.group(1), code)
         ):
             yield (number, number), f"assigns {match.group(1)} to itself"
         depth = max(0, depth + line.count("(") - line.count(")"))
@@ -109,7 +92,7 @@ def _assigned_to_itself(checker: Checker, file_id: int, code: FileCode) -> _Foun
 
 def _one_number(code: FileCode) -> _Found:
     for match in _EXTREME.finditer(code.text):
-        arguments = _arguments(code.text, match.end()) or []
+        arguments = arguments_at(code.text, match.end()) or []
         # `max(burn + brute)` works as a sum. A difference needs the bound that is missing.
         if (
             len(arguments) == 1
@@ -123,7 +106,7 @@ def _one_number(code: FileCode) -> _Found:
 def _twice(code: FileCode) -> _Found:
     """Cases of a `switch` that an earlier one takes, and list keys a later one overwrites."""
     pairs = [*_cases(code), *_keys(code)]
-    branches = _branches(code.text) if pairs else []
+    branches = code.branches() if pairs else []
     for first, last, problem in pairs:
         one, other = branches[first - 1], branches[last - 1]
         # `#if` and its `#else`: only one of them is compiled.
@@ -134,7 +117,7 @@ def _twice(code: FileCode) -> _Found:
 def _cases(code: FileCode) -> Iterator[tuple[int, int, str]]:
     lines = _lines(code)
     for match in _SWITCH.finditer(code.text):
-        close = _matching_paren(code.text, match.end())
+        close = matching_paren(code.text, match.end())
         if close is None:
             continue
         seen: dict[str, tuple[int, int, str]] = {}
@@ -167,8 +150,8 @@ def _written_cases(code: FileCode, lines: list[str], start: int, outside: int) -
             case = None
         if header:
             opening = code.starts[number - 1] + header.end()
-            values = [" ".join(value.split()) for value in _arguments(code.text, opening) or []]
-            close = _matching_paren(code.text, opening)
+            values = [" ".join(value.split()) for value in arguments_at(code.text, opening) or []]
+            close = matching_paren(code.text, opening)
             case = number, [value for value in values if value]
             body = [code.text[close + 1 :].partition("\n")[0].strip()] if close else []
         else:
@@ -181,7 +164,7 @@ def _keys(code: FileCode) -> Iterator[tuple[int, int, str]]:
     for match in _LIST.finditer(code.text):
         seen: dict[str, tuple[int, str]] = {}
         position = match.end()
-        for argument in _arguments(code.text, match.end()) or []:
+        for argument in arguments_at(code.text, match.end()) or []:
             position = max(position, code.text.find(argument[:40], position))
             number = code.line_of(position)
             position += len(argument[:40])
@@ -205,7 +188,7 @@ def _readable(text: str) -> str:
     )
 
 
-def _read_of_null(checker: Checker, file_id: int, code: FileCode) -> _Found:
+def _read_of_null(codebase: Codebase, file_id: int, code: FileCode) -> _Found:
     for match in _BOTH.finditer(code.text):
         name = match.group(1) or match.group(2)
         if name == match.group(3):
@@ -222,15 +205,15 @@ def _read_of_null(checker: Checker, file_id: int, code: FileCode) -> _Found:
             mention = read.search(line)
             if mention is None:
                 # A call can fill a var of the object, not one of this proc.
-                if _CALL.search(line) and not _is_own(checker, file_id, first, name):
+                if _CALL.search(line) and not _is_own(codebase, file_id, first, name):
                     break
                 continue
             if _REPORT.match(line):
                 break
-            if _is_shared(checker, file_id, first, name, mention.group(1)):
+            if _is_shared(codebase, file_id, first, name, mention.group(1)):
                 continue
             if mention.group(1) and (
-                not _CALL.search(line[: mention.start()].partition("(")[2]) or _is_own(checker, file_id, first, name)
+                not _CALL.search(line[: mention.start()].partition("(")[2]) or _is_own(codebase, file_id, first, name)
             ):
                 yield (number, first), f"reads {name}, which is null there after the test in line {first}"
             break
@@ -248,32 +231,32 @@ def _block(lines: list[str], header: int, indent: int) -> list[tuple[int, str]]:
     return found
 
 
-def _is_own(checker: Checker, file_id: int, line: int, name: str) -> bool:
+def _is_own(codebase: Codebase, file_id: int, line: int, name: str) -> bool:
     """Whether *name* is a parameter or a local var of the proc at *line*."""
-    path = checker._proc_at(file_id, line)
+    path = codebase.proc_at(file_id, line)
     return bool(
-        checker.conn.execute(
+        codebase.conn.execute(
             "SELECT 1 FROM locals WHERE proc_path = ? AND name = ? UNION SELECT 1 FROM params WHERE proc_path = ? AND name = ?",
             (path, name, path, name),
         ).fetchone()
     )
 
 
-def _has_namesake(checker: Checker, file_id: int, line: int, name: str, code: FileCode) -> bool:
+def _has_namesake(codebase: Codebase, file_id: int, line: int, name: str, code: FileCode) -> bool:
     """Whether the proc at *line* has another var that was meant, called like *name* or nearly so.
 
     A parameter hides the var of the object, so `price = price` in `New(price)` keeps nothing.
     `ringtone = ringtone` was to take the `new_ringtone`.
     """
     holder, _, last = name.rpartition(".")
-    if _is_own(checker, file_id, line, last):
-        return bool(holder) or _is_var_of(checker, file_id, line, last)
-    if holder not in ("", "src") and _is_var_of(checker, file_id, line, last):
+    if _is_own(codebase, file_id, line, last):
+        return bool(holder) or _is_var_of(codebase, file_id, line, last)
+    if holder not in ("", "src") and _is_var_of(codebase, file_id, line, last):
         return True
-    path = checker._proc_at(file_id, line)
+    path = codebase.proc_at(file_id, line)
     near = [
         row["name"]
-        for row in checker.conn.execute(
+        for row in codebase.conn.execute(
             "SELECT name FROM locals WHERE proc_path = ? UNION SELECT name FROM params WHERE proc_path = ?", (path, path)
         )
     ]
@@ -293,24 +276,24 @@ def _around(code: FileCode, line: int) -> list[str]:
     return lines[first : last + 1]
 
 
-def _is_var_of(checker: Checker, file_id: int, line: int, name: str) -> bool:
+def _is_var_of(codebase: Codebase, file_id: int, line: int, name: str) -> bool:
     """Whether the object that runs the proc at *line* has a var *name*."""
-    member = _split_member(checker._proc_at(file_id, line) or "")
+    member = split_member(codebase.proc_at(file_id, line) or "")
     if member is None or member[0] == "/":
         return False
     return name in _BUILT_IN or any(
-        checker.conn.execute(
+        codebase.conn.execute(
             "SELECT 1 FROM symbols WHERE path = ? AND +kind = 'var'", (f"{owner}/var/{name}",)
         ).fetchone()
-        for owner in store.inheritance_chain(checker.conn, member[0])
+        for owner in store.inheritance_chain(codebase.conn, member[0])
         if owner != "/"
     )
 
 
-def _is_shared(checker: Checker, file_id: int, line: int, name: str, member: str | None) -> bool:
+def _is_shared(codebase: Codebase, file_id: int, line: int, name: str, member: str | None) -> bool:
     """Whether *member* of the var *name* is a static one, which can be read without an object."""
-    path = checker._proc_at(file_id, line)
-    types = checker.conn.execute(
+    path = codebase.proc_at(file_id, line)
+    types = codebase.conn.execute(
         "SELECT type FROM locals WHERE proc_path = ? AND name = ? UNION SELECT type FROM params WHERE proc_path = ? AND name = ?",
         (path, name, path, name),
     ).fetchall()
@@ -318,8 +301,8 @@ def _is_shared(checker: Checker, file_id: int, line: int, name: str, member: str
         _STATIC.match(var["signature"])
         for row in types
         if member and row["type"]
-        for owner in store.inheritance_chain(checker.conn, "/" + row["type"].strip("/"))
-        for var in checker.conn.execute(
+        for owner in store.inheritance_chain(codebase.conn, "/" + row["type"].strip("/"))
+        for var in codebase.conn.execute(
             "SELECT signature FROM symbols WHERE path = ? AND +kind = 'var'", (f"{owner}/var/{member}",)
         )
     )

@@ -12,11 +12,11 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from dataclasses import dataclass
+from typing import Iterator
 
-from .signatures import Checker, FileCode
+from ..codebase import Codebase, FileCode
+from ..findings import REPLACED, Finding
 
-_DIRECTIVE = re.compile(r"\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b")
 _PARENT_CALL = re.compile(r"(?<!\.)\.\.\s*\(")
 _DECLARES = re.compile(r"\s*(?:\S*/)?(?:proc|verb)/")
 # `src.balance` and `balance` are the same var.
@@ -28,62 +28,13 @@ _TRIVIAL = re.compile(
 )
 
 
-@dataclass(frozen=True)
-class Replaced:
-    """The definition of *path* at *line* is lost to the one at *by_line*."""
-
-    path: str
-    file: str
-    line: int
-    by_line: int
-    # It has no body, and the later one's `..()` ends in it instead of the parent.
-    hides_parent: bool = False
-
-    @property
-    def problem(self) -> str:
-        if self.hides_parent:
-            return f"empty, so ..() of line {self.by_line} never reaches the parent"
-        return f"never runs, replaced by line {self.by_line}"
-
-    def to_dict(self) -> dict:
-        return {
-            "path": self.path,
-            "file": self.file,
-            "line": self.line,
-            "by_line": self.by_line,
-            "hides_parent": self.hides_parent,
-        }
-
-
-def _branches(text: str) -> list[dict[int, int]]:
-    """For each line, the branch it is in of every `#if` around it."""
-    stack: list[tuple[int, int]] = []
-    out = []
-    for number, line in enumerate(text.split("\n")):
-        match = _DIRECTIVE.match(line)
-        if match:
-            word = match.group(1)
-            if word.startswith("if"):
-                stack.append((number, 0))
-            elif stack:
-                start, branch = stack.pop()
-                if word != "endif":
-                    stack.append((start, branch + 1))
-        out.append(dict(stack))
-    return out
-
-
-def find_replaced(checker: Checker) -> list[Replaced]:
+def find(codebase: Codebase) -> Iterator[Finding]:
     """Lost definitions, when the diff touched them or the ones that replace them."""
-    found = []
-    for file, ranges in sorted(checker.touched.items()):
-        code = checker._code_of(file) if ranges else None
-        if code is None:
-            continue
+    for file, code in codebase.touched_code():
         branches: list[dict[int, int]] | None = None
         exact: FileCode | None = None
-        for first, last in _pairs(checker.conn, file):
-            if not any(checker._is_touched(file, row["start_line"], row["end_line"]) for row in (first, last)):
+        for first, last in _pairs(codebase.conn, file):
+            if not any(codebase.is_touched(file, row["start_line"], row["end_line"]) for row in (first, last)):
                 continue
             (header, *body), (_, *replacement) = (
                 code.lines(row["start_line"], row["end_line"]).split("\n") for row in (first, last)
@@ -98,20 +49,20 @@ def find_replaced(checker: Checker) -> list[Replaced]:
                     continue
             elif all(map(_TRIVIAL.fullmatch, body)):
                 continue
-            branches = branches or _branches(code.text)
+            branches = branches or code.branches()
             one, other = branches[first["start_line"] - 1], branches[last["start_line"] - 1]
             if any(other.get(group, branch) != branch for group, branch in one.items()):
                 # `#if` and its `#else`: only one of them is compiled.
                 continue
-            if not hides_parent and _is_kept(exact := exact or _exact(checker, file), first, last):
+            if not hides_parent and _is_kept(exact := exact or codebase.exact_code_of(file), first, last):
                 continue
-            found.append(Replaced(first["path"], file, first["start_line"], last["start_line"], hides_parent))
-    return found
-
-
-def _exact(checker: Checker, file: str) -> FileCode:
-    """The code of *file* with its strings, which `Checker` leaves out."""
-    return FileCode((checker.root / file).read_text(encoding="utf-8", errors="replace"), keep_strings=True)
+            path, later = first["path"], last["start_line"]
+            problem = (
+                f"empty, so ..() of line {later} never reaches the parent"
+                if hides_parent
+                else f"never runs, replaced by line {later}"
+            )
+            yield Finding(REPLACED, file, first["start_line"], path, problem, proc=path, against=path)
 
 
 def _is_kept(code: FileCode, first: sqlite3.Row, last: sqlite3.Row) -> bool:

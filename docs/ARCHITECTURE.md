@@ -17,17 +17,20 @@ oracle/
   rank.py        ranking of natural-language questions
   query.py       find / search / hybrid search / callers / impact / overrides
   arguments.py   call arguments and proc parameters, for `ci` and `signal`
-  signatures.py  call arguments against proc parameters, for `ci`
-  needs.py       calls that leave out an argument their callee needs, for `ci`
-  misplaced.py   a delay or type test on the wrong side of a parenthesis, for `ci`
-  order.py       arguments and overrides that mix up two parameters, for `ci`
-  replaced.py    procs that never run because their file defines them again, for `ci`
-  slips.py       lines that cannot do what they say, such as `x = x`, for `ci`
-  flow.py        whether a value or a line can matter at all, for `order.py` and `audit`
-  findings.py    the mistakes of a `ci` report as one list, for `audit`, `check` and `pr_watch`
+  codebase.py    what the checks look at: the index, the code of the files, the touched lines
+  findings.py    `Finding`, the one form of a mistake, and the list of kinds
+  checks/        one module for each kind of mistake, listed in `__init__.py`
+    old_parameters.py  calls and overrides that still fit the old parameters of a changed proc
+    extra.py           arguments the callee does not take
+    missing.py         arguments left out that the callee needs
+    misplaced.py       a delay or type test on the wrong side of a parenthesis
+    misordered.py      arguments and overrides that mix up two parameters
+    replaced.py        procs that never run because their file defines them again
+    slips.py           lines that cannot do what they say, such as `x = x`
+    flow.py            whether a value or a line can matter at all; no check of its own
   check.py       the two modes of `oracle check` and of the GitHub Action (`action.yml`)
   github.py      findings as Markdown and as marks on the lines of a pull request
-  pr_watch.py    `ci` over another repository's open pull requests, reported in an issue
+  pr_watch.py    the checks over another repository's open pull requests, reported in an issue
   signal_info.py one signal: definition, senders, handlers
   ci.py          diff → changed symbols → impact → test suggestions
   context.py     token-budgeted context bundles
@@ -234,7 +237,7 @@ bare name?            → caller type chain (implicit src)
 
 ### Receiver inference
 
-`_infer_receiver` resolves a dot-chain left to right:
+`infer_receiver` resolves a dot-chain left to right:
 
 1. `src` → caller's owner type.
 2. `usr` → `/mob`.
@@ -802,7 +805,7 @@ count against the bundle's token budget.
    type (`I.force` in a `/mob` proc) is a seed when the receiver's type can
    hold the changed type: candidates come from FTS on the var name, each
    `x.name` / `a.b.name` match (not followed by `(` or a plain `=`) is typed
-   with the call resolver's `_infer_receiver` (typed params, locals, `istype`
+   with the call resolver's `infer_receiver` (typed params, locals, `istype`
    narrowings, typed var chains, globals), and the type `U` must be the
    changed type or a subtype that does not set the var itself on the way down,
    or an ancestor within the override scope above. Untyped receivers, `:`
@@ -836,11 +839,19 @@ count against the bundle's token budget.
    before a dispatch before a creation, and reported at the datum level
    (`/datum/unit_test/mob_damage`, not its `Run` proc), each with its reason.
 
-**Old parameters still in use.** `signatures.py` compares the parameters of each
+**The checks.** `ci`, `audit`, `check` and the MCP server list the same mistakes. Each kind has a module in
+`checks/` with a function `find(codebase)` that yields a `Finding`: kind, place, what it is about and
+the problem in words. `against` names the other side, such as the callee, when the line is right by
+itself; `check` uses it to tell a mistake inside new code from one between new and old. `Codebase`
+does the shared work: the calls of a proc with their arguments, the definitions of a proc, and
+whether the diff touched a line. For a new check, write the module, add its kind to `KINDS` in
+`findings.py`, and list it in `checks/__init__.py`. Nothing else has to change.
+
+**Old parameters still in use.** `old_parameters.py` compares the parameters of each
 proc in the changed files with those the index has now. The old ones come from
 the old file (`--base-rev`) or from the removed lines. For a proc whose list
 changed it reads the arguments of every call that reaches it, with the same
-helpers in `arguments.py` (`_call_problems`), and reports those that fitted
+helpers in `arguments.py` (`call_problems`), and reports those that fitted
 the old list and do not fit the new one. A call inside a hunk is skipped: its
 author had the new list in view. Overrides are compared with the definition they
 override, by position, and only a mismatch that the diff introduced is reported.
@@ -867,7 +878,7 @@ does not use the index, contradicted none of them. Most are harmless leftovers,
 such as a third argument to `UnregisterSignal`. On the 60 commits above it
 reports 8 calls in 3 commits.
 
-**Arguments the callee needs.** `needs.py` looks for the opposite mistake. BYOND
+**Arguments the callee needs.** `missing.py` looks for the opposite mistake. BYOND
 passes `null` for an argument a call leaves out, and the callee stops with a
 runtime error where it reads a member of it. A parameter counts as needed when
 the callee does that before any test of the parameter, or hands it to a proc,
@@ -901,7 +912,7 @@ has 7 such calls, and all 7 are mistakes. An eighth was fixed by its developers 
 d5d8abb2a. Four of the seven are not found by the argument count, because the
 callee takes the extra argument or is a builtin.
 
-**Arguments at the place of another.** `order.py` compares names. An argument that is a
+**Arguments at the place of another.** `misordered.py` compares names. An argument that is a
 plain var with the name of another parameter is reported when the call gives that
 parameter nothing, a bare number, or another misplaced argument. Many calls do this
 on purpose: `implant(user)` puts the user in the place of a target. So when both the
@@ -965,7 +976,7 @@ the order of `transition_filter`.
 
 **The whole tree.** `audit` hands the same checks every line as touched. Ten or more findings
 with the same words about the same proc become one, with the other places listed (`grouped`
-in `findings.py`); `ci` lists each, since a diff rarely has that many. Arguments
+in `findings.py`); `ci --json` lists each. Arguments
 too many come last, since most are harmless: 22 of 152 are mistakes. `--likely` leaves them out, and
 also findings that cannot run (`never_run` in `flow.py`): in a proc whose name stands nowhere but in its
 own header, comments aside, and in a file that no `#include` names. The include test needs a `.dme`, and looks at all
@@ -992,9 +1003,7 @@ but no `..()` is not listed, since leaving the parent out can be meant.
 
 `--fail-on-affected` turns the report into a gate: exit 1 if the affected set
 is non-empty, counted before `--limit` cuts it. `--fail-on-unmapped` does the
-same for unmapped changes, and `--fail-on-params` for the argument checks,
-`--fail-on-replaced` for procs that never run and `--fail-on-slips` for lines that
-cannot work.
+same for unmapped changes, and `--fail-on-findings` for the mistakes.
 
 No list is cut silently. The walk goes on past `--limit` (up to 5,000
 affected symbols), test suggestions past their 10 (up to 200), removed symbols
@@ -1031,7 +1040,7 @@ listed apart. New code counts even when nothing calls it yet, since it was writt
 
 **A removed override.** Its calls reach the parent proc now, and that works. They are in the
 impact report but not a finding. In the merge above they were 5 of 14 findings. The other nine
-were old calls in changed files, which `order.py` did not tell apart from changed lines. Now that
+were old calls in changed files, which `misordered.py` did not tell apart from changed lines. Now that
 merge has one finding, an argument too many.
 
 **On GitHub.** The action checks out the merge of the pull request with the target branch and

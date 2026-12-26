@@ -19,10 +19,9 @@ def _slips(tmp_path: Path, body: str) -> list[tuple[int, str]]:
     old = f"{CODE}\treturn\n"
     text = CODE + "".join(f"\t{line}\n" for line in body.split("\n"))
     report = _report(tmp_path, {"a.dm": old}, {"a.dm": text})
-    assert [item.kind for item in findings.findings_of(report)] == [findings.SLIP] * len(report.slips)
-    assert all(item.path == "/obj/proc/go" for item in report.slips)
+    assert all(item.kind == findings.SLIP and item.subject == "/obj/proc/go" for item in report.findings)
     # Counted from the first line of the body.
-    return [(item.line - 5, item.problem) for item in report.slips]
+    return [(item.line - 5, item.problem) for item in report.findings]
 
 
 @pytest.mark.parametrize(
@@ -160,18 +159,18 @@ def test_a_static_var_needs_no_object(tmp_path: Path):
         folder = tmp_path / str(number)
         folder.mkdir()
         report = _report(folder, {"a.dm": old}, {"a.dm": old.replace("\treturn\n", body.format(member))})
-        assert len(report.slips) == count
+        assert len(report.findings) == count
 
 
 def test_only_touched_lines_and_the_gate(tmp_path: Path):
     old = f"{CODE}\tword = word\n\tnumber = 1\n"
-    assert _report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("= 1", "= 2")}).slips == []
+    assert _report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("= 1", "= 2")}).findings == []
     (tmp_path / "a.dm").write_text(old.replace("number = 1", "amount = amount"))
     runner = CliRunner()
     assert runner.invoke(app, ["-r", str(tmp_path), "index"]).exit_code == 0
     args = ["-r", str(tmp_path), "ci", "--base", "HEAD"]
     assert runner.invoke(app, args).exit_code == 0
-    gated = runner.invoke(app, [*args, "--fail-on-slips"])
+    gated = runner.invoke(app, [*args, "--fail-on-findings"])
     assert gated.exit_code == 1 and "assigns amount to itself" in gated.output
 
 

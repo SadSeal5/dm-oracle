@@ -77,7 +77,7 @@ class ImpactNode:
     alternatives: list[SymbolHit] = field(default_factory=list)
 
 
-def _row_to_hit(row: sqlite3.Row) -> SymbolHit:
+def row_to_hit(row: sqlite3.Row) -> SymbolHit:
     return SymbolHit(
         id=int(row["id"]),
         kind=row["kind"],
@@ -93,7 +93,7 @@ def _row_to_hit(row: sqlite3.Row) -> SymbolHit:
     )
 
 
-_SYMBOL_SELECT = """
+SYMBOL_SELECT = """
 SELECT s.id, s.kind, s.path, s.name, s.parent, s.signature, s.start_line, s.end_line,
        s.doc, s.flags, f.path AS file
 FROM symbols s JOIN files f ON f.id = s.file_id
@@ -179,20 +179,20 @@ def find(conn: sqlite3.Connection, pattern: str, kind: str | None = None, limit:
         # result is the same as a scan. A phrase is quoted, with `"` doubled.
         phrase = '"' + pattern.replace('"', '""') + '"'
         sql = (
-            _SYMBOL_SELECT
+            SYMBOL_SELECT
             + " WHERE s.id IN (SELECT rowid FROM symbols_path_tri WHERE symbols_path_tri MATCH ?)"
             + " AND s.path LIKE ? ESCAPE '\\' COLLATE NOCASE"
         )
         params: list[object] = [phrase, like]
     else:
-        sql = _SYMBOL_SELECT + " WHERE s.path LIKE ? ESCAPE '\\' COLLATE NOCASE"
+        sql = SYMBOL_SELECT + " WHERE s.path LIKE ? ESCAPE '\\' COLLATE NOCASE"
         params = [like]
     if kind:
         sql += " AND s.kind = ?"
         params.append(kind)
     sql += " ORDER BY CASE WHEN s.name = ? COLLATE NOCASE THEN 0 ELSE 1 END, LENGTH(s.path), s.path, s.id LIMIT ?"
     params.extend([pattern, limit])
-    return [_row_to_hit(row) for row in conn.execute(sql, params)]
+    return [row_to_hit(row) for row in conn.execute(sql, params)]
 
 
 _STOPWORDS = {
@@ -286,7 +286,7 @@ def search_text(
             rows = conn.execute(sql, (safe, fetch)).fetchall()
 
     tokens = {token.lower() for token in re.findall(r"\w+", query)}
-    results = [(_row_to_hit(row), row["snip"]) for row in rows]
+    results = [(row_to_hit(row), row["snip"]) for row in rows]
 
     # Exact name matches are almost always what the user meant.
     if promote:
@@ -489,8 +489,8 @@ def hybrid_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[
     for start in range(0, len(ids), 500):
         chunk = ids[start : start + 500]
         marks = ",".join("?" for _ in chunk)
-        for row in conn.execute(_SYMBOL_SELECT + f" WHERE s.id IN ({marks})", chunk):
-            by_id[row["id"]] = _row_to_hit(row)
+        for row in conn.execute(SYMBOL_SELECT + f" WHERE s.id IN ({marks})", chunk):
+            by_id[row["id"]] = row_to_hit(row)
     hits = [by_id[symbol_id] for symbol_id in ids]
     if len(hits) < limit:
         # Undocumented vars have no search row, so a short list is topped up.
@@ -555,12 +555,12 @@ def path_search(conn: sqlite3.Connection, text: str, limit: int = 20) -> list[Sy
     if compounds:
         placeholders = ",".join("?" for _ in compounds)
         rows = conn.execute(
-            _SYMBOL_SELECT
+            SYMBOL_SELECT
             + f" WHERE s.name COLLATE NOCASE IN ({placeholders})"
             + " ORDER BY LENGTH(s.path), s.path, s.id LIMIT ?",
             (*compounds, pool),
         ).fetchall()
-        push([_row_to_hit(row) for row in rows])
+        push([row_to_hit(row) for row in rows])
     # Positions come from pure bm25 order. The promoted order moved any hit
     # whose name is a query word ("mob", "item") ahead of the best text match,
     # and over a pool this size that pushed the real match far down.
@@ -643,18 +643,18 @@ def get_symbol(conn: sqlite3.Connection, path: str) -> list[SymbolHit]:
         # The suffix fallback below would be LIKE '%/', matching unrelated rows.
         return []
     rows = conn.execute(
-        _SYMBOL_SELECT + " WHERE s.path = ? ORDER BY f.path, s.start_line",
+        SYMBOL_SELECT + " WHERE s.path = ? ORDER BY f.path, s.start_line",
         (path,),
     ).fetchall()
     if rows:
-        return [_row_to_hit(row) for row in rows]
+        return [row_to_hit(row) for row in rows]
     # Allow a proc name without the /proc/ segment.
     escaped = path.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     rows = conn.execute(
-        _SYMBOL_SELECT + " WHERE s.path LIKE ? ESCAPE '\\' ORDER BY LENGTH(s.path) LIMIT 10",
+        SYMBOL_SELECT + " WHERE s.path LIKE ? ESCAPE '\\' ORDER BY LENGTH(s.path) LIMIT 10",
         (f"%/{escaped}",),
     ).fetchall()
-    return [_row_to_hit(row) for row in rows]
+    return [row_to_hit(row) for row in rows]
 
 
 def source_span(
@@ -686,18 +686,18 @@ def members(conn: sqlite3.Connection, type_path: str, limit: int = 500) -> list[
     if limit == 0 or not type_path:
         return []
     rows = conn.execute(
-        _SYMBOL_SELECT + " WHERE s.parent = ? ORDER BY s.kind, s.start_line LIMIT ?",
+        SYMBOL_SELECT + " WHERE s.parent = ? ORDER BY s.kind, s.start_line LIMIT ?",
         (type_path, limit),
     ).fetchall()
-    return [_row_to_hit(row) for row in rows]
+    return [row_to_hit(row) for row in rows]
 
 
 def outline(conn: sqlite3.Connection, file: str) -> list[SymbolHit]:
     rows = conn.execute(
-        _SYMBOL_SELECT + " WHERE f.path = ? ORDER BY s.start_line",
+        SYMBOL_SELECT + " WHERE f.path = ? ORDER BY s.start_line",
         (file,),
     ).fetchall()
-    return [_row_to_hit(row) for row in rows]
+    return [row_to_hit(row) for row in rows]
 
 
 def overrides(conn: sqlite3.Connection, proc_path: str, limit: int = 500) -> list[OverrideInfo]:

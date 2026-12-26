@@ -13,7 +13,7 @@ from oracle import store
 from oracle.config import RepoPaths
 from oracle.indexer import run_index
 from oracle.parser import parse_source
-from oracle.resolve import _MacroTable, _expanded_var_decls
+from oracle.resolve import MacroTable, _expanded_var_decls
 
 
 def _indexed(tmp_path, files: dict[str, str]) -> RepoPaths:
@@ -171,15 +171,15 @@ def test_macro_table_expands_nested_declaration_macros() -> None:
             ("SUBSYSTEM_DEF", "(X) GLOBAL_REAL(SS##X, /datum/controller/subsystem/##X); /datum/controller/subsystem/##X"),
         )
     ]
-    expanded = _MacroTable(rows).expand("SUBSYSTEM_DEF", "tgui")
+    expanded = MacroTable(rows).expand("SUBSYSTEM_DEF", "tgui")
     assert expanded is not None
     assert "var/global/datum/controller/subsystem/tgui/SStgui" in expanded
     assert _expanded_var_decls(expanded) == [
         (None, "SStgui", "/datum/controller/subsystem/tgui")
     ]
     # Wrong arity or an unknown macro expands to nothing rather than guessing.
-    assert _MacroTable(rows).expand("SUBSYSTEM_DEF", "a, b") is None
-    assert _MacroTable(rows).expand("NOT_A_MACRO", "a") is None
+    assert MacroTable(rows).expand("SUBSYSTEM_DEF", "a, b") is None
+    assert MacroTable(rows).expand("NOT_A_MACRO", "a") is None
 
 
 def test_macro_declared_globals_type_their_receivers(tmp_path) -> None:
