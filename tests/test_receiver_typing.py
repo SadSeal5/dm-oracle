@@ -9,21 +9,11 @@ fixture, indexed end to end.
 
 from __future__ import annotations
 
+from helpers import build_index
 from oracle import store
 from oracle.config import RepoPaths
-from oracle.indexer import run_index
 from oracle.parser import parse_source
 from oracle.resolve import MacroTable, _expanded_var_decls
-
-
-def _indexed(tmp_path, files: dict[str, str]) -> RepoPaths:
-    for name, text in files.items():
-        path = tmp_path / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
-    return paths
 
 
 def _edges(paths: RepoPaths, raw: str) -> list[tuple[str | None, str]]:
@@ -61,7 +51,7 @@ def test_local_named_like_its_type_keeps_the_whole_type() -> None:
 
 
 def test_member_call_on_self_named_local_uses_the_override(tmp_path) -> None:
-    paths = _indexed(
+    paths = build_index(
         tmp_path,
         {
             "code/doors.dm": (
@@ -102,7 +92,7 @@ def test_var_access_macros_declare_vars_not_types() -> None:
 
 
 def test_var_final_receiver_resolves_on_declared_type(tmp_path) -> None:
-    paths = _indexed(
+    paths = build_index(
         tmp_path,
         {
             "code/effects.dm": (
@@ -183,7 +173,7 @@ def test_macro_table_expands_nested_declaration_macros() -> None:
 
 
 def test_macro_declared_globals_type_their_receivers(tmp_path) -> None:
-    paths = _indexed(
+    paths = build_index(
         tmp_path,
         {"code/__DEFINES/globals.dm": GLOBALS_DEFINES, "code/game.dm": GLOBALS_CODE},
     )
@@ -206,7 +196,7 @@ def test_type_var_shadows_a_macro_global(tmp_path) -> None:
         "\tSStgui.try_update_ui(user)\n"
         "\tglobal.SStgui.try_update_ui(user)\n"
     )
-    paths = _indexed(
+    paths = build_index(
         tmp_path,
         {"code/__DEFINES/globals.dm": GLOBALS_DEFINES, "code/game.dm": code},
     )
@@ -221,7 +211,7 @@ def test_type_var_shadows_a_macro_global(tmp_path) -> None:
 
 
 def test_parent_call_into_engine_proc_is_builtin(tmp_path) -> None:
-    paths = _indexed(
+    paths = build_index(
         tmp_path,
         {
             "code/new.dm": (
@@ -240,7 +230,7 @@ def test_parent_call_into_engine_proc_is_builtin(tmp_path) -> None:
 def test_member_call_on_atom_still_reaches_turf_override(tmp_path) -> None:
     # `Enter` is an engine proc of /atom, but the engine set only answers
     # `..()`: a member call must still find the code-defined override.
-    paths = _indexed(
+    paths = build_index(
         tmp_path,
         {
             "code/move.dm": (

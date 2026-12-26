@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from test_ci_params import _misfits, _report
 
+from helpers import ci_report, misfits
 from oracle import findings
 from oracle.ci import CIReport
 
@@ -22,7 +22,7 @@ SETUP = """#define CALLBACK new /datum/callback
 
 def _check(tmp_path: Path, line: str) -> CIReport:
     old = SETUP + "\n/obj/proc/go(delay, obj/other)\n\treturn\n"
-    return _report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("\treturn\n", f"\t{line}\n")})
+    return ci_report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("\treturn\n", f"\t{line}\n")})
 
 
 @pytest.mark.parametrize(
@@ -41,7 +41,7 @@ def _check(tmp_path: Path, line: str) -> CIReport:
     ],
 )
 def test_a_delay_inside_the_callback(tmp_path: Path, line: str, delay: str | None):
-    found = [(callee, number, problems) for callee, _, number, problems in _misfits(_check(tmp_path, line))]
+    found = [(callee, number, problems) for callee, _, number, problems in misfits(_check(tmp_path, line))]
     expected = ("addtimer", 10, (f"has no delay: {delay} is inside CALLBACK(...)",))
     # Said once, although the callback also gets one argument too many.
     assert found == ([expected] if delay else [])
@@ -72,4 +72,4 @@ def test_the_watcher_does_not_call_it_harmless(tmp_path: Path):
 
 def test_old_ones_only_count_when_touched(tmp_path: Path):
     text = SETUP + "\n/obj/proc/go()\n\taddtimer(CALLBACK(src, PROC_REF(stop), 5 SECONDS))\n\treturn\n"
-    assert _report(tmp_path, {"a.dm": text}, {"a.dm": text.replace("return", "return 1")}).findings == []
+    assert ci_report(tmp_path, {"a.dm": text}, {"a.dm": text.replace("return", "return 1")}).findings == []

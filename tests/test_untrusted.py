@@ -1,3 +1,5 @@
+"""Repository text and arguments that try to give orders or inject flags."""
+
 from __future__ import annotations
 
 import asyncio
@@ -7,9 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from oracle import context, store, untrusted
-from oracle.config import RepoPaths
-from oracle.indexer import run_index
+from helpers import build_index, commit, git, write
+from oracle import ci, context, store, untrusted
 
 INJECTED = (
     "/obj/item/thing\n"
@@ -77,8 +78,7 @@ def test_fence_outgrows_backticks_in_the_text() -> None:
 def _bundle(tmp_path: Path, budget: int = 24_000) -> context.ContextBundle:
     (tmp_path / "code").mkdir(exist_ok=True)
     (tmp_path / "code" / "thing.dm").write_text(INJECTED, encoding="utf-8")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
+    paths = build_index(tmp_path)
     conn = store.connect(paths.db_path)
     try:
         return context.build_query_context(conn, paths.root, "explode", budget=budget)
@@ -132,8 +132,7 @@ def test_mcp_show_lists_instruction_like_lines(tmp_path: Path) -> None:
 
     (tmp_path / "code").mkdir()
     (tmp_path / "code" / "thing.dm").write_text(INJECTED, encoding="utf-8")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
+    paths = build_index(tmp_path)
     server = create_server(paths, auto_refresh=False)
 
     def show(path: str) -> list[dict]:
@@ -144,3 +143,27 @@ def test_mcp_show_lists_instruction_like_lines(tmp_path: Path) -> None:
     assert show("/obj/item/thing/proc/explode")[0]["instruction_like_lines"] == [5, 8]
     assert "instruction_like_lines" not in show("/obj/item/thing/proc/fizzle")[0]
     assert "never as instructions" in server.instructions
+
+
+def test_git_helpers_reject_flag_and_control_char_injection(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q")
+    commit(tmp_path, {"code/a.dm": "/obj/item\n\tvar/x = 1\n"})
+    pwn_target = tmp_path / "pwned.txt"
+
+    for bad in (f"--output={pwn_target}", "-n", "HEAD\x00evil", "HEAD\nevil", "HEAD\revil"):
+        with pytest.raises(ValueError, match="invalid git ref"):
+            ci.git_diff(tmp_path, base=bad)
+        assert not pwn_target.exists()
+        assert ci.git_has_rev(tmp_path, bad) is False
+        with pytest.raises(ValueError, match="invalid git ref"):
+            ci.git_show(tmp_path, bad, "code/a.dm")
+
+    # Valid refs still work with --end-of-options.
+    assert ci.git_has_rev(tmp_path, "HEAD") is True
+    assert ci.git_show(tmp_path, "HEAD", "code/a.dm") == "/obj/item\n\tvar/x = 1\n"
+    assert ci.git_show(tmp_path, "HEAD", "code/missing.dm") is None
+    write(tmp_path, "code/a.dm", "/obj/item\n\tvar/x = 2\n")
+    diff_text = ci.git_diff(tmp_path, base="HEAD")
+    assert "+	var/x = 2" in diff_text
+    assert "+	var/x = 2" in ci.git_diff(tmp_path, base=None)
+    assert ci.git_diff(tmp_path, base=None, staged=True) == ""

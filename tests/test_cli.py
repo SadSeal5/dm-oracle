@@ -1,15 +1,14 @@
+"""The command line: output, JSON, exit codes and errors a user sees."""
+
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 from pathlib import Path
 
-import pytest
 from typer.testing import CliRunner
 
+from helpers import build_index, git, write
 from oracle.cli import app
-from oracle.config import RepoPaths
 from oracle.indexer import run_index
 
 # DM source is full of bracketed type paths; Rich would read `[/obj/item]` as a
@@ -28,9 +27,7 @@ runner = CliRunner()
 
 
 def _repo(tmp_path: Path) -> Path:
-    (tmp_path / "code").mkdir()
-    (tmp_path / "code" / "thing.dm").write_text(SOURCE, encoding="utf-8")
-    run_index(RepoPaths.discover(tmp_path), quiet=True)
+    build_index(tmp_path, {"code/thing.dm": SOURCE})
     return tmp_path
 
 
@@ -142,8 +139,7 @@ def _deleted_file_repo(tmp_path: Path) -> Path:
     (tmp_path / "code" / "keep.dm").write_text(CALLER_SOURCE, encoding="utf-8")
     gone = tmp_path / "code" / "gone.dm"
     gone.write_text(GONE_SOURCE, encoding="utf-8")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
+    paths = build_index(tmp_path)
 
     # The index always describes the new side of the diff.
     gone.unlink()
@@ -184,8 +180,6 @@ def test_find_rejects_an_unknown_kind(tmp_path: Path) -> None:
     assert "proc, type, var, verb" in result.output
 
 
-needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
-
 SURVIVING_SOURCE = (
     "/obj/item\n"
     "\tvar/name = \"thing\"\n"
@@ -207,24 +201,15 @@ SURVIVING_AFTER = (
 )
 
 
-def _git(root: Path, *args: str) -> None:
-    subprocess.run(
-        ["git", "-C", str(root), *args],
-        check=True,
-        capture_output=True,
-    )
-
-
-@needs_git
 def test_ci_base_rev_finds_a_proc_removed_from_a_surviving_file(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "code").mkdir()
     thing = tmp_path / "code" / "thing.dm"
     thing.write_text(SURVIVING_SOURCE, encoding="utf-8")
-    _git(tmp_path, "init", "-q")
-    _git(tmp_path, "add", ".")
-    _git(
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "add", ".")
+    git(
         tmp_path,
         "-c",
         "user.name=oracle",
@@ -239,7 +224,7 @@ def test_ci_base_rev_finds_a_proc_removed_from_a_surviving_file(
     # The index always describes the new side of the diff, so gone_proc is
     # already absent from it.
     thing.write_text(SURVIVING_AFTER, encoding="utf-8")
-    run_index(RepoPaths.discover(tmp_path), quiet=True)
+    build_index(tmp_path)
 
     result = runner.invoke(app, ["-r", str(tmp_path), "ci", "--base-rev", "HEAD"])
 
@@ -296,14 +281,13 @@ def test_ci_json_is_emitted_for_an_empty_diff(tmp_path: Path) -> None:
     assert payload["stale_files"] == []
 
 
-@needs_git
 def test_ci_base_rev_is_optional(tmp_path: Path) -> None:
     (tmp_path / "code").mkdir()
     thing = tmp_path / "code" / "thing.dm"
     thing.write_text(SURVIVING_SOURCE, encoding="utf-8")
-    _git(tmp_path, "init", "-q")
-    _git(tmp_path, "add", ".")
-    _git(
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "add", ".")
+    git(
         tmp_path,
         "-c",
         "user.name=oracle",
@@ -315,7 +299,7 @@ def test_ci_base_rev_is_optional(tmp_path: Path) -> None:
         "initial",
     )
     thing.write_text(SURVIVING_AFTER, encoding="utf-8")
-    run_index(RepoPaths.discover(tmp_path), quiet=True)
+    build_index(tmp_path)
 
     # Without --base-rev the removed proc is not known as a symbol, so its call
     # sites are not looked up. Its header line is listed as an unmapped change.
@@ -326,7 +310,6 @@ def test_ci_base_rev_is_optional(tmp_path: Path) -> None:
     assert "unmapped changes" in result.output
 
 
-@needs_git
 def test_ci_unknown_base_rev_is_reported(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     patch = tmp_path / "change.patch"
@@ -337,3 +320,75 @@ def test_ci_unknown_base_rev_is_reported(tmp_path: Path) -> None:
 
     assert result.exit_code == 2
     assert "unknown git revision" in result.output
+
+
+def test_cli_stats_and_overrides_json(tmp_path: Path) -> None:
+    build_index(tmp_path, {"code/a.dm": "/obj/item/proc/base()\n\treturn\n"})
+
+    # stats --json
+    res_stats = runner.invoke(app, ["-r", str(tmp_path), "stats", "--json"])
+    assert res_stats.exit_code == 0, res_stats.output
+    stats_payload = json.loads(res_stats.stdout)
+    assert stats_payload["files"] == 1
+    assert "by_kind" in stats_payload
+
+    # overrides --json: missing -> exit 2 + JSON; empty -> exit 0 + []
+    res_ov_missing = runner.invoke(app, ["-r", str(tmp_path), "overrides", "/nope/proc/x", "--json"])
+    assert res_ov_missing.exit_code == 2
+    assert json.loads(res_ov_missing.stdout) == {"error": "not found: /nope/proc/x"}
+
+    res_ov_empty = runner.invoke(app, ["-r", str(tmp_path), "overrides", "/obj/item/proc/base", "--json"])
+    assert res_ov_empty.exit_code == 0, res_ov_empty.output
+    assert json.loads(res_ov_empty.stdout) == []
+
+
+def test_cli_ci_no_synthetic_excludes_signal_edges(tmp_path: Path) -> None:
+    write(
+        tmp_path,
+        "code/sig.dm",
+        "#define COMSIG_PING \"ping\"\n"
+        "/datum/proc/target()\n\treturn\n"
+        "/datum/proc/direct_caller()\n\ttarget()\n"
+        "/datum/proc/signal_emitter()\n\tRegisterSignal(src, COMSIG_PING, PROC_REF(target))\n"
+        "\tSEND_SIGNAL(src, COMSIG_PING)\n",
+    )
+    build_index(tmp_path)
+    patch = tmp_path / "change.patch"
+    patch.write_text(
+        "diff --git a/code/sig.dm b/code/sig.dm\n"
+        "--- a/code/sig.dm\n"
+        "+++ b/code/sig.dm\n"
+        "@@ -2,1 +2,1 @@\n"
+        "-/datum/proc/target()\n+/datum/proc/target()\n",
+        encoding="utf-8",
+    )
+
+    res_with = runner.invoke(app, ["-r", str(tmp_path), "ci", "--diff", str(patch), "--json"])
+    assert res_with.exit_code == 0, res_with.output
+    affected_with = {item["path"] for item in json.loads(res_with.stdout)["affected"]}
+    assert affected_with == {"/datum/proc/direct_caller", "/datum/proc/signal_emitter"}
+
+    # Wait: signal_emitter has BOTH a `signal` registration (synthetic=0) and
+    # SEND_SIGNAL (synthetic=1). Test a pure synthetic emitter!
+    write(
+        tmp_path,
+        "code/sig.dm",
+        "#define COMSIG_PING \"ping\"\n"
+        "/datum/proc/target()\n\treturn\n"
+        "/datum/proc/direct_caller()\n\ttarget()\n"
+        "/datum/proc/registrar()\n\tRegisterSignal(src, COMSIG_PING, PROC_REF(target))\n"
+        "/datum/proc/pure_emitter()\n\tSEND_SIGNAL(src, COMSIG_PING)\n",
+    )
+    build_index(tmp_path)
+
+    res_syn = runner.invoke(app, ["-r", str(tmp_path), "ci", "--diff", str(patch), "--json"])
+    affected_syn = {item["path"] for item in json.loads(res_syn.stdout)["affected"]}
+    assert "/datum/proc/pure_emitter" in affected_syn
+
+    res_nosyn = runner.invoke(
+        app, ["-r", str(tmp_path), "ci", "--diff", str(patch), "--no-synthetic", "--json"]
+    )
+    assert res_nosyn.exit_code == 0, res_nosyn.output
+    affected_nosyn = {item["path"] for item in json.loads(res_nosyn.stdout)["affected"]}
+    assert "/datum/proc/direct_caller" in affected_nosyn
+    assert "/datum/proc/pure_emitter" not in affected_nosyn

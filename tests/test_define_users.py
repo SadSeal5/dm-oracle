@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
 import pytest
 
+from helpers import build_index, ci_report
 from oracle import ci, define_users, store
 from oracle.config import RepoPaths
-from oracle.indexer import run_index
 
 DEFINES = """\
 #define MAX_HEAT 500
@@ -74,14 +73,6 @@ LOCAL = """\
 FILES = {"defines.dm": DEFINES, "code.dm": CODE, "local.dm": LOCAL}
 
 
-def _index(root: Path, files: dict[str, str] = FILES) -> RepoPaths:
-    for name, text in files.items():
-        (root / name).write_text(text)
-    paths = RepoPaths.discover(root)
-    run_index(paths, quiet=True)
-    return paths
-
-
 def _users(paths: RepoPaths, name: str, file: str, is_global_var: bool = False) -> define_users.Users:
     conn = store.connect(paths.db_path)
     try:
@@ -108,7 +99,7 @@ def test_declared_name(context: str, expected: tuple[str, bool] | None) -> None:
 
 
 def test_users_of_a_define(tmp_path: Path) -> None:
-    users = _users(_index(tmp_path), "MAX_HEAT", "defines.dm")
+    users = _users(build_index(tmp_path, FILES), "MAX_HEAT", "defines.dm")
 
     assert users.paths() == [
         "/proc/direct",
@@ -121,11 +112,11 @@ def test_users_of_a_define(tmp_path: Path) -> None:
 
 
 def test_a_define_its_file_undefines_stays_in_that_file(tmp_path: Path) -> None:
-    assert _users(_index(tmp_path), "MAX_HEAT", "local.dm").paths() == ["/proc/local_heat"]
+    assert _users(build_index(tmp_path, FILES), "MAX_HEAT", "local.dm").paths() == ["/proc/local_heat"]
 
 
 def test_users_of_a_global_var_read_it_through_glob(tmp_path: Path) -> None:
-    paths = _index(tmp_path)
+    paths = build_index(tmp_path, FILES)
 
     assert _users(paths, "phobias", "defines.dm", True).paths() == ["/proc/afraid"]
     assert _users(paths, "max_heat", "defines.dm", True).paths() == []
@@ -137,7 +128,7 @@ def test_a_proc_longer_than_the_indexed_body(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setattr(indexer, "MAX_FTS_BODY", 40)
     monkeypatch.setattr(define_users, "MAX_FTS_BODY", 40)
     code = "/proc/long()\n" + "\tvar/x = 1\n" * 20 + "\treturn MAX_HEAT\n"
-    paths = _index(tmp_path, {"defines.dm": DEFINES, "code.dm": code})
+    paths = build_index(tmp_path, {"defines.dm": DEFINES, "code.dm": code})
 
     assert _users(paths, "MAX_HEAT", "defines.dm").paths() == ["/proc/long"]
 
@@ -148,34 +139,11 @@ def test_a_search_that_stops_early_says_so(
 ) -> None:
     monkeypatch.setattr(define_users, limit, 1)
 
-    assert _users(_index(tmp_path), "MAX_HEAT", "defines.dm").cut
-
-
-def _report(root: Path, old: str, **options) -> ci.CIReport:
-    """The report for a change of defines.dm from *old* to `DEFINES`."""
-
-    def git(*args: str) -> None:
-        subprocess.run(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
-            cwd=root, check=True, capture_output=True,
-        )
-
-    git("init", "-q")
-    for name, text in {**FILES, "defines.dm": old}.items():
-        (root / name).write_text(text)
-    git("add", ".")
-    git("commit", "-qm", "old")
-    paths = _index(root)
-    conn = store.connect(paths.db_path)
-    try:
-        diffs = ci.parse_unified_diff(ci.git_diff(root))
-        return ci.analyze_diff(conn, root, diffs, **options)
-    finally:
-        conn.close()
+    assert _users(build_index(tmp_path, FILES), "MAX_HEAT", "defines.dm").cut
 
 
 def test_ci_reports_the_users_and_what_calls_them(tmp_path: Path) -> None:
-    report = _report(tmp_path, DEFINES.replace("MAX_HEAT 500", "MAX_HEAT 400"))
+    report = ci_report(tmp_path, {**FILES, "defines.dm": DEFINES.replace("MAX_HEAT 500", "MAX_HEAT 400")}, FILES, base_rev=None)
 
     found = {path: (item.depth, item.roots) for path, item in report.affected.items()}
     assert found == {
@@ -191,7 +159,7 @@ def test_ci_reports_the_users_and_what_calls_them(tmp_path: Path) -> None:
 def test_ci_treats_a_default_built_on_the_define_as_changed(tmp_path: Path) -> None:
     code = CODE + "\n/proc/looks(obj/item/torch/T)\n\treturn T.glow()\n"
     files = {**FILES, "code.dm": code}
-    paths = _index(tmp_path, files)
+    paths = build_index(tmp_path, files)
     conn = store.connect(paths.db_path)
     try:
         notes: list[str] = []
@@ -206,7 +174,7 @@ def test_ci_treats_a_default_built_on_the_define_as_changed(tmp_path: Path) -> N
 
 
 def test_ci_depth_zero_lists_users_without_a_walk(tmp_path: Path) -> None:
-    report = _report(tmp_path, DEFINES.replace("MAX_HEAT 500", "MAX_HEAT 400"), depth=0)
+    report = ci_report(tmp_path, {**FILES, "defines.dm": DEFINES.replace("MAX_HEAT 500", "MAX_HEAT 400")}, FILES, base_rev=None, depth=0)
 
     assert report.affected == {}
     assert len(report.unmapped[0].users) == 5
@@ -216,7 +184,7 @@ def test_ci_says_when_it_expands_only_some_users(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(ci.impact, "MEMBER_LIMIT", 2)
-    report = _report(tmp_path, DEFINES.replace("MAX_HEAT 500", "MAX_HEAT 400"))
+    report = ci_report(tmp_path, {**FILES, "defines.dm": DEFINES.replace("MAX_HEAT 500", "MAX_HEAT 400")}, FILES, base_rev=None)
 
     assert "3 procs use MAX_HEAT; only 2 were expanded" in report.notes
     assert report.limits["seeds"].truncated

@@ -1,9 +1,14 @@
+"""`oracle context`: which code goes into a bundle, and in which order and size."""
+
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
-from oracle import context, store
+import pytest
+
+from helpers import build_index, write
+from oracle import context, query, store
 from oracle.config import RepoPaths
 from oracle.indexer import run_index
 
@@ -24,8 +29,7 @@ SOURCE = (
 def _indexed(tmp_path: Path) -> tuple[RepoPaths, Path]:
     (tmp_path / "code").mkdir()
     (tmp_path / "code" / "thing.dm").write_text(SOURCE, encoding="utf-8")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
+    paths = build_index(tmp_path)
     return paths, tmp_path
 
 
@@ -236,8 +240,7 @@ def test_an_oversized_first_block_is_cut_to_the_budget(tmp_path: Path) -> None:
     (tmp_path / "code" / "big.dm").write_text(
         "/obj/big/proc/huge()\n" + body + "\treturn\n", encoding="utf-8"
     )
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
+    paths = build_index(tmp_path)
     conn = store.connect(paths.db_path)
     try:
         bundle = context.build_symbol_context(conn, paths.root, "/obj/big/proc/huge", budget=300)
@@ -311,8 +314,7 @@ def _base_bundles(
     source = BASE_SOURCE + (CARPET_OVERRIDE if overrides == 2 else "")
     (tmp_path / "code").mkdir(exist_ok=True)
     (tmp_path / "code" / "floor.dm").write_text(source, encoding="utf-8")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
+    paths = build_index(tmp_path)
     conn = store.connect(paths.db_path)
     try:
         return [
@@ -367,3 +369,176 @@ def test_base_blocks_respect_the_token_budget(tmp_path: Path) -> None:
     budgets = list(range(first, roomy.tokens + 40, 5))
     for budget, bundle in zip(budgets, _base_bundles(tmp_path, budgets)):
         assert context.estimate_tokens(bundle.render()) <= bundle.tokens <= budget, budget
+
+
+PARENT_DEDUP_SOURCE = (
+    "/obj/item/thing\n"
+    "\tvar/force = 5\n"
+    "\n"
+    "/obj/item/thing/proc/base(mob/user)\n"
+    "\treturn\n"
+    "\n"
+    "/obj/item/thing/sword/proc/base(mob/user)\n"
+    "\t..()\n"
+    "\treturn\n"
+    "\n"
+    "/obj/item/thing/shield/proc/base(mob/user)\n"
+    "\t..()\n"
+    "\treturn\n"
+)
+
+
+def test_parent_implementation_extra_is_packed_once_for_a_shared_base(
+    tmp_path: Path,
+) -> None:
+    paths = build_index(tmp_path, {"code/dedup.dm": PARENT_DEDUP_SOURCE})
+
+    conn = store.connect(paths.db_path)
+    try:
+        bundle = context.ContextBundle(query="dedup", budget=24_000)
+        for proc_path in (
+            "/obj/item/thing/sword/proc/base",
+            "/obj/item/thing/shield/proc/base",
+        ):
+            hit = query.get_symbol(conn, proc_path)[0]
+            bundle.blocks.append(
+                context.ContextBlock(
+                    title=proc_path,
+                    symbol=hit,
+                    source=query.source_span(paths.root, hit),
+                    reason="seed",
+                )
+            )
+        context._enrich_blocks(conn, paths.root, bundle, {})
+    finally:
+        conn.close()
+
+    with_parent = [
+        block
+        for block in bundle.blocks
+        if any(title.startswith("Parent implementation") for title, _ in block.extras)
+    ]
+    # Both overrides call ..() on the same base, but the parent body is
+    # emitted as an extra only once.
+    assert len(with_parent) == 1
+    title, text = next(
+        extra
+        for block in with_parent
+        for extra in block.extras
+        if extra[0].startswith("Parent implementation")
+    )
+    assert "/obj/item/thing/proc/base" in title
+    assert "return" in text
+
+
+def test_context_word_bound_uses_lru_cache() -> None:
+    assert hasattr(context._word_bound, "cache_info")
+    assert context._word_bound.cache_info().maxsize == 4096
+    assert not hasattr(context, "_WORD_RE_CACHE")
+    p1 = context._word_bound("force")
+    p2 = context._word_bound("force")
+    assert p1 is p2
+
+
+def test_context_prioritizes_direct_edges_over_synthetic_edges(tmp_path: Path) -> None:
+    # Set up a target proc with a synthetic caller/callee at line 1 and a
+    # direct caller/callee at line 20 so file-order alone would put synthetic first.
+    write(
+        tmp_path,
+        "code/a.dm",
+        "/proc/syn_caller()\n\treturn\n"
+        "/proc/syn_callee()\n\treturn\n"
+        "/proc/target()\n\treturn\n"
+        "/proc/direct_callee()\n\treturn\n"
+        "/proc/direct_caller()\n\treturn\n",
+    )
+    paths = build_index(tmp_path)
+    conn = store.connect(paths.db_path)
+    try:
+        fid = conn.execute("SELECT id FROM files LIMIT 1").fetchone()["id"]
+        ids = {
+            r["path"]: r["id"]
+            for r in conn.execute("SELECT id, path FROM symbols WHERE kind = 'proc'")
+        }
+        store.insert_calls(
+            conn,
+            [
+                store.CallRow(ids["/proc/target"], fid, "SIG_A", "/proc/syn_callee", "signal", "signal", 1, 1, synthetic=1),
+                store.CallRow(ids["/proc/target"], fid, "direct_callee", "/proc/direct_callee", "global", "call", 20, 1, synthetic=0),
+                store.CallRow(ids["/proc/syn_caller"], fid, "SIG_B", "/proc/target", "signal", "signal", 1, 1, synthetic=1),
+                store.CallRow(ids["/proc/direct_caller"], fid, "target", "/proc/target", "global", "call", 20, 1, synthetic=0),
+            ],
+        )
+        conn.commit()
+
+        sym_bundle = context.build_symbol_context(conn, tmp_path, "/proc/target")
+        sym_paths = [b.symbol.path for b in sym_bundle.blocks]
+        assert sym_paths.index("/proc/direct_callee") < sym_paths.index("/proc/syn_callee")
+        assert sym_paths.index("/proc/direct_caller") < sym_paths.index("/proc/syn_caller")
+
+        # Underscore query triggers query.find -> build_query_context expansion.
+        write(tmp_path, "code/b.dm", "/proc/target_proc()\n\treturn\n")
+        run_index(paths, quiet=True)
+        fid_b = conn.execute("SELECT id FROM files WHERE path = 'code/b.dm'").fetchone()["id"]
+        tp_id = conn.execute("SELECT id FROM symbols WHERE path = '/proc/target_proc'").fetchone()["id"]
+        store.insert_calls(
+            conn,
+            [
+                store.CallRow(tp_id, fid_b, "SIG_C", "/proc/syn_callee", "signal", "signal", 1, 1, synthetic=1),
+                store.CallRow(tp_id, fid_b, "direct_callee", "/proc/direct_callee", "global", "call", 20, 1, synthetic=0),
+                store.CallRow(ids["/proc/syn_caller"], fid, "SIG_D", "/proc/target_proc", "signal", "signal", 1, 1, synthetic=1),
+                store.CallRow(ids["/proc/direct_caller"], fid, "target_proc", "/proc/target_proc", "global", "call", 20, 1, synthetic=0),
+            ],
+        )
+        conn.commit()
+
+        q_bundle = context.build_query_context(conn, tmp_path, "target_proc", seed_limit=1)
+        q_paths = [b.symbol.path for b in q_bundle.blocks]
+        assert q_paths.index("/proc/direct_callee") < q_paths.index("/proc/syn_callee")
+        assert q_paths.index("/proc/direct_caller") < q_paths.index("/proc/syn_caller")
+    finally:
+        conn.close()
+
+
+def test_build_query_context_routes_single_word_nl_to_hybrid_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(
+        tmp_path,
+        "code/boom.dm",
+        "/// Triggers an explosion.\n"
+        "/atom/proc/ex_act(severity)\n\treturn\n"
+        "/obj/item/proc/attack_hand(mob/user)\n\treturn\n",
+    )
+    paths = build_index(tmp_path)
+    conn = store.connect(paths.db_path)
+    try:
+        routes: list[str] = []
+        real_find = query.find
+        real_hybrid = query.hybrid_search
+
+        def spy_find(*args, **kwargs):
+            routes.append("find")
+            return real_find(*args, **kwargs)
+
+        def spy_hybrid(*args, **kwargs):
+            routes.append("hybrid")
+            return real_hybrid(*args, **kwargs)
+
+        monkeypatch.setattr(query, "find", spy_find)
+        monkeypatch.setattr(query, "hybrid_search", spy_hybrid)
+
+        routes.clear()
+        bundle_nl = context.build_query_context(conn, tmp_path, "explosion", expand=False)
+        assert routes[0] == "hybrid"
+        assert any(b.symbol.path == "/atom/proc/ex_act" for b in bundle_nl.blocks)
+
+        routes.clear()
+        context.build_query_context(conn, tmp_path, "attack_hand", expand=False)
+        assert routes == ["find"]
+
+        routes.clear()
+        context.build_query_context(conn, tmp_path, "/atom/proc/ex_act", expand=False)
+        assert routes == ["find"]
+    finally:
+        conn.close()

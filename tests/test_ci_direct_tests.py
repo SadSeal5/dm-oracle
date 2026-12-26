@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from helpers import build_index
 from oracle import ci, store
-from oracle.config import RepoPaths
-from oracle.indexer import run_index
 
 SOURCE = """\
 /obj/item
@@ -110,9 +109,7 @@ SOURCE = """\
 
 
 def _setup(tmp_path: Path):
-    (tmp_path / "a.dm").write_text(SOURCE, encoding="utf-8")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
+    paths = build_index(tmp_path, {"a.dm": SOURCE})
     return paths, store.connect(paths.db_path)
 
 

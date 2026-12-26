@@ -1,13 +1,16 @@
+"""Calls that go through signals, callbacks and timers."""
+
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 
-from helpers import add_call, add_symbol
+from helpers import add_call, add_symbol, build_index, resolution, rows
 from oracle import store
 from oracle.config import RepoPaths
 from oracle.indexer import run_index
 from oracle.parser.calls import _signal_name
-from oracle.query import callers, callees, impact
+from oracle.query import callees, callers, impact
 from oracle.resolve import resolve_all
 
 # A small SS13-style codebase exercising the indirect-invocation blind spots.
@@ -63,41 +66,15 @@ SIGNALS_SOURCE = """\
 """
 
 
-def _indexed(tmp_path, files: dict[str, str]) -> RepoPaths:
-    for name, text in files.items():
-        path = tmp_path / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
-    return paths
-
-
-def _rows(paths: RepoPaths, sql: str, params: tuple = ()) -> list[tuple]:
-    conn = store.connect(paths.db_path)
-    try:
-        return [tuple(row) for row in conn.execute(sql, params)]
-    finally:
-        conn.close()
-
-
-def _resolution(paths: RepoPaths, raw: str) -> list[tuple[str | None, str]]:
-    return _rows(
-        paths,
-        "SELECT callee_path, resolution FROM calls WHERE callee_raw = ?",
-        (raw,),
-    )
-
-
 def test_register_signal_links_handler_into_the_graph(tmp_path) -> None:
-    paths = _indexed(tmp_path, {"code/signals.dm": SIGNALS_SOURCE})
+    paths = build_index(tmp_path, {"code/signals.dm": SIGNALS_SOURCE})
 
     # The registration edge: the registering proc reaches its handler.
-    assert ("/obj/item/proc/on_attackby", "signal") in _resolution(paths, "on_attackby")
-    assert ("/obj/item/sword/proc/on_moved", "signal") in _resolution(paths, "/obj/item/sword/proc/on_moved")
+    assert ("/obj/item/proc/on_attackby", "signal") in resolution(paths, "on_attackby")
+    assert ("/obj/item/sword/proc/on_moved", "signal") in resolution(paths, "/obj/item/sword/proc/on_moved")
 
     # The emission is linked to the handler through the signal constant.
-    synthetic = _rows(
+    synthetic = rows(
         paths,
         "SELECT callee_path, resolution, kind, synthetic FROM calls "
         "WHERE synthetic = 1 AND callee_raw = 'COMSIG_PARENT_ATTACKBY'",
@@ -115,22 +92,22 @@ def test_register_signal_links_handler_into_the_graph(tmp_path) -> None:
         conn.close()
 
     # The registration itself is stored in the signals table.
-    registers = _rows(paths, "SELECT signal, handler_path FROM signals WHERE kind = 'register'")
+    registers = rows(paths, "SELECT signal, handler_path FROM signals WHERE kind = 'register'")
     assert ("COMSIG_PARENT_ATTACKBY", "/obj/item/proc/on_attackby") in registers
     assert ("SIGNAL_MOVED", "/obj/item/sword/proc/on_moved") in registers
-    emits = _rows(paths, "SELECT signal FROM signals WHERE kind = 'emit'")
+    emits = rows(paths, "SELECT signal FROM signals WHERE kind = 'emit'")
     assert ("COMSIG_PARENT_ATTACKBY",) in emits
 
 
 def test_callbacks_and_timers_resolve_with_their_own_kind(tmp_path) -> None:
-    paths = _indexed(tmp_path, {"code/callbacks.dm": SIGNALS_SOURCE})
+    paths = build_index(tmp_path, {"code/callbacks.dm": SIGNALS_SOURCE})
 
     # CALLBACK(src, PROC_REF(async_target)) resolves on the src chain.
-    assert ("/mob/proc/async_target", "callback") in _resolution(paths, "async_target")
+    assert ("/mob/proc/async_target", "callback") in resolution(paths, "async_target")
     # GLOBAL_PROC_REF points at a global proc.
-    assert ("/proc/global_helper", "callback") in _resolution(paths, "/proc/global_helper")
+    assert ("/proc/global_helper", "callback") in resolution(paths, "/proc/global_helper")
     # The bare macros must no longer stop the graph as plain `macro` edges.
-    raws = {row[0] for row in _rows(paths, "SELECT callee_raw FROM calls")}
+    raws = {row[0] for row in rows(paths, "SELECT callee_raw FROM calls")}
     assert "CALLBACK" not in raws
     assert "PROC_REF" not in raws
     assert "RegisterSignal" not in raws
@@ -138,16 +115,16 @@ def test_callbacks_and_timers_resolve_with_their_own_kind(tmp_path) -> None:
 
 
 def test_istype_narrowing_resolves_member_calls(tmp_path) -> None:
-    paths = _indexed(tmp_path, {"code/narrow.dm": SIGNALS_SOURCE})
+    paths = build_index(tmp_path, {"code/narrow.dm": SIGNALS_SOURCE})
 
     # `target` is untyped, but the istype blocks narrow it.
-    assert ("/obj/item/proc/attack_self", "receiver") in _resolution(paths, "target.attack_self")
-    assert ("/mob/living/carbon/proc/timed_task", "receiver") in _resolution(paths, "target.timed_task")
+    assert ("/obj/item/proc/attack_self", "receiver") in resolution(paths, "target.attack_self")
+    assert ("/mob/living/carbon/proc/timed_task", "receiver") in resolution(paths, "target.timed_task")
 
     # The narrowing is recorded with its block scope.
-    rows = _rows(paths, "SELECT name, type, start_line, end_line FROM narrowings")
-    assert ("target", "/obj/item/sword") in [(r[0], r[1]) for r in rows]
-    assert ("target", "/mob/living/carbon") in [(r[0], r[1]) for r in rows]
+    narrowed = rows(paths, "SELECT name, type FROM narrowings")
+    assert ("target", "/obj/item/sword") in narrowed
+    assert ("target", "/mob/living/carbon") in narrowed
 
 
 def test_negated_or_disjunctive_istype_does_not_narrow(tmp_path) -> None:
@@ -160,15 +137,15 @@ def test_negated_or_disjunctive_istype_does_not_narrow(tmp_path) -> None:
         "\t\ttarget.attack_self()\n"
         "\treturn\n"
     )
-    paths = _indexed(tmp_path, {"code/neg.dm": source})
+    paths = build_index(tmp_path, {"code/neg.dm": source})
 
-    assert _rows(paths, "SELECT * FROM narrowings") == []
+    assert rows(paths, "SELECT * FROM narrowings") == []
     # Without a narrowing the call falls back to the ambiguous name pool.
-    assert _resolution(paths, "target.attack_self")[0][1] != "receiver"
+    assert resolution(paths, "target.attack_self")[0][1] != "receiver"
 
 
 def test_signal_and_callback_edges_flow_into_callees_and_impact(tmp_path) -> None:
-    paths = _indexed(tmp_path, {"code/flow.dm": SIGNALS_SOURCE})
+    paths = build_index(tmp_path, {"code/flow.dm": SIGNALS_SOURCE})
     conn = store.connect(paths.db_path)
     try:
         hits = [row for row in conn.execute(
@@ -191,7 +168,7 @@ def test_signal_and_callback_edges_flow_into_callees_and_impact(tmp_path) -> Non
 
 
 def test_resolve_all_is_idempotent_for_synthetic_edges(tmp_path) -> None:
-    paths = _indexed(tmp_path, {"code/idem.dm": SIGNALS_SOURCE})
+    paths = build_index(tmp_path, {"code/idem.dm": SIGNALS_SOURCE})
     conn = store.connect(paths.db_path)
     try:
         resolve_all(conn)
@@ -206,8 +183,7 @@ def test_resolve_all_is_idempotent_for_synthetic_edges(tmp_path) -> None:
 
     # Re-indexing the same tree must not duplicate anything either.
     run_index(paths, quiet=True)
-    rows = _rows(paths, "SELECT COUNT(*) FROM calls WHERE synthetic = 1")
-    assert rows == [(1,)]
+    assert rows(paths, "SELECT COUNT(*) FROM calls WHERE synthetic = 1") == [(1,)]
 
 
 def test_explicit_proc_path_resolves_through_ancestors(conn: sqlite3.Connection) -> None:
@@ -253,9 +229,9 @@ GLOBAL_SIGNALS = """\
 
 
 def test_global_and_transport_signals_reach_their_handlers(tmp_path) -> None:
-    paths = _indexed(tmp_path, {"code/signals.dm": GLOBAL_SIGNALS})
+    paths = build_index(tmp_path, {"code/signals.dm": GLOBAL_SIGNALS})
 
-    assert _rows(
+    assert rows(
         paths, "SELECT signal, target_raw, line FROM signals WHERE kind = 'emit' ORDER BY line"
     ) == [("COMSIG_GLOB_STORM", "SSdcs", 17), ("COMSIG_TRANSPORT_MOVED", "SStransport", 21)]
     assert _links(paths) == {
@@ -263,12 +239,12 @@ def test_global_and_transport_signals_reach_their_handlers(tmp_path) -> None:
         ("/proc/move_tram", "/obj/lamp/proc/on_moved"),
     }
     # A signal that is not a constant keeps its call site.
-    assert _resolution(paths, "SEND_GLOBAL_SIGNAL") == [(None, "macro")]
+    assert resolution(paths, "SEND_GLOBAL_SIGNAL") == [(None, "macro")]
 
 
 def _links(paths: RepoPaths) -> set[tuple]:
     return set(
-        _rows(
+        rows(
             paths,
             "SELECT s.path, c.callee_path FROM calls c JOIN symbols s ON s.id = c.caller_symbol_id "
             "WHERE c.synthetic = 1",
@@ -306,9 +282,9 @@ PARAM_SIGNALS = """\
 
 
 def test_signals_with_an_argument_link_when_the_arguments_can_match(tmp_path) -> None:
-    paths = _indexed(tmp_path, {"code/signals.dm": PARAM_SIGNALS})
+    paths = build_index(tmp_path, {"code/signals.dm": PARAM_SIGNALS})
 
-    assert set(_rows(paths, "SELECT signal, handler_path FROM signals WHERE kind = 'register'")) == {
+    assert set(rows(paths, "SELECT signal, handler_path FROM signals WHERE kind = 'register'")) == {
         ('COMSIG_EMOTED("flip")', "/mob/proc/on_flip"),
         ("COMSIG_EMOTED(EMOTE_SPIN)", "/mob/proc/on_spin"),
         ("COMSIG_DEATH", "/mob/proc/on_spin"),
@@ -366,7 +342,7 @@ TRAITS = """\
 
 
 def test_trait_changes_reach_the_handlers_of_that_trait(tmp_path) -> None:
-    paths = _indexed(tmp_path, {"code/traits.dm": TRAITS})
+    paths = build_index(tmp_path, {"code/traits.dm": TRAITS})
 
     assert _links(paths) == {
         ("/mob/proc/fall", "/mob/proc/on_floored"),
@@ -374,7 +350,285 @@ def test_trait_changes_reach_the_handlers_of_that_trait(tmp_path) -> None:
         ("/mob/proc/faint", "/mob/proc/on_floored"),
     }
     assert set(
-        _rows(paths, "SELECT signal, target_raw FROM signals WHERE kind = 'emit' AND line = 26")
+        rows(paths, "SELECT signal, target_raw FROM signals WHERE kind = 'emit' AND line = 26")
     ) == {("SIGNAL_ADDTRAIT(TRAIT_MUTE)", "other"), ("SIGNAL_ADDTRAIT(TRAIT_FLOORED)", "other")}
     # The call to the proc itself stays.
-    assert _resolution(paths, "other.add_traits") == [("/datum/proc/add_traits", "receiver")]
+    assert resolution(paths, "other.add_traits") == [("/datum/proc/add_traits", "receiver")]
+
+
+def test_multi_signal_list_and_global_proc_ref_deduplication(tmp_path: Path) -> None:
+    source = (
+        "#define COMSIG_A \"a\"\n"
+        "#define COMSIG_B \"b\"\n"
+        "#define COMSIG_C \"c\"\n"
+        "#define COMSIG_D \"d\"\n"
+        "\n"
+        "/proc/global_helper()\n"
+        "\treturn\n"
+        "\n"
+        "/proc/arg_cb()\n"
+        "\treturn\n"
+        "\n"
+        "/datum/thing/proc/on_sig()\n"
+        "\treturn\n"
+        "\n"
+        "/datum/thing/proc/setup()\n"
+        "\tRegisterSignal(src, list(COMSIG_A, COMSIG_B), PROC_REF(on_sig))\n"
+        "\tRegisterSignals(src, list(COMSIG_C, COMSIG_D), GLOBAL_PROC_REF(global_helper))\n"
+        "\taddtimer(CALLBACK(GLOBAL_PROC, GLOBAL_PROC_REF(global_helper)), 5)\n"
+        "\taddtimer(CALLBACK(src, PROC_REF(on_sig), GLOBAL_PROC_REF(arg_cb)), 5)\n"
+        "\tvar/cb = GLOBAL_PROC_REF(global_helper)\n"
+        "\tSEND_SIGNAL(src, COMSIG_B)\n"
+        "\tSEND_SIGNAL(src, COMSIG_D)\n"
+    )
+    paths = build_index(tmp_path, {"code/sigs.dm": source})
+
+    conn = store.connect(paths.db_path)
+    try:
+        reg_signals = {
+            (r["signal"], r["handler_path"])
+            for r in conn.execute("SELECT signal, handler_path FROM signals WHERE kind = 'register'")
+        }
+        assert reg_signals == {
+            ("COMSIG_A", "/datum/thing/proc/on_sig"),
+            ("COMSIG_B", "/datum/thing/proc/on_sig"),
+            ("COMSIG_C", "/proc/global_helper"),
+            ("COMSIG_D", "/proc/global_helper"),
+        }
+        synthetic = {
+            (r["callee_raw"], r["callee_path"])
+            for r in conn.execute("SELECT callee_raw, callee_path FROM calls WHERE synthetic = 1")
+        }
+        assert ("COMSIG_B", "/datum/thing/proc/on_sig") in synthetic
+        assert ("COMSIG_D", "/proc/global_helper") in synthetic
+
+        # RegisterSignals line has only 1 'signal' edge (no duplicate 'callback' edge).
+        reg_line_calls = conn.execute(
+            "SELECT kind, callee_path FROM calls WHERE line = 17 AND synthetic = 0 AND kind != 'call'"
+        ).fetchall()
+        assert [(r["kind"], r["callee_path"]) for r in reg_line_calls] == [
+            ("signal", "/proc/global_helper")
+        ]
+
+        # CALLBACK(GLOBAL_PROC, GLOBAL_PROC_REF(global_helper)) emits 1 callback edge, not 2.
+        cb_line_calls = conn.execute(
+            "SELECT kind, callee_path FROM calls WHERE line = 18 AND kind = 'callback'"
+        ).fetchall()
+        assert [(r["kind"], r["callee_path"]) for r in cb_line_calls] == [
+            ("callback", "/proc/global_helper")
+        ]
+
+        # GLOBAL_PROC_REF as a non-handler argument and standalone var both remain indexed.
+        arg_cb_calls = conn.execute(
+            "SELECT kind, callee_path FROM calls WHERE line = 19 AND kind = 'callback' ORDER BY col"
+        ).fetchall()
+        assert [(r["kind"], r["callee_path"]) for r in arg_cb_calls] == [
+            ("callback", "/datum/thing/proc/on_sig"),
+            ("callback", "/proc/arg_cb"),
+        ]
+        standalone = conn.execute(
+            "SELECT kind, callee_path FROM calls WHERE line = 20"
+        ).fetchall()
+        assert [(r["kind"], r["callee_path"]) for r in standalone] == [
+            ("callback", "/proc/global_helper")
+        ]
+    finally:
+        conn.close()
+
+
+def test_signal_linking_clears_stale_handlers_and_uses_file_and_line(conn: sqlite3.Connection) -> None:
+    file_a = store.insert_file(conn, "code/a.dm", 80, "sha_a", 0.0)
+    file_b = store.insert_file(conn, "code/b.dm", 40, "sha_b", 0.0)
+
+    add_symbol(conn, file_a, "proc", "/obj/item/sword/proc/on_hit", parent="/obj/item/sword")
+    caller = add_symbol(conn, file_a, "proc", "/mob/proc/register", parent="/mob")
+    # Ambiguous in repo overall, but unique inside file_a unless another match enters file_a.
+    add_symbol(conn, file_a, "proc", "/datum/a/proc/file_only", parent="/datum/a")
+    add_symbol(conn, file_b, "proc", "/datum/b/proc/file_only", parent="/datum/b")
+
+    store.insert_narrowings(conn, [(file_a, "/mob/proc/register", "target", "/obj/item/sword", 5, 10)])
+    store.insert_signals(
+        conn,
+        [
+            store.SignalRow(
+                file_id=file_a,
+                kind="register",
+                signal="COMSIG_NARROW",
+                target_raw="target",
+                handler_raw="target.on_hit",
+                handler_path=None,
+                caller_symbol_id=caller,
+                line=7,
+                col=2,
+            ),
+            store.SignalRow(
+                file_id=file_a,
+                kind="register",
+                signal="COMSIG_LOCAL",
+                target_raw="src",
+                handler_raw="file_only",
+                handler_path=None,
+                caller_symbol_id=caller,
+                line=12,
+                col=2,
+            ),
+            store.SignalRow(
+                file_id=file_a,
+                kind="register",
+                signal="COMSIG_STALE",
+                target_raw="src",
+                handler_raw="missing_handler",
+                handler_path="/proc/deleted_handler",
+                caller_symbol_id=caller,
+                line=15,
+                col=2,
+            ),
+        ],
+    )
+    conn.commit()
+
+    resolve_all(conn)
+    handlers = {
+        row["signal"]: row["handler_path"]
+        for row in conn.execute("SELECT signal, handler_path FROM signals WHERE kind = 'register'")
+    }
+    assert handlers["COMSIG_NARROW"] == "/obj/item/sword/proc/on_hit"
+    assert handlers["COMSIG_LOCAL"] == "/datum/a/proc/file_only"
+    assert handlers["COMSIG_STALE"] is None
+
+    # Adding a second file_only proc inside file_a makes file_only ambiguous;
+    # re-running resolve_all must clear the stale handler_path.
+    add_symbol(conn, file_a, "proc", "/datum/c/proc/file_only", parent="/datum/c")
+    conn.commit()
+    resolve_all(conn)
+    rows_after = {
+        row["signal"]: row["handler_path"]
+        for row in conn.execute("SELECT signal, handler_path FROM signals WHERE kind = 'register'")
+    }
+    assert rows_after["COMSIG_LOCAL"] is None
+
+
+def test_callback_handler_composes_with_the_receiver(tmp_path: Path) -> None:
+    source = (
+        "/obj/machinery/proc/handler()\n"
+        "\treturn\n"
+        "\n"
+        "/turf/proc/handler()\n"
+        "\treturn\n"
+        "\n"
+        "/mob/living/proc/schedule()\n"
+        "\tvar/obj/machinery/machine\n"
+        "\taddtimer(CALLBACK(machine, PROC_REF(handler)), 5)\n"
+        "\taddtimer(CALLBACK(machine, .handler), 5)\n"
+        "\taddtimer(CALLBACK(machine, \"handler\"), 5)\n"
+        "\treturn\n"
+    )
+    paths = build_index(tmp_path, {"code/cb.dm": source})
+
+    # Every form composes to `machine.handler`, which resolves through the
+    # var's declared type — a bare `handler` would be ambiguous (two procs).
+    edges = resolution(paths, "machine.handler")
+    assert len(edges) == 3
+    assert all(path == "/obj/machinery/proc/handler" for path, _ in edges)
+    # No bare-name edge is created for the handler.
+    assert rows(paths, "SELECT * FROM calls WHERE callee_raw = 'handler'") == []
+
+
+def test_ambiguous_signal_handler_is_not_linked(tmp_path: Path) -> None:
+    source = (
+        "#define COMSIG_AMBIG \"comsig_ambig\"\n"
+        "#define COMSIG_SURE \"comsig_sure\"\n"
+        "\n"
+        "/obj/machinery/proc/handler()\n"
+        "\treturn\n"
+        "\n"
+        "/turf/proc/handler()\n"
+        "\treturn\n"
+        "\n"
+        "/proc/sure_handler()\n"
+        "\treturn\n"
+        "\n"
+        "/datum/proc/register()\n"
+        "\tRegisterSignal(src, COMSIG_AMBIG, PROC_REF(handler))\n"
+        "\tRegisterSignal(src, COMSIG_SURE, PROC_REF(sure_handler))\n"
+        "\tSEND_SIGNAL(src, COMSIG_AMBIG)\n"
+        "\tSEND_SIGNAL(src, COMSIG_SURE)\n"
+        "\treturn\n"
+    )
+    paths = build_index(tmp_path, {"code/amb.dm": source})
+
+    # The ambiguous handler is recorded but not resolved to a path...
+    registered = rows(
+        paths, "SELECT signal, handler_path FROM signals WHERE kind = 'register'"
+    )
+    by_signal = dict(registered)
+    assert by_signal["COMSIG_AMBIG"] is None
+    assert by_signal["COMSIG_SURE"] == "/proc/sure_handler"
+
+    # ...so its emission gets no synthetic edge, while the confident one does.
+    synthetic = rows(
+        paths,
+        "SELECT callee_raw, callee_path, synthetic FROM calls WHERE synthetic = 1",
+    )
+    assert ("COMSIG_AMBIG", None, 1) not in synthetic
+    assert ("COMSIG_SURE", "/proc/sure_handler", 1) in synthetic
+
+
+def test_member_form_register_and_string_signal_alias(tmp_path: Path) -> None:
+    source = (
+        "#define COMSIG_HIT \"comsig_hit\"\n"
+        "\n"
+        "/datum/proc/on_hit()\n"
+        "\treturn\n"
+        "\n"
+        "/datum/proc/register()\n"
+        "\tsrc.RegisterSignal(COMSIG_HIT, PROC_REF(on_hit))\n"
+        "\tSEND_SIGNAL(src, \"comsig_hit\")\n"
+        "\treturn\n"
+    )
+    paths = build_index(tmp_path, {"code/member.dm": source})
+
+    # The member-form macro is consumed, not stored as a plain call.
+    raws = {row[0] for row in rows(paths, "SELECT callee_raw FROM calls")}
+    assert not any("registersignal" in raw.lower() for raw in raws)
+
+    # The registration edge to the handler exists.
+    assert ("/datum/proc/on_hit", "signal") in resolution(paths, "on_hit")
+
+    # The emission written as the string value reaches the macro-named
+    # registration through the #define alias.
+    synthetic = rows(
+        paths,
+        "SELECT callee_raw, callee_path FROM calls WHERE synthetic = 1",
+    )
+    assert ("comsig_hit", "/datum/proc/on_hit") in synthetic
+
+
+def test_resolve_all_keeps_handler_links_on_rerun(tmp_path: Path) -> None:
+    """Resolving twice changes nothing: handlers found with certainty stay."""
+    source = (
+        "#define COMSIG_X \"comsig_x\"\n"
+        "\n"
+        "/datum/proc/handler()\n"
+        "\treturn\n"
+        "\n"
+        "/datum/proc/register()\n"
+        "\tRegisterSignal(src, COMSIG_X, PROC_REF(handler))\n"
+        "\tSEND_SIGNAL(src, COMSIG_X)\n"
+        "\treturn\n"
+    )
+    paths = build_index(tmp_path, {"code/idem.dm": source})
+    conn = store.connect(paths.db_path)
+    try:
+        resolve_all(conn)
+        resolve_all(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    assert rows(
+        paths, "SELECT COUNT(*) FROM calls WHERE synthetic = 1"
+    ) == [(1,)]
+    assert rows(
+        paths,
+        "SELECT handler_path FROM signals WHERE kind = 'register'",
+    ) == [("/datum/proc/handler",)]

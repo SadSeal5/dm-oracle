@@ -5,7 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from test_ci_params import _calls, _misfits, _report
+
+from helpers import ci_report, misfits, old_calls
 
 USE = "/obj/gun/proc/pull()\n\treturn\n"
 CALLEE = "/obj/gun/proc/fire"
@@ -13,8 +14,8 @@ CALLEE = "/obj/gun/proc/fire"
 
 def _problems(tmp_path: Path, procs: str, call: str, **files: str) -> list[tuple[str, ...]]:
     others = {f"{name}.dm": text for name, text in files.items()}
-    report = _report(tmp_path, {"gun.dm": procs, "use.dm": USE, **others}, {"use.dm": USE.replace("return", call)})
-    return [problems for _callee, _caller, _line, problems in _misfits(report)]
+    report = ci_report(tmp_path, {"gun.dm": procs, "use.dm": USE, **others}, {"use.dm": USE.replace("return", call)})
+    return [problems for _callee, _caller, _line, problems in misfits(report)]
 
 
 @pytest.mark.parametrize(
@@ -97,8 +98,8 @@ def test_a_parameter_that_is_handed_on(tmp_path: Path):
 def test_a_named_argument_to_the_parent_hands_on_nothing_else(tmp_path: Path):
     procs = "/obj/proc/fall(mob/faller, flags)\n\tfaller.land()\n"
     old = "/obj/cliff/fall(mob/faller, flags)\n\treturn ..()\n"
-    report = _report(tmp_path, {"obj.dm": procs, "cliff.dm": old}, {"cliff.dm": old.replace("..()", "..(flags = 1)")})
-    assert [problems for *_, problems in _misfits(report)] == [("leaves out faller, needed at obj.dm:2",)]
+    report = ci_report(tmp_path, {"obj.dm": procs, "cliff.dm": old}, {"cliff.dm": old.replace("..()", "..(flags = 1)")})
+    assert [problems for *_, problems in misfits(report)] == [("leaves out faller, needed at obj.dm:2",)]
 
 
 def test_a_type_that_calls_for_its_subtypes(tmp_path: Path):
@@ -111,17 +112,17 @@ def test_a_new_needed_parameter_and_an_old_call(tmp_path: Path):
     old = "/obj/gun/proc/fire(target)\n\treturn\n"
     use = "/obj/gun/proc/pull()\n\tfire(1)\n\tfire(1, src)\n"
     new = "/obj/gun/proc/fire(target, mob/user)\n\tuser.drop()\n"
-    report = _report(tmp_path, {"gun.dm": old, "use.dm": use}, {"gun.dm": new})
-    assert _calls(report) == [("/obj/gun/proc/pull", 2, ("leaves out user, needed at gun.dm:2",))]
-    assert _misfits(report) == []
+    report = ci_report(tmp_path, {"gun.dm": old, "use.dm": use}, {"gun.dm": new})
+    assert old_calls(report) == [("/obj/gun/proc/pull", 2, ("leaves out user, needed at gun.dm:2",))]
+    assert misfits(report) == []
 
 
 def test_an_old_need_is_not_the_diffs_fault(tmp_path: Path):
     old = "/obj/gun/proc/fire(target, mob/user)\n\tuser.drop()\n"
     use = "/obj/gun/proc/pull()\n\tfire(1)\n"
     new = "/obj/gun/proc/fire(target, mob/user, silent)\n\tuser.drop()\n"
-    report = _report(tmp_path, {"gun.dm": old, "use.dm": use}, {"gun.dm": new})
-    assert _calls(report) == [] and _misfits(report) == []
+    report = ci_report(tmp_path, {"gun.dm": old, "use.dm": use}, {"gun.dm": new})
+    assert old_calls(report) == [] and misfits(report) == []
 
 
 @pytest.mark.parametrize(

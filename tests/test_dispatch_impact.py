@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from helpers import build_index
 from oracle import query, store
 from oracle.config import RepoPaths
-from oracle.indexer import run_index
 
 SOURCE = (
     "/obj/item/proc/attack_self()\n"
@@ -24,10 +24,7 @@ SOURCE = (
 
 
 def _index(tmp_path: Path) -> RepoPaths:
-    (tmp_path / "a.dm").write_text(SOURCE, encoding="utf-8")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
-    return paths
+    return build_index(tmp_path, {"a.dm": SOURCE})
 
 
 def _names(node: query.ImpactNode | None) -> set[str]:
@@ -81,7 +78,6 @@ def test_dispatch_can_be_turned_off(tmp_path: Path) -> None:
         assert all(e.caller_path != "/mob/proc/use" for e in edges)
     finally:
         conn.close()
-
 
 
 def test_ci_expansion_follows_dispatch(tmp_path: Path) -> None:

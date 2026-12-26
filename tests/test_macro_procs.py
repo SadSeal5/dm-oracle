@@ -8,6 +8,7 @@ declares, so its calls have a caller and the verb itself is a symbol.
 
 from __future__ import annotations
 
+from helpers import build_index
 from oracle import ci, query, store
 from oracle.config import RepoPaths
 from oracle.indexer import run_index
@@ -104,18 +105,8 @@ UNKNOWN_MACRO(thing)
 """
 
 
-def _indexed(tmp_path, files: dict[str, str]) -> RepoPaths:
-    for name, text in files.items():
-        path = tmp_path / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
-    return paths
-
-
 def _fixture(tmp_path) -> RepoPaths:
-    return _indexed(tmp_path, {"code/__DEFINES/verbs.dm": DEFINES, "code/game.dm": CODE})
+    return build_index(tmp_path, {"code/__DEFINES/verbs.dm": DEFINES, "code/game.dm": CODE})
 
 
 def _calls(conn, caller: str) -> list[tuple[str, str | None, str]]:
@@ -330,7 +321,7 @@ def test_hand_written_procs_rank_before_macro_declared_ones(tmp_path) -> None:
         "GAME_VERB(/mob/dead/observer, do_not_resuscitate, \"Do Not Resuscitate\", \"Ghost\")\n"
         "\treturn\n"
     )
-    paths = _indexed(tmp_path, {"code/__DEFINES/verbs.dm": DEFINES, "code/game.dm": code})
+    paths = build_index(tmp_path, {"code/__DEFINES/verbs.dm": DEFINES, "code/game.dm": code})
     conn = store.connect(paths.db_path)
     try:
         ranked = [hit.path for hit in query.hybrid_search(conn, "resuscitate and revive a dead mob", 5)]
@@ -360,7 +351,7 @@ GAME_VERB_NATIVE(/client, uiclose, "uiclose", window_id as text)
 \tC.uiclose("a")
 \tuiclose("a")
 """
-    paths = _indexed(tmp_path, {"code/__DEFINES/verbs.dm": DEFINES, "code/game.dm": code})
+    paths = build_index(tmp_path, {"code/__DEFINES/verbs.dm": DEFINES, "code/game.dm": code})
     conn = store.connect(paths.db_path)
     try:
         verb = "/client/verb/uiclose"

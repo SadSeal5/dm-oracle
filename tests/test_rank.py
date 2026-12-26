@@ -5,10 +5,11 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from helpers import build_index
 from oracle import query, rank, store
 from oracle.cli import app
 from oracle.config import RepoPaths
-from oracle.indexer import ensure_fresh, run_index
+from oracle.indexer import ensure_fresh
 
 JAUNTER = """\
 /obj/machinery/power/bluespace_tap
@@ -44,11 +45,7 @@ OVERRIDES = """\
 
 
 def _index(root: Path, **files: str) -> RepoPaths:
-    for name, text in files.items():
-        (root / f"{name}.dm").write_text(text, encoding="utf-8")
-    paths = RepoPaths.discover(root)
-    run_index(paths, quiet=True)
-    return paths
+    return build_index(root, {f"{name}.dm": text for name, text in files.items()})
 
 
 def _search(paths: RepoPaths, text: str, limit: int = 5) -> list[str]:

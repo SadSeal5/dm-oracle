@@ -7,16 +7,15 @@ that affects nothing.
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+from helpers import build_index, commit, git
 from oracle import ci, store
 from oracle.cli import app
 from oracle.config import RepoPaths
-from oracle.indexer import run_index
 
 SOURCE = """\
 #define MAX_HEAT 500
@@ -43,21 +42,9 @@ GLOBAL_LIST_INIT(phobias, list(
 def _repo(tmp_path: Path, old: str, new: str = SOURCE) -> RepoPaths:
     """A git repo whose HEAD holds *old* and whose indexed working tree holds *new*."""
 
-    def git(*args: str) -> None:
-        subprocess.run(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
-            cwd=tmp_path, check=True, capture_output=True,
-        )
-
-    file = tmp_path / "a.dm"
-    git("init", "-q")
-    file.write_text(old)
-    git("add", "a.dm")
-    git("commit", "-qm", "old")
-    file.write_text(new)
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
-    return paths
+    git(tmp_path, "init", "-q")
+    commit(tmp_path, {"a.dm": old})
+    return build_index(tmp_path, {"a.dm": new})
 
 
 def _unmapped(paths: RepoPaths, base_rev: str | None = None) -> list[tuple[int, int, str, bool]]:

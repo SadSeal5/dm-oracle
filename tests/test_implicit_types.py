@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers import build_index
 from oracle import query, store
 from oracle.config import RepoPaths
 from oracle.indexer import ensure_fresh, run_index
@@ -34,11 +35,7 @@ PEN = """\
 
 def _index(root: Path, files: dict[str, str]) -> RepoPaths:
     root.mkdir(parents=True, exist_ok=True)
-    for name, text in files.items():
-        (root / name).write_text(text)
-    paths = RepoPaths.discover(root)
-    run_index(paths, quiet=True, force=True)
-    return paths
+    return build_index(root, files, force=True)
 
 
 def _types(paths: RepoPaths) -> dict[str, tuple[str, int, str]]:

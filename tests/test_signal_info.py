@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from helpers import build_index
 from oracle import signal_info, store
 from oracle.cli import app
 from oracle.config import RepoPaths
@@ -71,8 +72,7 @@ CODE = """\
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     (tmp_path / "defines.dm").write_text(DEFINES)
-    (tmp_path / "code.dm").write_text(CODE)
-    run_index(RepoPaths.discover(tmp_path), quiet=True)
+    build_index(tmp_path, {"code.dm": CODE})
     return tmp_path
 
 

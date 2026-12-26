@@ -5,9 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from test_ci_params import _report
 from typer.testing import CliRunner
 
+from helpers import ci_report
 from oracle.cli import app
 from oracle.findings import REPLACED
 
@@ -15,7 +15,7 @@ WALK = "/obj/walk/proc/go()\n\tslow()\n"
 
 
 def _replaced(tmp_path: Path, old: str, new: str) -> list[tuple[str, int, str]]:
-    report = _report(tmp_path, {"walk.dm": old}, {"walk.dm": new})
+    report = ci_report(tmp_path, {"walk.dm": old}, {"walk.dm": new})
     return [(item.subject, item.line, item.problem) for item in report.findings if item.kind == REPLACED]
 
 
@@ -59,7 +59,7 @@ def test_a_first_definition_that_does_nothing(tmp_path: Path, body: str):
 )
 def test_an_empty_header_hides_the_parent(tmp_path: Path, first: str, hides: bool):
     """`..()` reaches the empty definition and gets null, so the parent never runs."""
-    report = _report(tmp_path, {"walk.dm": ""}, {"walk.dm": f"{WALK}\n{first}\n/obj/walk/fast/go()\n\treturn ..()\n"})
+    report = ci_report(tmp_path, {"walk.dm": ""}, {"walk.dm": f"{WALK}\n{first}\n/obj/walk/fast/go()\n\treturn ..()\n"})
     found = [(item.line, item.problem.partition(",")[0]) for item in report.findings if item.kind == REPLACED]
     assert found == ([(4, "empty")] if hides else [])
 

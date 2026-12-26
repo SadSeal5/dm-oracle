@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
 import pytest
 
+from helpers import commit, git
 from oracle import findings, pr_watch
 from oracle.pr_watch import Finding, PullRequest, Result
 
@@ -16,35 +16,22 @@ OLD = "/obj/proc/heat(amount)\n\treturn amount\n\n/obj/proc/cook()\n\theat(5)\n"
 TWICE = "/obj/pan/cook()\n\tburn()\n\n/obj/pan/cook()\n\theat(9)\n"
 
 
-def _git(root: Path, *args: str) -> str:
-    identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
-    return subprocess.run(["git", "-C", str(root), *identity, *args], check=True, capture_output=True, text=True).stdout
-
-
-def _commit(root: Path, files: dict[str, str]) -> str:
-    for name, text in files.items():
-        (root / name).write_text(text)
-    _git(root, "add", "-A")
-    _git(root, "commit", "-qm", "x")
-    return _git(root, "rev-parse", "HEAD").strip()
-
-
 class GitHub:
     """The few API calls the watcher makes, with one game repository on disk."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
         root.mkdir()
-        _git(root, "init", "-q")
-        _git(root, "config", "uploadpack.allowFilter", "true")
-        _git(root, "config", "uploadpack.allowAnySHA1InWant", "true")
-        self.base = _commit(root, {"a.dm": OLD, "icon.dmi": "not needed"})
+        git(root, "init", "-q")
+        git(root, "config", "uploadpack.allowFilter", "true")
+        git(root, "config", "uploadpack.allowAnySHA1InWant", "true")
+        self.base = commit(root, {"a.dm": OLD, "icon.dmi": "not needed"})
         self.pulls: dict[int, str] = {}
         self.issues: list[dict] = []
         self.comments: list[str] = []
 
     def push(self, number: int, files: dict[str, str]) -> None:
-        self.pulls[number] = _commit(self.root, files)
+        self.pulls[number] = commit(self.root, files)
 
     def __call__(self, path: str, method: str = "GET", **body):
         if path.startswith(f"repos/{GAME}/compare/"):

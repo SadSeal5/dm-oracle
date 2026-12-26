@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from test_ci_params import _misfits, _report
 
+from helpers import ci_report, misfits
 from oracle import findings
 from oracle.ci import CIReport
 
@@ -35,7 +35,7 @@ def _check(tmp_path: Path, line: str) -> CIReport:
         f"{SETUP}\n/obj/proc/go(mob/living/user, atom/target, obj/item/tool/held, word, roll, power, density)\n"
         "\tvar/mob/living/patient\n\treturn\n"
     )
-    return _report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("\treturn\n", f"\t{line}\n")})
+    return ci_report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("\treturn\n", f"\t{line}\n")})
 
 
 @pytest.mark.parametrize(
@@ -72,7 +72,7 @@ def _check(tmp_path: Path, line: str) -> CIReport:
 )
 def test_an_argument_at_the_place_of_another(tmp_path: Path, line: str, problems: list[str]):
     report = _check(tmp_path, line)
-    assert [problem for *_, found in _misfits(report) for problem in found] == problems
+    assert [problem for *_, found in misfits(report) for problem in found] == problems
     assert [item.kind for item in report.findings] == [findings.MISORDERED] * bool(problems)
 
 
@@ -91,8 +91,8 @@ def test_what_many_files_pass_is_meant(tmp_path: Path, others: list[str], proble
     }
     old = f"{SETUP}\n/obj/proc/go(target)\n\treturn\n"
     new = old.replace("\treturn\n", "\thit(target, 0)\n")
-    report = _report(tmp_path, {"a.dm": old, **files}, {"a.dm": new, **files})
-    assert sum(len(found) for *_, found in _misfits(report)) == problems
+    report = ci_report(tmp_path, {"a.dm": old, **files}, {"a.dm": new, **files})
+    assert sum(len(found) for *_, found in misfits(report)) == problems
 
 
 def test_a_type_test_around_the_call_counts(tmp_path: Path):
@@ -121,7 +121,7 @@ def test_a_parameter_the_proc_itself_tests_for_other_types(tmp_path: Path, test:
 	return
 """
     new = old.replace("drinker)\n\treturn", "drinker)\n\tpour(drinker, 5)")
-    assert len(_misfits(_report(tmp_path, {"a.dm": old}, {"a.dm": new}))) == problems
+    assert len(misfits(ci_report(tmp_path, {"a.dm": old}, {"a.dm": new}))) == problems
 
 
 BASE = """/obj/proc/move(obj/vehicle, mob/user, direction)
@@ -133,7 +133,7 @@ BASE = """/obj/proc/move(obj/vehicle, mob/user, direction)
 
 
 def _misread(tmp_path: Path, old: str, override: str) -> list[tuple[str, int, str]]:
-    report = _report(tmp_path, {"a.dm": old}, {"a.dm": f"{old}\n{override}\n"})
+    report = ci_report(tmp_path, {"a.dm": old}, {"a.dm": f"{old}\n{override}\n"})
     assert {item.kind for item in report.findings} <= {findings.MISREAD}
     return [(item.subject, item.line, item.problem) for item in report.findings]
 
@@ -281,8 +281,8 @@ def test_a_caller_the_type_replaces(tmp_path: Path, parent_call: str, found: int
 )
 def test_a_value_the_callee_does_not_read(tmp_path: Path, body: str, problems: int):
     old = f"/proc/hit(obj/first, second, third)\n\t{body}\n\n/obj/proc/go(second)\n\treturn\n"
-    report = _report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("\treturn\n", "\thit(second)\n")})
-    assert len(_misfits(report)) == problems
+    report = ci_report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("\treturn\n", "\thit(second)\n")})
+    assert len(misfits(report)) == problems
 
 
 @pytest.mark.parametrize(
@@ -318,8 +318,8 @@ def test_a_value_that_no_caller_has(tmp_path: Path, use: str, problems: int):
 	var/number = 1
 	{use}
 """
-    report = _report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("\treturn\n\n/obj/proc/pass", "\thit(second)\n\n/obj/proc/pass")})
-    assert len(_misfits(report)) == problems
+    report = ci_report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("\treturn\n\n/obj/proc/pass", "\thit(second)\n\n/obj/proc/pass")})
+    assert len(misfits(report)) == problems
 
 
 def test_a_null_in_the_place_of_a_default_counts(tmp_path: Path):
@@ -332,5 +332,5 @@ def test_a_null_in_the_place_of_a_default_counts(tmp_path: Path):
 /obj/proc/use()
 	go()
 """
-    report = _report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("\treturn\n", "\thit(second)\n")})
-    assert len(_misfits(report)) == 1
+    report = ci_report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("\treturn\n", "\thit(second)\n")})
+    assert len(misfits(report)) == 1
