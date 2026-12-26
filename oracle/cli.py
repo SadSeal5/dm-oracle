@@ -963,7 +963,7 @@ def check(
         server, repo, sha = (os.environ.get(f"GITHUB_{name}", "") for name in ("SERVER_URL", "REPOSITORY", "SHA"))
         for line in annotations(checked):
             print(line)
-        print(f"dm-oracle: {checked.headline}. The summary of this run has the whole list.")
+        print(" ".join([f"dm-oracle: {checked.headline}. The summary of this run has the whole list.", *checked.notes]))
         target = os.environ.get("GITHUB_STEP_SUMMARY")
         if target:
             with open(target, "a", encoding="utf-8") as file:

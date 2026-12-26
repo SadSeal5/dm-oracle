@@ -101,6 +101,41 @@ def test_an_old_call_left_behind_is_named_once(game: Path, mode: str):
     assert found["old"] == found["harmless"] == []
 
 
+def test_old_mistakes_in_a_changed_file_are_not_the_change(game: Path):
+    """One of each kind, and a new proc between them."""
+    old = f"""/obj/proc/slot(rod, user)
+
+/obj/proc/pay(mob/winner, amount)
+	winner << amount
+
+/obj/proc/use(rod, user, amount)
+	slot(rod, user)
+	slot(rod, user, 1)
+	pay(amount)
+	addtimer(CALLBACK(src, PROC_REF(warm), 5 SECONDS))
+
+/obj/lure/slot(user, rod)
+	rod << user
+
+/obj/lure/warm()
+	use(src, usr, 5)
+
+/obj/lure/warm()
+	return max(1 - 5)
+{STOVE}"""
+    _commit(game, {"stove.dm": "/obj/tin\n", "all.dm": old})
+    before = _check(game, "--mode", "all")
+    kinds = {row["kind"] for row in before["old"] + before["old_harmless"]}
+    assert kinds == {
+        findings.MISSING, findings.MISPLACED, findings.MISORDERED, findings.REPLACED,
+        findings.MISREAD, findings.SLIP, findings.EXTRA,
+    }  # fmt: skip
+    (game / "all.dm").write_text(old.replace("/obj/lure/warm()", "/obj/tin/warm()\n\n/obj/lure/warm()", 1))
+    after = _check(game, "--mode", "all")
+    assert after["changed_files"] == 1 and after["change"] == after["harmless"] == []
+    assert len(after["old"]) == len(before["old"])
+
+
 def test_a_call_that_reaches_the_parent_of_a_removed_override_works(game: Path):
     _commit(game, {"pan.dm": "/obj/pan/warm()\n\t..()\n\n/obj/pan/cook()\n\twarm()\n"})
     (game / "pan.dm").write_text("/obj/pan/cook()\n\twarm()\n")

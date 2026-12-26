@@ -66,7 +66,9 @@ class Order:
             code = self.checker._code_of(file) if ranges else None
             if code is None:
                 continue
-            for row, _name, passed, line, _last in self.checker.sites(file, code):
+            for row, _name, passed, line, last in self.checker.sites(file, code):
+                if not self.checker._is_touched(file, line, last):
+                    continue
                 callee = row["callee_path"]
                 if row["kind"] == "new":
                     callee = _constructor(self.conn, callee) or callee
