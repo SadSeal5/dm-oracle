@@ -1051,6 +1051,32 @@ lines to reconstruct the old side. `--base-rev` removes the second limitation
 by reading the old file from git, at the cost of one `git show` per changed
 file.
 
+### One check for any project: `check.py`
+
+`oracle check` and the GitHub Action (`action.yml`) run the checks above without the walk
+that finds what a diff affects: `find_mistakes` in `ci.py`. On a merge of 1,192 files that
+takes 112 seconds instead of 338.
+
+**The two modes.** `interaction`, the default, keeps a finding when old code has a part in
+it. What a changed or removed proc left behind always counts. For a wrong call, an override
+or a proc defined twice the other side decides: the callee, the parent or the path itself.
+It is old when a file outside the diff defines it, or when the old text of a changed file did
+(`_Before`), so a proc that only moved is not new. A misplaced parenthesis and a slip have no
+other side. What is left out is counted in the report, so a short list does not look like a
+clean one. `all` adds the findings of `audit`, without those the change already has in other words.
+
+**Often harmless.** As in `audit --likely`, arguments too many and code that never runs are
+listed apart. New code counts even when nothing calls it yet, since it was written to be called.
+
+**A removed override.** Its calls reach the parent proc now, and that works. They are in the
+impact report but not a finding. In the merge above they were 5 of 14.
+
+**On GitHub.** The action checks out the merge of the pull request with the target branch and
+compares it with its first parent, so a call that fits the code the branch was made from, but not
+what the target has now, is found too. It downloads only `.dm` and `.dme` files. The findings are
+workflow commands and a run summary, since both work with the read-only token that a
+pull request from a fork gets; a comment would need `pull_request_target`.
+
 ### One signal: `signal_info.py`
 
 `oracle signal` reads the `signals` and `defines` tables for one name, and the
