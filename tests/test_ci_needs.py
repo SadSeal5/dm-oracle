@@ -38,6 +38,10 @@ def _problems(tmp_path: Path, procs: str, call: str, **files: str) -> list[tuple
         ("if(ismob(user))\n\t\tuser.drop()", False),
         ("if(!ismob(user))\n\t\treturn\n\tuser.drop()", False),
         ("if(ismob(user))\n\t\treturn\n\tuser.drop()", True),
+        # Another var remembers the answer.
+        ("var/has_user = FALSE\n\tif(istype(user))\n\t\thas_user = TRUE\n\tif(has_user)\n\t\tuser.drop()", False),
+        ("var/has_user = ismob(user)\n\tif(has_user && broken)\n\t\tuser.drop()", False),
+        ("var/ready = TRUE\n\tif(ready)\n\t\tuser.drop()", True),
         # The caller chose a target for which no user is needed.
         ("if(target == 1)\n\t\tuser.drop()", False),
         ("if(target)\n\t\treturn\n\telse\n\t\tuser.drop()", False),

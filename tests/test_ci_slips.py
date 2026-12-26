@@ -29,7 +29,14 @@ def _slips(tmp_path: Path, body: str) -> list[tuple[int, str]]:
     ("body", "found"),
     [
         ("word = word", [(1, "assigns word to itself")]),
+        ("dir = dir", [(1, "assigns dir to itself")]),
+        # No var of the object has that name, so nothing else was meant.
+        ("number = number", []),
+        ("var/local = 1\n\tlocal = local", []),
         ("other.link = other.link // same", [(1, "assigns other.link to itself")]),
+        # Puts the object in its place again.
+        ("loc = loc", []),
+        ("other.loc = other.loc", []),
         ("src.word = word", []),
         ("word = other.word", []),
         ("word += word", []),
@@ -64,9 +71,12 @@ def test_the_smallest_of_one_number(tmp_path: Path, line: str, problem: str | No
 @pytest.mark.parametrize(
     ("body", "found"),
     [
-        ("switch(word)\n\tif(1)\n\t\tgo()\n\tif(2, 1)\n\t\tgo()", [(4, "the case 1 never gets here, line 2 takes it")]),
-        ("switch(word)\n\tif(1 to 5)\n\t\tgo()\n\n\tif(1 to 5)\n\t\tgo()", [(5, "the case 1 to 5 never gets here, line 2 takes it")]),
-        ('switch(word)\n\tif("a, b")\n\t\tgo()\n\tif("a, b")\n\t\tgo()', [(4, 'the case "a, b" never gets here, line 2 takes it')]),
+        ("switch(word)\n\tif(1, 3)\n\t\tgo()\n\tif(2, 1)\n\t\tgo(1)", [(4, "the case 1 never gets here, line 2 takes it")]),
+        ("switch(word)\n\tif(1 to 5)\n\t\tgo()\n\n\tif(1 to 5)\n\t\tgo(1)", [(5, "the case 1 to 5 never gets here, line 2 takes it")]),
+        ('switch(word)\n\tif("a, b")\n\t\tgo()\n\tif("a, b") go(1)', [(4, 'the case "a, b" never gets here, line 2 takes it')]),
+        # The same code twice, and one value on its own before the group it is also in.
+        ("switch(word)\n\tif(1)\n\t\tgo()\n\tif(1)\n\t\tgo()\n\telse\n\t\treturn", []),
+        ("switch(word)\n\tif(1)\n\t\tgo()\n\tif(2, 1)\n\t\tgo(1)", []),
         ('switch(word)\n\tif("a")\n\t\tgo()\n\tif("b")\n\t\tgo()\n\telse\n\t\tgo()', []),
         ("switch(word)\n\tif(1)\n\t\tif(2)\n\t\t\tgo()\n\tif(2)\n\t\tif(2)\n\t\t\tgo()", []),
         ("switch(word)\n\tif(1)\n\t\tgo()\nswitch(word)\n\tif(1)\n\t\tgo()", []),
@@ -82,7 +92,11 @@ def test_a_case_written_twice(tmp_path: Path, body: str, found: list):
     ("body", "found"),
     [
         ('return list("a" = 1, "b" = 2, "a" = 3)', [(1, 'the list has the key "a" twice, only the last value is kept')]),
-        ("return list(\n\t/obj/a = 1,\n\t/obj/b = 2,\n\t/obj/a = 1,\n)", [(4, "the list has the key /obj/a twice, only the last value is kept")]),
+        ("return list(\n\t/obj/a = 1,\n\t/obj/b = 2,\n\t/obj/a = 3,\n)", [(4, "the list has the key /obj/a twice, only the last value is kept")]),
+        # One amount after the other was to be added up. The same value elsewhere changes nothing.
+        ("return list(\n\t/obj/a = 1,\n\t/obj/a = 1,\n)", [(3, "the list has the key /obj/a twice, only the last value is kept")]),
+        ("return list(\n\t/obj/a = 1,\n\t/obj/b = 2,\n\t/obj/a = 1,\n)", []),
+        ("return list(\n\t/obj/a = KEPT,\n\t/obj/a = KEPT,\n)", []),
         ('return list("a[word]" = 1, "b[word]" = 2)', []),
         # Values, and keys of two lists.
         ("return list(/obj/a, /obj/a)", []),
@@ -113,6 +127,7 @@ def test_a_key_written_twice(tmp_path: Path, body: str, found: list):
         ("if(!link)\n\treturn\nlink.go()", None),
         ("if(!link)\n\tgo(link)\n\tlink.go()", None),
         ("if(!link)\n\tlink?.go()", None),
+        ('if(!link)\n\tCRASH("no link for [link.word]")', None),
         # `go()` can fill a var of the object.
         ("if(!link)\n\tgo()\n\tlink.go()", None),
         ("if(!link)\n\tif(go())\n\t\tlink.go()", None),
@@ -124,16 +139,26 @@ def test_a_read_of_what_was_just_found_null(tmp_path: Path, body: str, line: int
     assert all("which is null there" in item[1] for item in found)
 
 
+def test_a_static_var_needs_no_object(tmp_path: Path):
+    body = "\tif(!lamp)\n\t\treturn lamp.{}\n"
+    old = "/obj/lamp/var/static/list/all = list()\n/obj/lamp/var/power\n/obj/proc/go(obj/lamp/lamp)\n\treturn\n"
+    for number, (member, count) in enumerate({"all": 0, "power": 1}.items()):
+        folder = tmp_path / str(number)
+        folder.mkdir()
+        report = _report(folder, {"a.dm": old}, {"a.dm": old.replace("\treturn\n", body.format(member))})
+        assert len(report.slips) == count
+
+
 def test_only_touched_lines_and_the_gate(tmp_path: Path):
     old = f"{CODE}\tword = word\n\tnumber = 1\n"
     assert _report(tmp_path, {"a.dm": old}, {"a.dm": old.replace("= 1", "= 2")}).slips == []
-    (tmp_path / "a.dm").write_text(old.replace("number = 1", "number = number"))
+    (tmp_path / "a.dm").write_text(old.replace("number = 1", "link = link"))
     runner = CliRunner()
     assert runner.invoke(app, ["-r", str(tmp_path), "index"]).exit_code == 0
     args = ["-r", str(tmp_path), "ci", "--base", "HEAD"]
     assert runner.invoke(app, args).exit_code == 0
     gated = runner.invoke(app, [*args, "--fail-on-slips"])
-    assert gated.exit_code == 1 and "assigns number to itself" in gated.output
+    assert gated.exit_code == 1 and "assigns link to itself" in gated.output
 
 
 def test_strings_that_are_kept_stay_apart():

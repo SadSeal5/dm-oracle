@@ -24,11 +24,19 @@ def _replaced(tmp_path: Path, old: str, new: str) -> list[tuple[str, int, int]]:
         ("/obj/walk/go()\n\tfast()\n", True),
         ("/obj/walk/go()\n\t. = ..()\n\tfast()\n", False),
         ("/obj/run/go()\n\tfast()\n", False),
+        # The later one does all of it too.
+        ("/obj/walk/go()\n\tslow()\n", False),
+        ("/obj/walk/go()\n\tif(TRUE)\n\t\tslow()\n\tfast()\n", False),
     ],
 )
 def test_a_second_definition(tmp_path: Path, second: str, lost: bool):
     found = _replaced(tmp_path, WALK, f"{WALK}\n{second}")
     assert found == ([("/obj/walk/proc/go", 1, 4)] if lost else [])
+
+
+def test_other_strings_are_other_code(tmp_path: Path):
+    old, new = ('/obj/walk/proc/go()\n\tsay("one")\n', '/obj/walk/go()\n\tsay("two")\n')
+    assert _replaced(tmp_path, old, f"{old}\n{new}") == [("/obj/walk/proc/go", 1, 4)]
 
 
 @pytest.mark.parametrize("body", ["return", "return TRUE", "SIGNAL_HANDLER\n\treturn ..()", "// Nothing yet."])

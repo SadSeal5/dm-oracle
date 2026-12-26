@@ -35,6 +35,7 @@ _CONDITION = re.compile(r"(?:else\s+)?(?:if|while|switch)\b|else\b")
 _ASKS_NULL = r"isnull|QDELETED|QDELING|ASSERT|length|LAZYLEN"
 # These are false for null, so they only guard the code that runs when they are true.
 _ASKS_KIND = r"is\w+|IS_\w+|HAS_\w+"
+_WORD = re.compile(r"(?<![\w.])[A-Za-z_]\w*")
 _DEPENDS = re.compile(r"&&|\|\||\?")
 
 
@@ -101,9 +102,21 @@ def _runs(name: str, others: list[str], lines: list[str], index: int, column: in
     A condition on another parameter lets the caller choose, so the call can be right.
     """
     conditions = _without_differences(name, _conditions(lines, index, column))
-    return not _tested(name, conditions, holds=True) and not any(
-        re.search(rf"(?<![\w.]){re.escape(other)}\b", conditions) for other in others
+    return (
+        not _tested(name, conditions, holds=True)
+        and not any(re.search(rf"(?<![\w.]){re.escape(other)}\b", conditions) for other in others)
+        and not _knows(name, lines[:index], conditions)
     )
+
+
+def _knows(name: str, before: list[str], conditions: str) -> bool:
+    """Whether the *conditions* look at a var that got its value from a test of *name*, such as `has_target`."""
+    for var in set(_WORD.findall(conditions)):
+        given = re.compile(rf"(?<![\w.]){var}\s*=(?!=)")
+        for index, line in enumerate(before):
+            if given.search(line) and _tested(name, f"{line}\n{_conditions(before, index, 0)}", holds=True):
+                return True
+    return False
 
 
 def _first_read(name: str, others: list[str], lines: list[str]) -> int | None:
