@@ -54,6 +54,16 @@ def test_the_text_output(repo: Path):
     assert "lid.dm:2  /obj/proc/heat" in output and "4 finding(s)" in output
 
 
+def test_many_times_the_same_is_one_finding(tmp_path: Path):
+    calls = "".join(f"/obj/lid/proc/use{number}()\n\theat()\n\n" for number in range(findings.REPEATED))
+    code = f"/obj/proc/heat(obj/source)\n\tsource.warm()\n\n/obj/proc/cool(obj/source)\n\tsource.warm()\n\n{calls}"
+    _report(tmp_path, {"lid.dm": f"{code}/obj/lid/proc/rest()\n\tcool()\n"}, {})
+    result = CliRunner().invoke(app, ["-r", str(tmp_path), "audit", "--json"])
+    assert [(item["line"], len(item["also_at"])) for item in json.loads(result.output)] == [(8, 9), (38, 0)]
+    text = CliRunner().invoke(app, ["-r", str(tmp_path), "audit"]).output
+    assert "the same at 9 more places: lid.dm:11, " in text and "2 finding(s)" in text
+
+
 @pytest.mark.parametrize(
     ("registered", "extra"),
     [

@@ -912,7 +912,8 @@ runtime error where it reads a member of it. A parameter counts as needed when
 the callee does that before any test of the parameter, or hands it to a proc,
 to `..()` or to a macro such as `SEND_SIGNAL(user, ...)` that does. It does not
 count when it has a default, or when the read sits under a condition on another
-parameter: there the caller has chosen the branch. Calls whose target the index
+parameter: there the caller has chosen the branch. A condition on a var that got its
+value from a test of the parameter, such as `has_target`, is a test as well. Calls whose target the index
 only guesses are skipped, and so is a `CALLBACK` outside `addtimer`, whose
 runner can add arguments. Calls in the hunks are checked against all needed
 parameters, and the other calls against those the diff added.
@@ -945,6 +946,13 @@ names 28 calls. In 15 the game does something else than the call says. The other
 harm today, for example because two swaps cancel out, or because no caller sets the value. Before the two rules about types and free
 places it was 238 calls, most of them right.
 
+Two signs say that a call is meant that way. One is an explicit `null` at the place of
+the like-named parameter, as in `close_machine(null, user)`. The other is habit: when the calls
+in three or more files pass the same name at the same place, and more than pass it to the
+like-named parameter, it is how the proc is used. `key_name(user)` alone was 82 findings in
+Goonstation. Counting files and not calls keeps the mistake that one file repeats. A
+call is also right when an override below takes a var of that name or type there.
+
 **Overrides in another order.** A call through the parent type passes the parent's
 parameters. An override is reported when its body reads a parameter that the parent has
 at another position, and some call or signal really passes a value there. A parameter
@@ -953,10 +961,20 @@ that only a bare `..()` hands on does no harm. Of 70 overrides with a different 
 nothing passes or uses today, so they wait for the next change to become a bug. `New` and `Initialize` are skipped,
 since they are called for the type itself.
 
+Most differences are deliberate: a type that has its own order, and is called with it. So an
+override is left out when calls elsewhere reach it directly and none of them uses the
+parent's order (its own recursion does not count), when an override between the two already
+has the same order, and when the types show that a parameter was only renamed. A call through the parent does
+not count when it gives a name or a type that only the override has there, or when it stands
+in a proc that the type replaces without `..()`.
+
 **Lines that cannot work.** `slips.py` has five patterns that need no guess about the
-intent. The lines are what the check says they are in all 50 places it finds. In 16 it
-does not matter, for example a key that is twice in a list with the same value. BYOND
-516 confirms the rest: the first of two equal cases wins, and the last of two equal
+intent. What compiles to the same is left out: a key with the same value twice (except an amount
+on the next line, which was to be added up), a case with the same body as the first, a single
+case before the group that repeats it, `x = x` for a local var that no var of the type is
+named after, `loc = loc`, which places the object again, and a static var read
+through null. In PsychonautStation 43 lines remain, and 33 or more matter. BYOND
+516 confirms them: the first of two equal cases wins, and the last of two equal
 keys. Tried and dropped, since they found nothing or nothing wrong: the same condition
 twice in an `else if` chain (always a second `prob()`), equal branches, and a named
 argument that is also given by position (the named one wins). Comparing the declared types
@@ -968,7 +986,9 @@ findings were added. Three of the old ones were fixed by the developers in just 
 report suggests: `ChangeTurf(type, flags)`, `receive_damage(..., damage_source)` and
 the order of `transition_filter`.
 
-**The whole tree.** `audit` hands the same checks every line as touched. Arguments
+**The whole tree.** `audit` hands the same checks every line as touched. Ten or more findings
+with the same words about the same proc become one, with the other places listed (`grouped`
+in `findings.py`); `ci` lists each, since a diff rarely has that many. Arguments
 too many come last, since most are harmless: 22 of 152 are mistakes. Only one
 harmless group is left out, a handler in `UnregisterSignal` that the file registers
 for that signal (18 calls, none a mistake). Other rules were looked at and dropped.
@@ -981,8 +1001,8 @@ one in the same file replaces without `..()`, when the diff touches either.
 Bodies that only return a constant are left out, and so are the two branches of
 an `#if`. Definitions in two files are left out as well: which one is last
 depends on the `.dme`, and a fork can replace a proc from another file on
-purpose. In all of PsychonautStation this lists 13 definitions. In 11 of them
-working code is lost; in the other two both versions do the same.
+purpose. So is a definition whose lines the later one all has, in the same order: nothing is
+lost. PsychonautStation had 13 such definitions; in 11 of them working code was lost.
 
 The opposite case is listed too: a header with no body above a definition that
 calls `..()`. That call ends in the empty one and returns null, so the parent

@@ -517,11 +517,32 @@ oracle -r <repo> audit --likely              # without the arguments too many
 oracle -r <repo> audit --json
 ```
 
-Most of these mistakes sit in old code, where no pull request shows them. All of
-PsychonautStation takes under two minutes. `--likely` lists 145 places there. Read by
-hand, 98 of them change what the game does, and the others are harmless today. Of the 152
-calls with arguments too many only 22 are mistakes, since BYOND drops the extra ones
-and most were leftovers.
+Most of these mistakes sit in old code, where no pull request shows them. A codebase
+takes one to four minutes. When ten or more places say the same about the same proc, they are
+listed as one finding with the number of the others, since it is usually one habit of the code.
+
+`--likely` was read by hand on eight codebases. Between 55% and 80% of its findings change
+what the game does; the others are harmless today. A key
+that one list repeats many times is listed each time, and counted once here:
+
+| codebase | findings | real |
+|---|---|---|
+| PsychonautStation | 128 | 93 |
+| Goonstation | 80 | 50 |
+| BeeStation | 73 | 50 |
+| Paradise | 58 | 43 |
+| Monkestation | 128 | 74 |
+| /vg/station | 49 | 34 |
+| CM-SS13 | 81 | 63 |
+| Baystation12 | 43 | 24 |
+
+The rules were tuned on the first five. The last three were read before they had any
+influence on them: then /vg/station gave 55 findings, CM-SS13 606 and Baystation12 89, with the
+same real ones. One misread proc made up 500 of the 606, and one habit 47 of the 89. Expect
+such a repeated false alarm in a codebase that is new to the tool.
+
+Arguments too many are mostly leftovers, since BYOND drops the extra ones: of 152 in
+PsychonautStation 22 are mistakes.
 
 ### `context` / `symbol-context`
 
