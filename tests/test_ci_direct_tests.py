@@ -173,7 +173,7 @@ def test_a_var_read_through_a_typed_reference_is_a_seed(tmp_path: Path) -> None:
     try:
         seeds = set(
             ci.var_seed_procs(
-                conn, "/mob/living/carbon/human", {"hairstyle"}, ci._LazyResolver(conn)
+                conn, "/mob/living/carbon/human", {"hairstyle"}, ci.LazyResolver(conn)
             )
         )
         assert "/proc/haircut" in seeds  # typed argument
@@ -201,7 +201,7 @@ def test_a_typed_var_read_reaches_its_callers_and_tests(tmp_path: Path) -> None:
 def test_a_var_chain_and_an_override_on_the_way_down(tmp_path: Path) -> None:
     paths, conn = _setup(tmp_path)
     try:
-        resolver = ci._LazyResolver(conn)
+        resolver = ci.LazyResolver(conn)
         assert "/proc/held_force" in ci.var_seed_procs(conn, "/obj/item", {"force"}, resolver)
         sharp = set(ci.var_seed_procs(conn, "/obj/item", {"sharp"}, resolver))
         assert "/proc/item_edge" in sharp

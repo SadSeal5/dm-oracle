@@ -14,7 +14,8 @@ import pytest
 from oracle import ci, store
 from oracle.config import RepoPaths
 from oracle.indexer import run_index
-from oracle.parser import ParsedFile, _shorten_deep_headers, parse_source
+from oracle.parser import ParsedFile, parse_source
+from oracle.parser.source import shorten_deep_headers
 
 BODY = """\
 \tswitch(dir)
@@ -110,10 +111,10 @@ def test_only_deep_proc_headers_are_shortened() -> None:
             f"\t{_type(9)}/Setup()",
         ]
     ).encode()
-    assert _shorten_deep_headers(kept) == kept
+    assert shorten_deep_headers(kept) == kept
 
     deep = f"{_type(7)}/proc/Setup()\n".encode()
-    shortened = _shorten_deep_headers(deep)
+    shortened = shorten_deep_headers(deep)
     assert shortened == b"/obj/s1_s2_s3_s4_s5_s6/proc/Setup()\n"
     assert len(shortened) == len(deep)
 

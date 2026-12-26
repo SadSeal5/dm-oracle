@@ -6,7 +6,7 @@ from helpers import add_call, add_symbol
 from oracle import store
 from oracle.config import RepoPaths
 from oracle.indexer import run_index
-from oracle.parser import _signal_name
+from oracle.parser.calls import _signal_name
 from oracle.query import callers, callees, impact
 from oracle.resolve import resolve_all
 
