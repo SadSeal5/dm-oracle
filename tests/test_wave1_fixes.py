@@ -1,21 +1,16 @@
-"""Regression tests for Wave 1 security, parser, indexer, eval, and embed fixes."""
+"""Regression tests for Wave 1 security, parser and indexer fixes."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import shutil
-import sqlite3
 import subprocess
 from pathlib import Path
 
-import numpy as np
 import pytest
-from typer.testing import CliRunner
 
-from helpers import add_symbol
-from oracle import ci, embed, eval as eval_mod, indexer, query, store
-from oracle.cli import app
+from oracle import ci, indexer, store
 from oracle.config import RepoPaths
 from oracle.indexer import ensure_fresh, run_index
 from oracle.parser import parse_source
@@ -205,7 +200,7 @@ def test_parser_rejects_macro_proc_overrides_but_keeps_valid_procs() -> None:
     } <= procs
 
 
-def test_verb_unification_across_parser_ci_and_embed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_verb_unification_across_parser_and_ci(tmp_path: Path) -> None:
     source = (
         "/mob/proc/helper()\n"
         "\treturn\n"
@@ -223,11 +218,10 @@ def test_verb_unification_across_parser_ci_and_embed(tmp_path: Path, monkeypatch
     conn = store.connect(paths.db_path)
     try:
         verb_row = conn.execute(
-            "SELECT id, kind, body_hash FROM symbols WHERE path = '/mob/player/verb/inspect_item'"
+            "SELECT id, kind FROM symbols WHERE path = '/mob/player/verb/inspect_item'"
         ).fetchone()
         assert verb_row is not None
         assert verb_row["kind"] == "verb"
-        assert verb_row["body_hash"]
 
         params = [
             (r["name"], r["type"])
@@ -273,16 +267,6 @@ def test_verb_unification_across_parser_ci_and_embed(tmp_path: Path, monkeypatch
         changed = ci.changed_symbols(conn, ci.parse_unified_diff(patch))
         assert "/mob/player/verb/inspect_item" in {hit.path for hit in changed}
 
-        def fake_encode(self, texts: list[str], batch_size: int = 256) -> np.ndarray:
-            return np.tile(np.array([[1.0, 0.0]], dtype=np.float32), (len(texts), 1))
-
-        monkeypatch.setattr(embed.Embedder, "encode", fake_encode)
-        embed.build_embeddings(conn, model_name="fake-verb-model", quiet=True)
-        embedded_ids = {
-            r["symbol_id"]
-            for r in conn.execute("SELECT symbol_id FROM embeddings")
-        }
-        assert verb_row["id"] in embedded_ids
     finally:
         conn.close()
 
@@ -417,7 +401,6 @@ def test_run_index_rolls_back_a_crash_in_resolve_all(
     conn = store.connect(paths.db_path)
     try:
         assert store.get_meta(conn, "needs_resolve") == "0"
-        assert store.get_meta(conn, "embeddings_dirty") == "1"
         row = conn.execute(
             "SELECT callee_path, resolution FROM calls WHERE callee_raw = 'helper'"
         ).fetchone()
@@ -464,88 +447,5 @@ def test_ensure_fresh_uses_live_prev_for_concurrently_inserted_new_file(
         conn.close()
 
 
-# --- 4. Eval metrics & embed guards -------------------------------------------
 
 
-def test_eval_strict_recall_at_k(conn: sqlite3.Connection) -> None:
-    file_id = store.insert_file(conn, "code/test.dm", 10, "sha", 0.0)
-    for name in ("target_a", "target_b"):
-        sym = add_symbol(conn, file_id, "proc", f"/proc/{name}", name=name)
-        store.insert_fts(conn, sym, f"/proc/{name}", name, f"{name}()", None, "shared keyword")
-    conn.commit()
-
-    q = eval_mod.Question(query="target", expect=["/proc/target_b"], mode="symbol")
-    report_k1 = eval_mod.run_eval(conn, [q], k=1, semantic=False)
-    assert report_k1.results[0].ranked == ["/proc/target_a"]
-    assert report_k1.results[0].rank is None
-    assert report_k1.recall_at_k == 0.0
-    assert report_k1.mrr == 0.0
-    assert report_k1.top1 == 0.0
-
-    report_k2 = eval_mod.run_eval(conn, [q], k=2, semantic=False)
-    assert report_k2.results[0].rank == 2
-    assert report_k2.recall_at_k == 1.0
-    assert report_k2.mrr == pytest.approx(0.5)
-
-
-def test_embed_token_order_dirty_guard_and_model_cleanup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    source = (
-        "/obj/bullet/proc/bullet_act()\n"
-        "\treturn 1\n"
-        "\n"
-        "/obj/other/proc/unrelated()\n"
-        "\treturn 2\n"
-    )
-    _write(tmp_path, "code/embed.dm", source)
-    paths = RepoPaths.discover(tmp_path)
-    run_index(paths, quiet=True)
-
-    encode_calls = {"n": 0}
-
-    def fake_encode(self, texts: list[str], batch_size: int = 256) -> np.ndarray:
-        encode_calls["n"] += 1
-        return np.tile(np.array([[1.0, 0.0]], dtype=np.float32), (len(texts), 1))
-
-    monkeypatch.setattr(embed.Embedder, "encode", fake_encode)
-    embed._CACHE.clear()
-
-    conn = store.connect(paths.db_path)
-    try:
-        # Partial build (--limit) must NOT clear embeddings_dirty.
-        store.set_meta(conn, "embeddings_dirty", "1")
-        conn.commit()
-        embed.build_embeddings(conn, model_name="old-model", limit=1, quiet=True)
-        assert store.get_meta(conn, "embeddings_dirty") == "1"
-        assert store.get_meta(conn, "embedding_model") == "old-model"
-
-        # Full build with a new model removes old-model rows and clears dirty flag.
-        written = embed.build_embeddings(conn, model_name="new-model", quiet=True)
-        assert written >= 2
-        assert store.get_meta(conn, "embeddings_dirty") == "0"
-        assert store.get_meta(conn, "embedding_model") == "new-model"
-        models = {r["model"] for r in conn.execute("SELECT model FROM embeddings")}
-        assert models == {"new-model"}
-
-        # Token order preserved: "bullet act" -> "bullet_act" is confident, skips semantic.
-        encode_calls["n"] = 0
-        hits = embed.hybrid_semantic_search(conn, "bullet act", limit=3)
-        assert hits[0].path == "/obj/bullet/proc/bullet_act"
-        assert encode_calls["n"] == 0
-
-        # Dirty embeddings gate semantic_scores, hybrid_semantic_search, and CLI.
-        store.set_meta(conn, "embeddings_dirty", "1")
-        conn.commit()
-        encode_calls["n"] = 0
-        assert embed.semantic_scores(conn, "unrelated", model_name="new-model") == []
-        res = embed.hybrid_semantic_search(conn, "how does something unrelated work", limit=3)
-        assert res == [] or isinstance(res[0], query.SymbolHit)
-        assert encode_calls["n"] == 0
-    finally:
-        conn.close()
-
-    runner = CliRunner()
-    cli_res = runner.invoke(app, ["-r", str(tmp_path), "search", "bullet", "--semantic"])
-    assert cli_res.exit_code == 0, cli_res.output
-    assert encode_calls["n"] == 0

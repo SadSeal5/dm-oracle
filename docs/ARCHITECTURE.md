@@ -3,6 +3,38 @@
 This document records the parts of DreamMaker that made the design
 non-obvious, and the algorithms that follow from them.
 
+## Files
+
+```
+oracle/
+  config.py      repo discovery, .dm walk, skip rules
+  parser.py      tree-sitter-dm → symbols, calls, signals, narrowings, params,
+                 locals, defines, inherits
+  preprocess.py  #if evaluation for chosen build defines (optional)
+  store.py       SQLite schema and connections
+  indexer.py     incremental orchestration, type dedupe, progress
+  resolve.py     call-target resolution + receiver/type inference + signal linking
+  rank.py        ranking of natural-language questions
+  query.py       find / search / hybrid search / callers / impact / overrides
+  arguments.py   call arguments and proc parameters, for `ci` and `signal`
+  signatures.py  call arguments against proc parameters, for `ci`
+  needs.py       calls that leave out an argument their callee needs, for `ci`
+  misplaced.py   a delay or type test on the wrong side of a parenthesis, for `ci`
+  order.py       arguments and overrides that mix up two parameters, for `ci`
+  replaced.py    procs that never run because their file defines them again, for `ci`
+  slips.py       lines that cannot do what they say, such as `x = x`, for `ci`
+  flow.py        whether a value or a line can matter at all, for `order.py` and `audit`
+  findings.py    the mistakes of a `ci` report as one list, for `audit`, `check` and `pr_watch`
+  check.py       the two modes of `oracle check` and of the GitHub Action (`action.yml`)
+  github.py      findings as Markdown and as marks on the lines of a pull request
+  pr_watch.py    `ci` over another repository's open pull requests, reported in an issue
+  signal_info.py one signal: definition, senders, handlers
+  ci.py          diff → changed symbols → impact → test suggestions
+  context.py     token-budgeted context bundles
+  mcp_server.py  MCP tools over the same query layer
+  cli.py         Typer + Rich CLI
+```
+
 ## 1. Grammar shape
 
 `tree-sitter-dm` (SpacemanDMM) is permissive and path-oriented. The important
@@ -384,7 +416,8 @@ and "item" outvoted the one word that named the thing. That is why it scored 75%
 on the older sets, whose questions share words with paths and doc comments, and
 43% on questions written without sight of either.
 
-Measured on PsychonautStation, recall@5 (MRR), old and new:
+The question sets named here were removed with the `eval` command; the last commit that has them is
+9eb9401. Measured on PsychonautStation, recall@5 (MRR), old and new:
 
 | set | questions | old | new |
 | --- | --- | --- | --- |
@@ -450,8 +483,7 @@ a proc, `/mob/dead/observer/proc/__gvb_do_not_resuscitate` came ahead of
 `/mob/living/proc/revive` for "resuscitate and revive a dead mob".
 
 `RANK_FTS_TOP` went from 40 to 80 over two changes, measured on the
-hand-written sets (`evals/ss13.json`, `evals/ss13_dev.json`) and the three doc
-eval sets (`evals/ss13_docs*.json`). `RANK_LENGTH` was briefly 0: that helped
+hand-written question sets and the three sets made from doc comments. `RANK_LENGTH` was briefly 0: that helped
 the doc sets but dropped the 134-question developer set from recall@5 38% to
 33%, because a short path is a good prior for the basic proc a developer asks
 about (`/mob/living/proc/adjust_tox_loss`, not a subtype override). Setting
@@ -491,42 +523,11 @@ question lost to any short path sharing one word. Taking the larger bonus
 instead raised recall@5 on every eval set; measured on its own, the doc sets
 gained 20 to 28 points.
 
-### Vector layer
-
-`embed.py` builds one vector per proc and type from path, doc comment,
-signature and the first 1,200 characters of body, using model2vec
-`potion-base-8M` (256 dimensions, static embeddings, CPU only). Vectors are
-L2-normalized float32 blobs in `embeddings`; a query does a full matrix scan
-(`matrix @ q`) and takes the top-k. At 106k symbols that is ~110 MB and ~10 ms
-per query, which beats maintaining an ANN index.
-
-The matrix loader checks the stored `dim` and the byte length of every blob
-before reshaping. A partial re-embed with a different model would otherwise mix
-widths, and `reshape(len(rows), -1)` would silently invent a third dimension
-instead of failing.
-
-`hybrid_semantic_search` is deliberately conservative:
-
-1. Run lexical `hybrid_search`.
-2. If the top hit is a proc whose name equals the query, or whose path
-   segments cover every query token, return the lexical list unchanged.
-3. Otherwise fetch semantic neighbours and fuse with weighted reciprocal rank
-   fusion: `1.0/(60+rank)` lexical, `0.5/(60+rank)` semantic.
-
-Rationale: on the 17-question gold set, pure semantic ranking scored
-`MRR 0.668 · top-1 53%`, while lexical scored `0.941 · 94%`. DreamMaker names
-(`attack_self`, `delaminate`) are already strong lexical signals, so vectors
-are only worth consulting when the lexical ranker is unsure. The gate keeps
-the semantic run at parity with lexical (`0.941 · 94%`) while fixing
-natural-language queries such as *"how does the engine handle being hit by a
-projectile"* → `/obj/projectile/proc/on_hit`.
-
 ## 6. Context bundles
 
 `build_query_context`:
 
-1. Seed from `find` (symbol-like query), `hybrid_search` (natural language), or
-   `hybrid_semantic_search` with `--semantic`.
+1. Seed from `find` (symbol-like query) or `hybrid_search` (natural language).
 2. Add each seed's source span.
 3. Add shared base procs: for each seed proc, its topmost ancestor definition
    (`/turf/proc/break_tile` for `/turf/open/floor/light/proc/break_tile`).
@@ -567,7 +568,7 @@ up, `bundle.tokens` is never below the estimate of `render()`, so a packed
 bundle never renders past its budget. The one block that is always kept (the
 first) is cut to its leading lines when it alone exceeds the budget.
 
-Measured on 177 tgstation bundles (`evals/measure_tokens.py`): DM code renders
+Measured on 177 tgstation bundles: DM code renders
 at about 3.4 characters per token with cl100k_base and o200k_base and about 2.7
 with the legacy Claude tokenizer. The exact tokenizer of current Claude models
 is not public, so 3.0 is a compromise; see R13 in [RISKS.md](RISKS.md).
@@ -613,7 +614,6 @@ being built" (exit 2 in the CLI).
 Each read command also pins one snapshot (`store.begin_read`: a deferred
 `BEGIN` plus the completeness check), so a refresh that commits while `ci` or
 an MCP tool call runs cannot mix two index generations into one answer.
-`oracle embed` writes and opts out.
 
 Costs: the writer lock is held for the whole refresh, as before (resolution
 already held it); the WAL grows to the size of the changed pages until the
@@ -644,15 +644,10 @@ Schema v6 adds the signal/narrowing layer and durability markers:
   (see "Index consistency") committed file rows with this marker set and
   resolved afterwards; a crash in between left it set. Readers still refuse
   such an index, `ensure_fresh` re-resolves it, and every build writes `0`.
-* `meta.embeddings_dirty` — set whenever files are re-indexed (symbol ids
-  change); `has_embeddings` returns false while it is set, so semantic search
-  pauses until `oracle embed` re-runs and clears it.
-
 The version check (`is_old_index`) runs before `init_schema` and also treats a
 database that has tables but no `schema_version` row as a legacy (v0) index,
 because `CREATE INDEX` on a column an older database lacks would otherwise fail
-with an opaque `OperationalError`. Every entry point (CLI, indexer, MCP,
-cross-fork connections) refuses such a database with the `--force` rebuild
+with an opaque `OperationalError`. Every entry point (CLI, indexer, MCP) refuses such a database with the `--force` rebuild
 hint.
 
 FTS5 is external-content-free: rows are inserted explicitly with the symbol
@@ -715,19 +710,15 @@ adding or removing a trait (§4).
 Schema v18 changes no table. It marks the indexes that hold the types and vars
 declared by macros such as `SUBSYSTEM_DEF` (§4).
 
+Schema v19 drops the `embeddings` table and `symbols.body_hash`. Only the removed
+`embed` and `diff` commands read them.
+
 `run_index` first decides which files to parse (stat, then read and hash only
 what changed). With 64 or more to parse, it parses them in a fork-based
 process pool (`index --jobs`, default one per CPU up to 8) and writes the
 results in the main process in file order, so ids and rows match a serial
 build. `ParsedSymbol.node` is dropped before results cross the process
 boundary. Smaller refreshes, and `ensure_fresh`, parse in-process.
-
-`embeddings` holds one row per symbol (`symbol_id` primary key), so switching
-models replaces vectors instead of accumulating them. The active model name is
-stored in `meta.embedding_model`; queries read it rather than assuming the
-default. The in-process matrix cache is keyed by database path, file mtime, the
-`embeddings_dirty` marker and model name, so a re-index or re-embed
-invalidates it.
 
 ## 8. MCP server
 
@@ -746,37 +737,7 @@ fence longer than any backtick run inside the block) and
 data. The markers, fences and notes are part of the rendered text, so they
 count against the bundle's token budget.
 
-## 9. Multi-fork comparison
-
-A merged database across forks was considered and rejected. DM paths are
-repo-global identifiers: `/obj/item/proc/attack_self` exists in every fork, so
-a merged index would store N rows for the same path and every query would need
-a repo qualifier to stay meaningful. Instead each fork keeps its own index and
-`multi.py` compares two of them.
-
-`diff` loads `path → (kind, signature, body_hash)` for procs and types from
-both indexes and classifies each path as shared, only-left, only-right or
-changed. `body_hash` is the SHA-1 of the proc body computed by the parser, so
-whitespace-level edits count as changes; that is intentional: the
-point is to see divergence, not a semantic diff. For a type, the body is its
-direct `var` declarations (including `parent_type`), so a changed default shows
-up as a changed type instead of an always-empty body.
-
-### Rename detection
-
-A renamed symbol keeps its body and changes its name, so the signature is
-useless as a key — only `body_hash` survives. `_detect_renames` therefore keys
-the leftover `only_left`/`only_right` records by `(kind, body_hash)` and pairs
-them when the match is unique on both sides and the body spans at least three
-lines. The span guard matters: without it, every `return` proc in the tree
-shares a hash and the pairing would be arbitrary. A pair is moved out of the
-only-left and only-right lists, so a refactor shows up once instead of twice.
-
-The same body in two places is not a rename, and the uniqueness requirement is
-what rejects it: two candidates on either side means the body is not
-distinctive enough to claim one.
-
-## 10. Change impact
+## 9. Change impact
 
 `ci.py` turns a unified diff into an impact report in five steps.
 
@@ -1093,7 +1054,7 @@ sender could not be read. Over PsychonautStation's 1,664 signals, 823 have a
 comment that lists the arguments and senders that can all be read. In 136 of
 those the comment gives another number than the code passes.
 
-## 11. Testing strategy
+## 10. Testing strategy
 
 * Parser tests use a small synthetic `.dm` file that exercises prefix forms,
   typed vars, params, locals, defines and call attribution, plus the flattened
@@ -1110,27 +1071,19 @@ those the comment gives another number than the code passes.
   `--force`.
 * Context tests assert the zero-budget and tiny-budget paths, and that a
   missing symbol produces an empty bundle.
-* Eval tests feed malformed JSON and assert a readable `ValueError`.
 * CLI tests drive Typer's runner over an indexed temp repo: markup-heavy
   source must not crash `context`, `search` or `show`, a zero budget must not
   emit source, and an unwritable `-o` path exits 2.
-* Embedding tests stub `Embedder.encode` with a deterministic 4-d vector, then
-  assert cosine ranking, RRF ordering and both branches of the confidence gate.
 * MCP tests list the registered tools and call a few through
   `server.call_tool`.
-* Multi-repo tests build two in-memory indexes and assert the diff buckets,
-  signature-only changes, rename pairing (and its trivial-body and
-  ambiguous-body guards).
 * CI tests feed a synthetic patch through the parser, assert hunk-to-symbol
   mapping (including deletion anchoring), transitive expansion with roots, both
   test-suggestion paths, and the deleted-file path end to end: index, remove the
   file, re-index, then check that the surviving caller is reported as broken.
   A git-backed test removes a proc from a surviving file and asserts that
   `--base-rev` names it while the plain run cannot.
-* The eval harness is the end-to-end check: 17 questions against a real fork,
-  in lexical and semantic mode.
 
-## 12. Known gaps
+## 11. Known gaps
 
 * `call(target, "name")` and `call(src, proc_ref)` are dynamic and unresolved.
 * Locals without an explicit type (`var/x = f()`) are not inferred, and a
@@ -1152,11 +1105,6 @@ those the comment gives another number than the code passes.
 * `new mat.sheet_type(loc)` with a type held in a var is recorded as an
   unresolved call (121 rows on tgstation).
 * `#if` branches are all indexed.
-* The embedding model is general English; `ex_act` and other BYOND jargon are
-  outside its vocabulary, so `"explosion damage"` still misses.
-* Cross-fork diff is path-based: a rename is only detected when the body is
-  byte-identical and the pairing is unique; a rename *with* edits still appears
-  as one missing plus one extra.
 * `ci` maps hunks by line number, so the index must describe the new side of
   the diff. `stale_files` compares the SHA-1 of each changed file with the
   index and reports a mismatch (or a deleted file still indexed) instead of

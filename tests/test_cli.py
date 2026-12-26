@@ -176,45 +176,6 @@ def test_ci_depth_zero_does_not_expand_deleted_file_callers(tmp_path: Path) -> N
     assert "/obj/item/proc/caller" not in result.output
 
 
-def test_diff_reports_renamed_symbols(tmp_path: Path) -> None:
-    left = tmp_path / "left"
-    right = tmp_path / "right"
-    for root, name in ((left, "old_name"), (right, "new_name")):
-        (root / "code").mkdir(parents=True)
-        (root / "code" / "thing.dm").write_text(
-            f"/obj/item/proc/{name}(mob/user)\n"
-            "\tvar/mob/living/target = user\n"
-            "\treturn target\n",
-            encoding="utf-8",
-        )
-        run_index(RepoPaths.discover(root), quiet=True)
-
-    result = runner.invoke(
-        app, ["-r", str(left), "diff", str(right), "--only", "renamed"]
-    )
-
-    assert result.exit_code == 0, result.output
-    assert "old_name" in result.output
-    assert "new_name" in result.output
-
-
-def test_diff_rejects_an_unknown_kind(tmp_path: Path) -> None:
-    left = tmp_path / "left"
-    right = tmp_path / "right"
-    for root in (left, right):
-        (root / "code").mkdir(parents=True)
-        (root / "code" / "thing.dm").write_text("/obj/item\n", encoding="utf-8")
-        run_index(RepoPaths.discover(root), quiet=True)
-
-    result = runner.invoke(
-        app, ["-r", str(left), "diff", str(right), "--kind", "procs"]
-    )
-
-    # A typo would otherwise silently compare nothing.
-    assert result.exit_code == 2
-    assert "proc, type, var, verb" in result.output
-
-
 def test_find_rejects_an_unknown_kind(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     result = runner.invoke(app, ["-r", str(repo), "find", "thing", "--kind", "procs"])
@@ -333,25 +294,6 @@ def test_ci_json_is_emitted_for_an_empty_diff(tmp_path: Path) -> None:
     payload = json.loads(result.stdout)
     assert payload["files"] == []
     assert payload["stale_files"] == []
-
-
-def test_eval_json_stays_parseable_without_embeddings(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
-    evals = tmp_path / "questions.json"
-    evals.write_text(
-        '[{"query": "explode", "expect": ["/obj/item/thing/proc/explode"], "mode": "symbol"}]',
-        encoding="utf-8",
-    )
-    result = runner.invoke(
-        app,
-        ["-r", str(repo), "eval", "--file", str(evals), "--json", "--semantic"],
-    )
-
-    assert result.exit_code == 0, result.output
-    # The "no embeddings" warning must not be mixed into the JSON stream.
-    payload = json.loads(result.stdout)
-    assert payload["total"] == 1
-    assert "no embeddings" in result.stderr
 
 
 @needs_git

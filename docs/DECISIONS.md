@@ -24,20 +24,15 @@ read [RISKS.md](RISKS.md).
 
 ## D2. Storage: one SQLite file per repository, WAL, FTS5
 
-- **Chosen:** SQLite in `<repo>/.oracle/oracle.db`, WAL mode, FTS5 for text,
-  and a brute-force cosine scan for vectors (`embed.py`).
-- **Considered:** an embedded graph store; Postgres; an ANN index for the
-  vectors.
-- **Evidence:** a full index of the tgstation checkout took 50 s here (the
-  original fork took about 81 s, per the README). The README measures the
-  brute-force vector scan at about 10 ms over 106k vectors, so an ANN index
-  would add a dependency for no measured speed-up at this size.
-- **Reverse if:** the vector count passes about 1M, or queries need graph
-  traversal beyond what the SQL joins handle in well under a second.
+- **Chosen:** SQLite in `<repo>/.oracle/oracle.db`, WAL mode, FTS5 for text.
+- **Considered:** an embedded graph store; Postgres.
+- **Evidence:** a full index of the tgstation checkout took 50 s.
+- **Reverse if:** queries need graph traversal beyond what the SQL joins handle
+  in well under a second.
 
 ## D3. One database per fork
 
-- **Chosen:** each fork keeps its own database. `diff` opens two databases.
+- **Chosen:** each fork keeps its own database.
 - **Considered:** one database with a repository column; `ATTACH`.
 - **Why:** DM paths collide across forks (the same `/obj/item/proc/attack_self`
   can mean different things in two forks), so one merged namespace would make
@@ -46,19 +41,17 @@ read [RISKS.md](RISKS.md).
 - **Reverse if:** cross-fork queries need to join many forks at once, which
   would need a shared namespace with a fork key on every row.
 
-## D4. Retrieval: lexical first, vectors only to break ties
+## D4. Retrieval: words, no vectors
 
-- **Chosen:** FTS5 plus path and name matching, with the vector model used
-  only when the lexical ranker is unsure (the confidence gate in
-  `hybrid_search`).
-- **Considered:** pure vector ranking; a fixed-weight fusion of both.
-- **Evidence:** the README reports that, on the original fork's hand-written
-  gold set, pure vector ranking scored top-1 53% and MRR 0.668 against lexical
-  and gated hybrid results that were higher. On the tgstation checkout, the
-  doc-derived set (`evals/ss13_docs.json`) scores lexical recall@5 37%,
-  MRR 0.249. That is the number to beat.
-- **Reverse if:** a better local model is found that handles DM vocabulary
-  (`ex_act`, `delaminate`) without losing the exact-name matches.
+- **Chosen:** FTS5 plus path and name matching for names, and BM25F
+  (`rank.py`) for questions.
+- **Considered:** local embeddings, alone or blended with the word ranker. They
+  were part of the tool until D11.
+- **Evidence:** pure vector ranking had the right symbol first for 53% of a
+  hand-written set, the word ranker for 94%. The names in DM code
+  (`attack_self`, `delaminate`) are already strong signals.
+- **Reverse if:** a local model is found that handles DM vocabulary (`ex_act`)
+  without losing the exact-name matches.
 
 ## D5. Context packing: greedy expansion, not PageRank
 
@@ -69,8 +62,7 @@ read [RISKS.md](RISKS.md).
 - **Evidence:** expected-symbol recall in the bundle at 3k, 6k and 12k tokens
   was 68.1%, 72.3% and 76.6% in line order, and 68.1%, 72.3% and 78.7% with
   PageRank. One extra symbol at 12k and nothing at smaller budgets, on 47
-  expected symbols. Not enough to justify it. The measurement is available as
-  `oracle eval --context-budget N`.
+  expected symbols. Not enough to justify it.
 - **Reverse if:** a larger gold set shows a gain at the small budgets, which
   is where agents actually work.
 
@@ -88,16 +80,9 @@ read [RISKS.md](RISKS.md).
 - **Reverse if:** the extra callers make `ci --fail-on-affected` unusable on
   real pull requests.
 
-## D7. Cross-fork rename detection: body hash, unique match only
+## D7. Removed
 
-- **Chosen:** a rename is claimed only when a symbol's body is byte-identical
-  on the other side, the match is unique on both sides, and the body is at
-  least three lines.
-- **Considered:** fuzzy body matching; name similarity.
-- **Why:** a wrong rename pairing points at the wrong proc. A missed
-  rename costs only one extra missing entry.
-- **Reverse if:** renames with small edits are common enough that they
-  dominate the list of missing symbols.
+This record was about `diff`, see D11.
 
 ## D8. Build defines: opt-in preprocessing, stored in the index
 
@@ -128,7 +113,7 @@ read [RISKS.md](RISKS.md).
 ## D10. No `port` command: this is a tool that finds bugs
 
 - **Chosen:** `port`, which listed what a symbol from another fork needs here,
-  is removed. `diff` stays, because comparing two forks is useful without it.
+  is removed. `diff` stayed then, see D11.
 - **Considered:** keeping it as it was; extending it to follow whole chains of
   missing symbols.
 - **Why:** the project's aim is to find the bugs that the DM compiler does not
@@ -136,3 +121,16 @@ read [RISKS.md](RISKS.md).
   and `port` did not make it faster. The compiler names most of what it listed.
 - **Reverse if:** porting becomes a goal again. The last version is in commit
   7fd3436.
+
+## D11. No `embed`, `diff` or `eval`: less code to maintain
+
+- **Chosen:** the vector search, the comparison of two forks and the search
+  benchmark with its question sets are removed. Search, `context` and the MCP
+  server stay.
+- **Considered:** keeping everything; removing search and MCP too.
+- **Why:** no bug check used them, and they were about 1,000 lines of code and
+  7,000 lines of questions and tests.
+- **Cost:** a change to the ranking can no longer be measured. Bring the
+  question sets back before working on it.
+- **Reverse if:** search quality becomes a goal again. The last version is in
+  commit 9eb9401.

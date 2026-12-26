@@ -1,7 +1,7 @@
 [project]
 name = "dm-oracle"
 version = "0.1.0"
-description = "Codebase oracle for BYOND/DreamMaker (SS13) repositories: symbols, call graph, impact analysis and LLM context packing."
+description = "Finds bugs in BYOND/DreamMaker (SS13) code that the compiler does not show, and answers questions about the code."
 requires-python = ">=3.11"
 dependencies = [
     "tree-sitter>=0.25",
@@ -12,9 +12,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
-embeddings = ["model2vec>=0.10", "numpy>=1.26"]
 mcp = ["mcp>=2"]
-all = ["pytest>=8", "model2vec>=0.10", "numpy>=1.26", "mcp>=2"]
+all = ["pytest>=8", "mcp>=2"]
 
 [project.scripts]
 oracle = "oracle.cli:app"

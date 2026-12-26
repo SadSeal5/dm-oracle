@@ -105,7 +105,6 @@ def _write_parsed(conn: sqlite3.Connection, parsed: ParsedFile, file_id: int) ->
                 end_byte=sym.end_byte,
                 flags=sym.flags,
                 doc=sym.doc,
-                body_hash=sym.body_hash,
             )
         )
 
@@ -259,7 +258,6 @@ def _sync_implicit_types(conn: sqlite3.Connection) -> None:
             end_byte=start + length,
             flags=IMPLICIT_TYPE_FLAG,
             doc=None,
-            body_hash=None,
         )
 
     outdated = []
@@ -314,29 +312,6 @@ def _finish_types(
         materialize_macro_procs(conn)
     _dedupe(conn)
     _sync_implicit_types(conn)
-    _refresh_type_hashes(conn)
-
-
-def _refresh_type_hashes(conn: sqlite3.Connection) -> None:
-    """Give each kept type a hash over the vars of *every* declaration of it.
-
-    Dedupe keeps one declaration per path, so the kept row's own body hash
-    ignores a default that is declared in another file. Var rows are never
-    deduped, so they still hold every declaration's vars. The hash is over
-    sorted ``(name, text hash)`` pairs, so a changed default anywhere changes it.
-    """
-    members: dict[str, list[str]] = {}
-    for parent, name, body_hash in conn.execute(
-        "SELECT parent, name, body_hash FROM symbols WHERE kind = 'var' AND parent IS NOT NULL"
-    ):
-        members.setdefault(parent, []).append(f"{name}\t{body_hash or ''}")
-    updates = []
-    for type_id, path in conn.execute("SELECT id, path FROM symbols WHERE kind = 'type'").fetchall():
-        digest = hashlib.sha1(
-            "\n".join(sorted(members.get(path, ()))).encode("utf-8", "replace")
-        ).hexdigest()
-        updates.append((digest, type_id))
-    conn.executemany("UPDATE symbols SET body_hash = ? WHERE id = ?", updates)
 
 
 def _forget_file(conn: sqlite3.Connection, file_id: int, rel: str, report: IndexReport) -> None:
@@ -639,8 +614,6 @@ def run_index(
                 report.files_removed += 1
         _reindex_declarers(conn, paths, report, defines=defines)
 
-        if report.files_indexed or report.files_removed or force:
-            store.set_meta(conn, "embeddings_dirty", "1")
         # Before the totals: provisional macro bodies become procs or go away.
         _finish_types(conn, paths, report, defines)
         if full_build:
@@ -689,8 +662,7 @@ def ensure_fresh(paths: RepoPaths, quiet: bool = True) -> IndexReport | None:
     unresolved call edges, and a crash rolls back to the previous index (whose
     stale fingerprints make the next call retry). A ``needs_resolve`` marker
     left by an older build that committed before resolving is honoured and
-    cleared. Re-indexed files get new symbol ids, so `embeddings_dirty` is set
-    as well and semantic search pauses until `oracle embed` re-runs.
+    cleared.
     """
     if not paths.db_path.exists():
         raise FileNotFoundError(f"no index at {paths.db_path}; run `oracle index` first")
@@ -785,8 +757,6 @@ def ensure_fresh(paths: RepoPaths, quiet: bool = True) -> IndexReport | None:
                     _forget_file(conn, int(row["id"]), rel, report)
                     report.files_removed += 1
             _reindex_declarers(conn, paths, report)
-            if report.files_indexed or report.files_removed:
-                store.set_meta(conn, "embeddings_dirty", "1")
 
             _finish_types(conn, paths, report)
             totals = store.stats(conn)

@@ -29,7 +29,7 @@ from mcp.server.mcpserver import MCPServer
 from . import __version__
 from . import ci as ci_mod
 from . import context as context_mod
-from . import embed, indexer, query, signal_info, store, untrusted
+from . import indexer, query, signal_info, store, untrusted
 from .config import RepoPaths
 
 
@@ -210,7 +210,7 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
         )
     )
     def oracle_search(
-        query_text: str, limit: int = 10, semantic: bool = False, ranked: bool | None = None
+        query_text: str, limit: int = 10, ranked: bool | None = None
     ) -> str:
         if error := _too_long(query_text):
             return error
@@ -218,7 +218,7 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
         with db() as conn:
             if ranked is None:
                 ranked = query.is_plain_question(query_text)
-            if ranked and not semantic:
+            if ranked:
                 hits = query.hybrid_search(conn, query_text, limit=limit)
                 snippets = {
                     hit.path: snippet
@@ -226,12 +226,6 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
                 }
                 return json.dumps(
                     [{**_hit(hit), "snippet": snippets.get(hit.path, "")} for hit in hits],
-                    indent=2,
-                )
-            if semantic and embed.has_embeddings(conn):
-                hits = embed.hybrid_semantic_search(conn, query_text, limit=limit)
-                return json.dumps(
-                    [{**_hit(hit), "snippet": ""} for hit in hits],
                     indent=2,
                 )
             results = query.search_text(conn, query_text, limit=limit)
@@ -317,7 +311,6 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
         query_text: str,
         budget: int = 12_000,
         seeds: int = 6,
-        semantic: bool = False,
     ) -> str:
         if error := _too_long(query_text):
             return error
@@ -328,7 +321,6 @@ def create_server(paths: RepoPaths, auto_refresh: bool | None = None) -> MCPServ
                 query_text,
                 budget=_bound(budget, 500, 60_000),
                 seed_limit=_bound(seeds, 1, 30),
-                semantic=semantic and embed.has_embeddings(conn),
             )
             return bundle.render()
 
