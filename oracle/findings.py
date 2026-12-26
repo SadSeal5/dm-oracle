@@ -56,6 +56,9 @@ def findings_of(report: CIReport) -> list[Finding]:
         found.append(Finding(kind, call.file, call.line, misfit.callee, "; ".join(call.problems)))
     for symbol in report.removed:
         for edge in symbol.callers:
+            if edge.callee_path:
+                # An override is gone, and the call reaches the parent proc now. That works.
+                continue
             file = edge.caller_file or symbol.file
             found.append(Finding(REMOVED, file, edge.line, symbol.path, f"called as {edge.callee_raw}"))
     for item in report.replaced:

@@ -30,6 +30,7 @@ from urllib.parse import quote
 from . import ci, store
 from .config import RepoPaths
 from .findings import Finding, findings_of
+from .github import code, finding_lines
 from .indexer import run_index
 
 TITLE = "Open game PRs: mistakes the compiler does not show"
@@ -59,21 +60,9 @@ class Result:
     error: str = ""
 
 
-def code(text: str) -> str:
-    """*text* as a code span: no mentions, links or markup, whatever it contains."""
-    return "`" + " ".join(text.replace("`", "'").split()) + "`"
-
-
 def _lines(pull: PullRequest, findings: Iterable[Finding], limit: int) -> list[str]:
-    findings = list(findings)
-    out = []
-    for item in findings[:limit]:
-        where = code(f"{item.file}:{item.line}")
-        url = f"https://github.com/{pull.head_repo}/blob/{pull.head}/{quote(item.file)}#L{item.line}"
-        out.append(f"- [{where}]({url}) {item.kind}: {code(item.subject)}, {code(item.problem)}")
-    if len(findings) > limit:
-        out.append(f"- and {len(findings) - limit:,} more")
-    return out
+    source = f"https://github.com/{pull.head_repo}/blob/{pull.head}"
+    return finding_lines([(item, []) for item in findings], source, limit)
 
 
 def _name(pull: PullRequest) -> str:
